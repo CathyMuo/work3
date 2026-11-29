@@ -1,16 +1,17 @@
 {
   "schema_version": 1,
   "project": "work3",
-  "updated_at": "2026-11-28",
-  "current_stage": "方案 B 首个实验 · 补检索发证（claim_cert_b0_v1）",
-  "status": "方案 A 去留检验 NO-GO 后，用户 2026-11-28 确认转方案 B（用检索给论断发证）。已冻结 claim_cert_b0_v1：复用方案 A 的 Qwen3-4B 闭卷答案（14,221 题，真值由 PopQA 别名自动判定）和已存 wiki-18 E5 向量，Qwen3-4B 核验 8 种检索配置。在 FDR ≤ α 的认证阈值下，比较自适应两阶段检索与统一检索在相同读段开销下的正确论断保留率（GO：α=0.1 时增益 ≥ 10 点），并测判官误差（PIVOT：自判官校准使实际 FDR ≥ 1.5α 且误判集中在自信记错的论断上）。尚无读数。",
-  "next_action": "厂内暂停保活训练，按 docs/factory/claim_cert_b0.md（修订 1）跑单元测试、带外部判官 Qwen3-32B（--judge-tp 2）的四卡冒烟 claim-cert-smoke-j1 与正式运行 claim-cert-run-j1（批量已设到上限），回传汇总 JSON 与 claims.jsonl；同时补传 answer-prior-run-v1 的汇总 JSON。",
+  "updated_at": "2026-11-29",
+  "current_stage": "方案 B · 首个实验形式判定 PIVOT，转向暂缓 · 标签盲审",
+  "status": "claim_cert_b0_v1（修订 1）在 a4c771b 跑完：G1 退化（任何 α 下都认证不出阈值，保留率全 0），J 通过（Qwen3-32B 与 4B 自判在自信记错层误判约 25%，不知道层约 1.2%，判官标签校准使 FDR 达 α 的 3.5 倍），形式判定 PIVOT。两项读数来自同一批约 740 条论断：标签为错、判官为对，可能是判官误判，也可能是 PopQA 单值标签漏掉了正确答案。转向暂缓，先做标签核查：D1 按单值和多值关系重算，D2 120 条盲审，按 L 阈值决定执行或撤回 PIVOT。",
+  "next_action": "厂内拉取新提交，CPU 导出盲审样本（docs/factory/claim_cert_audit.md），回传 audit.md、audit_key.jsonl 以及 claim-cert-run-j1 的汇总 JSON、claims.jsonl、inputs.json 实体文件（另补方案 A 汇总 JSON）。家服完成 D1 与盲标后按写定规则决策。暂无 GPU 任务。",
   "target_venue": {
     "primary": "ICML 2027",
     "alternative": "SIGIR 2027",
     "decide_by": "2026-12-15"
   },
   "experiment_results": [
+    {"id": "CLAIM_CERT_B0", "date": "2026-11-28", "release": "a4c771b", "protocol": "claim_cert_b0_v1", "protocol_amendment": 1, "verdict": "PIVOT (formal; on hold pending label audit)", "claims": 14216, "true_claims": 2098, "verifier_auc": {"q1": 0.8971, "q3": 0.9279, "q10": 0.9349, "q20": 0.9379, "qa20": 0.9126}, "g1": "degenerate: no threshold certified at any alpha; all retention 0", "judge_fp": {"external_qwen3_32b": {"wrong": 0.2515, "unknown": 0.0116}, "self_qwen3_4b": {"wrong": 0.2522, "unknown": 0.0136}}, "judge_calibrated_fdr_q3_alpha_0.1": {"self": 0.3764, "external": 0.3476}, "seconds": {"smoke": 897.8, "run": 2114.9}, "note": "Numbers transcribed from factory feedback #66 (docx); files requested. Label audit (D1/D2) decides whether to act on PIVOT."},
     {"id": "ANSWER_PRIOR_P0", "date": "2026-11-27", "release": "ae5817a", "protocol": "answer_prior_p0_v1", "factory_patch": "split_contents bare titles (merged verbatim)", "verdict": "NO-GO", "questions": 14221, "generator": {"model": "Qwen3-4B", "greedy_accuracy": 0.1475, "strata": {"known": 1850, "partial": 2976, "wrong": 2942, "unknown": 6453}}, "e5_parity_mean_cosine": 0.9999994, "T1_dropout_gap": {"e5": 0.016, "qwen3": 0.0118, "e5_known": 0.069, "e5_wrong": 0.011, "threshold": 0.2}, "T2_matched_gap_recall10": {"e5": 0.0153, "ci95": [-0.0218, 0.0519], "threshold": 0.08}, "T3_pref_known": {"e5": 0.5358, "qwen3": 0.5542, "threshold": 0.65}, "T3_gap_known_unknown": {"e5": 0.1183, "qwen3": 0.1337, "threshold": 0.15}, "intrusion_excess": {"e5": 0.3137, "qwen3": 0.2984, "bm25": 0.2036}, "seconds": {"smoke": 361, "run": 7903.6}, "note": "Numbers transcribed from factory feedback #65 (docx); summary JSON requested."},
     {
       "id": "AMP_GAP_P0A",

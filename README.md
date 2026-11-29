@@ -1,6 +1,6 @@
 # Work 3
 
-**2026-11-28 方案 B 首个实验（补检索发证）就绪，待厂内运行。** [厂内指南](docs/factory/claim_cert_b0.md) · [冻结协议](research/protocols/claim_cert_b0.md) · [决策日志](research/DECISION_LOG.md)
+**2026-11-29 方案 B 首个实验形式判定 PIVOT（G1 退化、J 过），转向暂缓：两项读数都取决于 PopQA 单值标签是否漏了正确答案，先做标签盲审。** [盲审导出指南](docs/factory/claim_cert_audit.md) · [冻结协议](research/protocols/claim_cert_b0.md) · [决策日志](research/DECISION_LOG.md)
 
 方案 A 答案先验去留检验已于 2026-11-27 判 NO-GO 并收束。 [方案 A 协议](research/protocols/answer_prior_p0.md)
 

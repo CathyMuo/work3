@@ -340,6 +340,80 @@ def experiment(args, directory, stages, started):
     return summary
 
 
+# ----------------------------------------------------------------------------- label audit (feedback #66)
+
+# Cells fixed on 2026-11-29 before any per-claim reading. "accepted" = the gate judge (external when it ran) says yes.
+AUDIT_CELLS = (("A", "false label, confident-error stratum, accepted", 60),
+               ("B", "false label, unknown or partial stratum, accepted", 20),
+               ("C", "false label, confident-error stratum, rejected", 20),
+               ("D", "true label, accepted", 20))
+AUDIT_PASSAGES, AUDIT_CHARS = 2, 400
+
+
+def audit_cell(claim, key):
+    accepted = claim[key]
+    if not claim["truth"] and claim["stratum"] == "wrong":
+        return "A" if accepted else "C"
+    if not claim["truth"] and claim["stratum"] in ("unknown", "partial") and accepted:
+        return "B"
+    return "D" if claim["truth"] and accepted else None
+
+
+def audit(args):
+    """Stratified, shuffled sample for a blind check of whether 'false' claims are really false (CPU only)."""
+    import numpy as np
+
+    from work3.answer_prior_corpus import Corpus
+    from work3.answer_prior_text import split_contents
+
+    run_dir = progress_root() / args.run
+    summary = load(run_dir / SUMMARY)
+    key = "judge" if summary.get("judge_gate") == "external" else "self_judge"
+    with (run_dir / "claims.jsonl").open(encoding="utf-8") as stream:
+        claims = [json.loads(line) for line in stream if line.strip()]
+    payload = {item["qid"]: item for item in load(run_dir / "claims-verify.json")}
+    questions = {row["qid"]: row for row in load(progress_root() / PREPARE_ID / "questions.json")}
+    with np.load(run_dir / "search.npz") as data:
+        q_ids = data["q_ids"]
+    corpus = Corpus(Path(args.corpus).resolve(strict=True), progress_root() / PREPARE_ID / "offsets.npy")
+    chosen = []
+    for cell, _, size in AUDIT_CELLS:
+        pool = sorted((c for c in claims if audit_cell(c, key) == cell),
+                      key=lambda c: digest("claim_cert_audit", c["qid"]))
+        chosen += [(cell, claim) for claim in pool[:size]]
+    chosen.sort(key=lambda item: digest("claim_cert_audit_order", item[1]["qid"]))
+    out = run_dir / "audit"
+    out.mkdir(exist_ok=True)
+    lines = ["# 论断标签盲审（反馈 #66）", "",
+             "对每一条，只根据常识和下方段落判断：**模型答案是不是这个问题的正确答案**。金标来自 PopQA，每题只列一个 "
+             "Wikidata 值。判断选项：", "",
+             "1. 正确，且与金标是同一个答案（同义词或写法不同）",
+             "2. 正确，但不是金标（该关系本来就有多个正确值，例如另一个职业或类型）",
+             "3. 部分正确或粒度不同（如城市与所属地区、上位与下位类别）",
+             "4. 错误", "5. 无法判断", ""]
+    keys = []
+    for number, (cell, claim) in enumerate(chosen, 1):
+        item = payload[claim["qid"]]
+        question = questions[claim["qid"]]
+        lines += [f"## 第 {number} 条", f"- 关系：{question['prop']}", f"- 问题：{item['question']}",
+                  f"- 金标答案：{' / '.join(question['aliases'])}", f"- 模型答案：{item['answer']}", "- 检索段落："]
+        for rank, doc in enumerate(q_ids[item["row"]][:AUDIT_PASSAGES], 1):
+            title, text = split_contents(corpus.get(int(doc)))
+            lines.append(f"  {rank}. 《{title}》{' '.join(text.split())[:AUDIT_CHARS]}")
+        lines += ["- 判断：", ""]
+        keys.append({"item": number, "qid": claim["qid"], "cell": cell, "prop": question["prop"],
+                     "stratum": claim["stratum"], "truth": claim["truth"], "judge_key": key,
+                     "verifier_q20": round(claim["scores"]["q20"], 4),
+                     "judge_score": round(claim.get("judge_score", claim["scores"]["q20"]), 4)})
+    corpus.close()
+    (out / "audit.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with (out / "audit_key.jsonl").open("w", encoding="utf-8") as stream:
+        for row in keys:
+            stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+    counts = {cell: sum(item[0] == cell for item in chosen) for cell, _, _ in AUDIT_CELLS}
+    print(json.dumps({"items": len(chosen), "cells": counts, "judge_key": key, "out": str(out)}, ensure_ascii=False))
+
+
 def run(args):
     if os.name != "posix":
         raise RuntimeError("run on the factory Linux environment")
@@ -374,8 +448,9 @@ def main():
     os.environ.update(HF_HUB_OFFLINE="1", HF_DATASETS_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
                       HF_HUB_DISABLE_TELEMETRY="1")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("smoke", "run", "worker"))
+    parser.add_argument("phase", choices=("smoke", "run", "audit", "worker"))
     parser.add_argument("--id")
+    parser.add_argument("--run", help="audit: the finished claim-cert run to sample from")
     parser.add_argument("--source-run", default="answer-prior-run-v1", help="answer-prior run with knownness.json")
     parser.add_argument("--corpus", type=Path, help="wiki-18.jsonl (the prepared corpus)")
     parser.add_argument("--verifier", type=Path, help="Qwen3-4B (thinking switch off)")
@@ -395,6 +470,11 @@ def main():
     args = parser.parse_args()
     if args.phase == "worker":
         worker_main(args)
+        return
+    if args.phase == "audit":
+        if not RUN_ID.fullmatch(args.run or "") or args.corpus is None:
+            parser.error("audit requires --run claim-cert-<name> and --corpus")
+        audit(args)
         return
     if not RUN_ID.fullmatch(args.id or ""):
         parser.error("--id must be claim-cert-<name> (lowercase letters, digits, dashes)")

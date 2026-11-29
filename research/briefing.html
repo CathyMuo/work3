@@ -1,5 +1,5 @@
 <section class="hero">
-  <div class="kicker">工作三 · ICML 2027 方法论文 · 方案 B（首个实验已冻结，待厂内运行）</div>
+  <div class="kicker">工作三 · ICML 2027 方法论文 · 方案 B（首个实验形式判定 PIVOT，转向前先做标签盲审）</div>
   <h1>检索能不能替模型的论断"发证"，而不是一删了之？</h1>
   <p class="lead">带统计保证的事实性方法把长回答拆成论断，删掉拿不准的，保证留下的几乎全对。代价是目标定到 95% 时，输出几乎被删空。方案 B 改为对拿不准的论断按预算补检索再判，整套自适应流程一起校准，在同样的错误率保证下保住更多正确论断；并把判官自身的误判纳入校准。</p>
   <div class="tags"><span>检索增强生成</span><span>事实性</span><span>保形风险控制</span><span>判官误差</span></div>
@@ -8,6 +8,19 @@
   <h2>当前状态</h2>
   <div id="brief-state"><p class="note">读取 research/STATE.json…</p></div>
   <p class="note">下方"最近一次实验"显示厂内运行的分阶段进度、已用时间和预计剩余时间。</p>
+</section>
+<section class="sec">
+  <h2>方案 B 首个实验结果（反馈 #66）</h2>
+  <table class="num">
+    <thead><tr><th>读数</th><th>结果</th><th>门槛</th></tr></thead>
+    <tbody>
+      <tr><td>G1 补检索比统一检索多保留的正确论断</td><td class="bad">不可测：任何 α 下都认证不出阈值，保留率全 0</td><td>≥ 10 点</td></tr>
+      <tr><td>J 判官在"自信答错"层的误判率</td><td>25%（Qwen3-32B 与 4B 几乎相同），"不知道"层约 1%</td><td>差距 ≥ 10 点</td></tr>
+      <tr><td>用判官标签校准后的实际错误率</td><td>约 α 的 3.5 倍</td><td>≥ 1.5α</td></tr>
+    </tbody>
+  </table>
+  <p>形式判定 PIVOT（转向"考虑判官误差的校准"）。但两项读数都来自同一批约 740 条论断：PopQA 标签说错，两个判官都说对。可能是判官误判，也可能是 PopQA 每题只列一个 Wikidata 值、漏掉了另一个正确值（职业、类型等多值关系）。</p>
+  <p class="callout">转向暂缓。先按事先写定的规则做标签核查：按单值、多值关系分解，并盲审 120 条论断。"标签说错但其实可接受"的比例 ≥ 50% 就撤回 PIVOT，≤ 25% 就执行。</p>
 </section>
 <section class="sec">
   <h2><i>1</i>方案 A 的去留检验：NO-GO</h2>

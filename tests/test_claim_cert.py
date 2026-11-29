@@ -161,5 +161,35 @@ class Pipeline(unittest.TestCase):
         self.assertIsNone(result["external_judge"])
 
 
+class Diagnostics(unittest.TestCase):
+    def test_audit_cells(self):
+        from work3.claim_cert import AUDIT_CELLS, audit_cell
+
+        self.assertEqual(sum(size for *_, size in AUDIT_CELLS), 120)
+        base = {"truth": False, "stratum": "wrong", "judge": True}
+        self.assertEqual(audit_cell(base, "judge"), "A")
+        self.assertEqual(audit_cell({**base, "judge": False}, "judge"), "C")
+        self.assertEqual(audit_cell({**base, "stratum": "unknown"}, "judge"), "B")
+        self.assertIsNone(audit_cell({**base, "stratum": "unknown", "judge": False}, "judge"))
+        self.assertEqual(audit_cell({**base, "truth": True, "stratum": "known"}, "judge"), "D")
+
+    def test_relation_split_and_diagnosis(self):
+        from work3.claim_cert_diag import MULTI, SINGLE, by_relation, diagnose
+
+        self.assertFalse(set(SINGLE) & set(MULTI))
+        self.assertEqual(len(SINGLE) + len(MULTI), 16)
+        claims = synthetic_claims(1200, 4)
+        for index, claim in enumerate(claims):
+            claim["prop"] = "occupation" if index % 2 else "father"
+            claim["judge"] = claim["self_judge"]
+        table = by_relation(claims, "self_judge")
+        self.assertEqual(set(table), {"occupation", "father"})
+        self.assertEqual(table["father"]["group"], "single")
+        result = diagnose(claims, 2)
+        self.assertEqual(set(result["groups"]), {"all", "single", "multi"})
+        self.assertIn("exploratory_g1", result["groups"]["single"])
+        self.assertIn("judge", result["groups"]["all"]["errors"])
+
+
 if __name__ == "__main__":
     unittest.main()
