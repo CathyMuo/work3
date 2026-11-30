@@ -1,5 +1,5 @@
 <section class="hero">
-  <div class="kicker">工作三 · ICML 2027 方法论文 · 方案 B（首个实验形式判定 PIVOT，转向前先做标签盲审）</div>
+  <div class="kicker">工作三 · ICML 2027 方法论文 · 方案 B（形式判定 PIVOT 暂缓；120 条盲标已冻结，待厂内诊断与盲审对照表）</div>
   <h1>检索能不能替模型的论断"发证"，而不是一删了之？</h1>
   <p class="lead">带统计保证的事实性方法把长回答拆成论断，删掉拿不准的，保证留下的几乎全对。代价是目标定到 95% 时，输出几乎被删空。方案 B 改为对拿不准的论断按预算补检索再判，整套自适应流程一起校准，在同样的错误率保证下保住更多正确论断；并把判官自身的误判纳入校准。</p>
   <div class="tags"><span>检索增强生成</span><span>事实性</span><span>保形风险控制</span><span>判官误差</span></div>
@@ -7,7 +7,25 @@
 <section class="sec">
   <h2>当前状态</h2>
   <div id="brief-state"><p class="note">读取 research/STATE.json…</p></div>
+  <p>2026-11-30：120 条盲标已在揭盲前冻结，口径和档位规则已写进协议。正在等厂内用一条 CPU 命令算按关系分组的诊断，并回传盲审对照表；收到后计算正式 L 并定档。暂无 GPU 任务。</p>
   <p class="note">下方"最近一次实验"显示厂内运行的分阶段进度、已用时间和预计剩余时间。</p>
+</section>
+<section class="sec">
+  <h2>标签盲审进展（反馈 #67）</h2>
+  <table class="num">
+    <thead><tr><th>项目</th><th>结果</th></tr></thead>
+    <tbody>
+      <tr><td>盲审导出</td><td>120 条，格子 60/20/20/20，外部判官键，盲性完好</td></tr>
+      <tr><td>盲态分布（选 1–5）</td><td>38 / 31 / 20 / 30 / 1；字面命中金标的 20 条即格子 D</td></tr>
+      <tr><td>标签为错的 100 条</td><td>可接受 69，错误 30，无法判断 1</td></tr>
+      <tr><td>主要机制</td><td>别名表不全 18，同名实体歧义 20，粒度不同 15，同一实体的另一个正确值 10，部分正确 5，题目有缺陷 1</td></tr>
+      <tr><td>20 条对抗式复核</td><td>17 条维持，3 条更正（全部偏宽）</td></tr>
+      <tr><td>正式 L</td><td>待盲审对照表；冻结盲标主口径的算术范围 0.492–1.000</td></tr>
+    </tbody>
+  </table>
+  <p>标签问题比协议设想的宽：协议只设想了多值关系漏掉另一个正确值，实际更多是别名表不全、同名实体歧义和粒度不同，单值关系里也有。所以按单值、多值关系分组的诊断只用来核对机制集中在哪里，正式判定只看 L。</p>
+  <p class="callout">揭盲前已把读法写进协议：同名实体歧义记为可接受；正式档位只看"冻结盲标 × 主口径"，L ≥ 0.5 撤回 PIVOT，≤ 0.25 执行。更正后跨档标"边界"，严格口径跨档标"依赖口径"。</p>
+  <p class="note"><a href="https://github.com/CathyMuo/work3/blob/main/docs/factory/claim_cert_diag.md">厂内诊断与回传指南</a> · <a href="https://github.com/CathyMuo/work3/blob/main/research/protocols/claim_cert_b0.md">揭盲前记录（冻结协议末尾）</a></p>
 </section>
 <section class="sec">
   <h2>方案 B 首个实验结果（反馈 #66）</h2>
@@ -72,6 +90,8 @@
       <tr><td>11-27</td><td>方案 A 判 NO-GO，比原定 12-04 早一周</td></tr>
       <tr><td>11-28</td><td>用户确认转方案 B；首个实验冻结、实现并发布</td></tr>
       <tr><td>其后半天</td><td>厂内运行（复用已有答案与向量，冒烟 10–15 分钟，正式 30–45 分钟）</td></tr>
+      <tr><td>11-29</td><td>形式判定 PIVOT，转向暂缓；先做标签盲审</td></tr>
+      <tr><td>11-30</td><td>120 条盲标冻结，口径与档位规则写进协议；厂内 CPU 诊断与盲审对照表回传（约 1 分钟）</td></tr>
       <tr><td>12 月</td><td>主表：长回答事实性（带人工标注的数据集）、开销—保留曲线、判官误差校正；同时推导专门的理论结论</td></tr>
       <tr><td>01-15 / 01-23</td><td>ICML 2027 摘要 / 全文截止（北京时间 19:59）</td></tr>
     </tbody>

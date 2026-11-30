@@ -1,6 +1,6 @@
 # Work 3
 
-**2026-11-29 方案 B 首个实验形式判定 PIVOT（G1 退化、J 过），转向暂缓：两项读数都取决于 PopQA 单值标签是否漏了正确答案，先做标签盲审。** [盲审导出指南](docs/factory/claim_cert_audit.md) · [冻结协议](research/protocols/claim_cert_b0.md) · [决策日志](research/DECISION_LOG.md)
+**2026-11-30 标签盲审：120 条盲标已在揭盲前冻结，口径与档位规则已写进协议。待厂内用一条 CPU 命令算按关系分组的诊断（D1），并把盲审对照表等小文件打包回传；PIVOT 仍暂缓。** [诊断与回传指南](docs/factory/claim_cert_diag.md) · [冻结协议](research/protocols/claim_cert_b0.md) · [决策日志](research/DECISION_LOG.md)
 
 方案 A 答案先验去留检验已于 2026-11-27 判 NO-GO 并收束。 [方案 A 协议](research/protocols/answer_prior_p0.md)
 
@@ -15,6 +15,6 @@
 - 历史多跳证据诊断见 [决策记录](research/DECISION_LOG.md)和[厂内回复 #15](docs/factory/REPLY_20261116_fb15.md)。
 - 家服实验：[Wikipedia 输入审计与冻结回放](docs/RSI_wikipedia_home.md)
 - 看板：`bash scripts/run_board.sh` → http://127.0.0.1:8766/（只读服务：研究说明 + 实时进度）
-- 目标：ICML 2027（主）/ SIGIR 2027（备），12-15 决定。
+- 目标：ICML 2027（纯方法论文）。
 
 仓库：https://github.com/CathyMuo/work3（公开，原名 work3_byd）。协作方式与工作2相同：家服开发并推送，厂内 4×H800 拉取运行、回传汇总。

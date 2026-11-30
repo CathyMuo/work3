@@ -1,6 +1,13 @@
+import io
+import json
 import math
+import os
 import random
+import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
 
 from work3.claim_cert_stats import (ALPHAS, CONFIGS, COST, GRID, TARGETS, aggregate, auc, binom_cdf, decide,
                                     escalated, evaluate, final_scores, fit_rule, judge_calibration, judge_errors,
@@ -161,6 +168,54 @@ class Pipeline(unittest.TestCase):
         self.assertIsNone(result["external_judge"])
 
 
+def synthetic_run(root, n=600):
+    """A finished claim-cert run and its source run under `root`, shaped like claim-cert-run-j1 after the export."""
+    from work3.claim_cert import AUDIT_CELLS, SOURCE_SUMMARY, SUMMARY
+    from work3.claim_cert_diag import MULTI, SINGLE
+
+    run_dir, source_dir = Path(root) / "claim-cert-run-j1", Path(root) / "answer-prior-run-v1"
+    (run_dir / "audit").mkdir(parents=True)
+    source_dir.mkdir()
+    relations = SINGLE + MULTI
+    claims = synthetic_claims(n, 9)
+    for index, claim in enumerate(claims):
+        claim["prop"] = relations[index % len(relations)]
+        claim["judge_score"] = round(claim["scores"]["q10"], 4)
+        claim["judge"] = claim["judge_score"] >= 0.5
+    with (run_dir / "claims.jsonl").open("w", encoding="utf-8") as stream:
+        for claim in claims:
+            stream.write(json.dumps(claim) + "\n")
+    summary = {"verdict": "PIVOT", "judge_gate": "external",
+               "counts": {"claims": len(claims), "true": sum(claim["truth"] for claim in claims)},
+               "self_judge": {"errors": judge_errors(claims, "self_judge")},
+               "external_judge": {"errors": judge_errors(claims, "judge")}}
+    (run_dir / SUMMARY).write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    inputs = {"provenance": {"protocol": "claim_cert_b0_v1", "source_run": source_dir.name}, "claims": len(claims)}
+    (run_dir / "inputs.json").write_text(json.dumps(inputs, indent=2) + "\n", encoding="utf-8")
+    items = "".join(f"## 第 {number} 条\n- 关系：genre\n- 问题：What genre is Work {number}?\n- 判断：\n\n"
+                    for number in range(1, 121))
+    (run_dir / "audit" / "audit.md").write_text("# 论断标签盲审（反馈 #66）\n\n" + items, encoding="utf-8")
+    cells = [cell for cell, _, size in AUDIT_CELLS for _ in range(size)]
+    random.Random(3).shuffle(cells)
+    with (run_dir / "audit" / "audit_key.jsonl").open("w", encoding="utf-8") as stream:
+        for number, cell in enumerate(cells, 1):
+            stream.write(json.dumps({"item": number, "qid": f"c{number}", "cell": cell, "prop": "genre",
+                                     "judge_key": "judge"}) + "\n")
+    source = {"phase": "run", "verdict": "NO-GO", "note": "合成的来源运行"}
+    (source_dir / SOURCE_SUMMARY).write_text(json.dumps(source, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return run_dir, source_dir
+
+
+def packed_run(folder):
+    """Run mode on a synthetic run; returns the run directory, the source directory and the bundle path."""
+    from work3.claim_cert_diag import BUNDLE, run_diag
+
+    run_dir, source_dir = synthetic_run(folder)
+    with redirect_stdout(io.StringIO()):
+        run_diag(run_dir, source_dir, 2)
+    return run_dir, source_dir, run_dir / "audit" / BUNDLE
+
+
 class Diagnostics(unittest.TestCase):
     def test_audit_cells(self):
         from work3.claim_cert import AUDIT_CELLS, audit_cell
@@ -189,6 +244,123 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(set(result["groups"]), {"all", "single", "multi"})
         self.assertIn("exploratory_g1", result["groups"]["single"])
         self.assertIn("judge", result["groups"]["all"]["errors"])
+
+    def test_diag_run_mode_pass(self):
+        from work3.claim_cert_diag import BUNDLE, main
+
+        with tempfile.TemporaryDirectory() as folder:
+            run_dir, _ = synthetic_run(folder)
+            with mock.patch.dict(os.environ, {"WIKI_RSI_ROOT": folder}), redirect_stdout(io.StringIO()) as output:
+                code = main(["--run", "claim-cert-run-j1", "--splits", "2"])
+            line = json.loads(output.getvalue().strip().split("\n")[-1])
+            self.assertEqual((code, line["verdict"]), (0, "PASS"))
+            self.assertEqual(set(line["checks"]), {"claims_match_summary", "judge_errors_match_summary",
+                                                   "relations_all_grouped", "audit_export_intact",
+                                                   "bundle_within_limit"})
+            self.assertTrue(all(line["checks"].values()))
+            for name in ("diag.json", "diag.md", BUNDLE):
+                self.assertTrue((run_dir / "audit" / name).is_file())
+            self.assertEqual(line["bundle_bytes"], (run_dir / "audit" / BUNDLE).stat().st_size)
+            diag = json.loads((run_dir / "audit" / "diag.json").read_text(encoding="utf-8"))
+            self.assertEqual(set(diag), {"relations", "groups", "meta", "checks"})
+            self.assertEqual((diag["meta"]["run"], diag["meta"]["source_run"], diag["meta"]["splits"]),
+                             ("claim-cert-run-j1", "answer-prior-run-v1", 2))
+            self.assertEqual(diag["checks"], line["checks"])
+            (run_dir / "inputs.json").unlink()
+            with mock.patch.dict(os.environ, {"WIKI_RSI_ROOT": folder}), redirect_stdout(io.StringIO()), \
+                    redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(main(["--run", "claim-cert-run-j1", "--splits", "2"]), 2)
+            self.assertIn("inputs.json", error.getvalue())
+
+    def test_diag_run_mode_fails_on_mismatch(self):
+        from work3.claim_cert import SUMMARY
+        from work3.claim_cert_diag import BUNDLE, run_diag
+
+        with tempfile.TemporaryDirectory() as folder:
+            run_dir, source_dir = synthetic_run(folder)
+            summary = json.loads((run_dir / SUMMARY).read_text(encoding="utf-8"))
+            summary["self_judge"]["errors"]["fp_wrong"] = 0.999
+            (run_dir / SUMMARY).write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+            key = run_dir / "audit" / "audit_key.jsonl"
+            key.write_text("".join(key.read_text(encoding="utf-8").splitlines(keepends=True)[:-1]), encoding="utf-8")
+            with redirect_stdout(io.StringIO()):
+                line, code = run_diag(run_dir, source_dir, 2)
+            self.assertEqual((code, line["verdict"]), (1, "FAIL"))
+            self.assertFalse(line["checks"]["judge_errors_match_summary"])
+            self.assertFalse(line["checks"]["audit_export_intact"])
+            self.assertTrue(line["checks"]["claims_match_summary"] and line["checks"]["relations_all_grouped"])
+            bundle = (run_dir / "audit" / BUNDLE).read_text(encoding="utf-8")
+            self.assertIn("\nverdict: FAIL\n", bundle)
+
+    def test_bundle_roundtrip(self):
+        from work3.claim_cert import SOURCE_SUMMARY, SUMMARY
+        from work3.claim_cert_diag import unpack
+
+        with tempfile.TemporaryDirectory() as folder:
+            run_dir, source_dir, bundle = packed_run(folder)
+            out = Path(folder) / "unpacked"
+            result = unpack(bundle, out)
+            originals = {"audit/diag.md": run_dir / "audit" / "diag.md",
+                         "audit/diag.json": run_dir / "audit" / "diag.json", SUMMARY: run_dir / SUMMARY,
+                         "inputs.json": run_dir / "inputs.json",
+                         f"answer-prior-run-v1/{SOURCE_SUMMARY}": source_dir / SOURCE_SUMMARY,
+                         "audit/audit_key.jsonl": run_dir / "audit" / "audit_key.jsonl"}
+            self.assertTrue(result["ok"])
+            self.assertEqual([row["path"] for row in result["sections"]], list(originals))
+            self.assertEqual(result["last_section"], "audit/audit_key.jsonl")
+            self.assertTrue(all(row["sha256_ok"] and row["canonical_ok"] for row in result["sections"]))
+            for name, path in originals.items():
+                self.assertEqual((out / name).read_bytes(), path.read_bytes())
+            self.assertEqual(result["verdict"], "PASS")
+            self.assertEqual([row["path"] for row in result["not_included"]], ["claims.jsonl", "audit/audit.md"])
+            self.assertIn("gzip_bytes", result["not_included"][0])
+
+    def test_bundle_survives_whitespace_damage(self):
+        from work3.claim_cert_diag import unpack
+
+        with tempfile.TemporaryDirectory() as folder:
+            run_dir, _, bundle = packed_run(folder)
+            lines = [line.strip() for line in bundle.read_text(encoding="utf-8").split("\n")]
+            damaged = Path(folder) / "pasted.txt"
+            damaged.write_bytes(("回执正文：文本包如下。\r\n\r\n  厂内说明一行  \r\n" + "\r\n".join(lines)
+                                 + "\r\n以上是全部内容。\r\n谢谢\r\n").encode("utf-8"))
+            out = Path(folder) / "unpacked"
+            result = unpack(damaged, out)
+            self.assertTrue(result["ok"])
+            self.assertTrue(all(row["canonical_ok"] for row in result["sections"]))
+            self.assertFalse(result["sections"][1]["sha256_ok"])  # diag.json lost its indentation
+            self.assertEqual(result["verdict"], "PASS")
+            for name in ("audit/diag.json", "wiki_rsi_claim_cert_summary.json", "inputs.json"):
+                self.assertEqual(json.loads((out / name).read_text(encoding="utf-8")),
+                                 json.loads((run_dir / name).read_text(encoding="utf-8")))
+            read_jsonl = lambda path: [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n")
+                                       if line.strip()]
+            self.assertEqual(read_jsonl(out / "audit" / "audit_key.jsonl"),
+                             read_jsonl(run_dir / "audit" / "audit_key.jsonl"))
+
+    def test_bundle_detects_corruption(self):
+        from work3.claim_cert import SUMMARY
+        from work3.claim_cert_diag import main
+
+        with tempfile.TemporaryDirectory() as folder:
+            _, _, bundle = packed_run(folder)
+            text = bundle.read_text(encoding="utf-8")
+            begin, end = text.index(f"===== BEGIN {SUMMARY} "), text.index(f"===== END {SUMMARY} ")
+            changed = text[begin:end].replace('"claims": 600', '"claims": 601', 1)
+            self.assertNotEqual(changed, text[begin:end])
+            corrupt = Path(folder) / "corrupt.txt"
+            corrupt.write_text(text[:begin] + changed + text[end:], encoding="utf-8")
+            out = Path(folder) / "unpacked"
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main(["--unpack", str(corrupt), "--out", str(out)]), 1)
+            self.assertEqual(json.loads(output.getvalue().strip().split("\n")[-1])["canonical_mismatch"], [SUMMARY])
+            self.assertTrue((out / f"{SUMMARY}.mismatch").is_file())
+            self.assertFalse((out / SUMMARY).exists())
+            truncated = Path(folder) / "truncated.txt"
+            truncated.write_text(text[:text.rindex("===== END ")], encoding="utf-8")
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(main(["--unpack", str(truncated), "--out", str(Path(folder) / "cut")]), 2)
+            self.assertIn("END marker missing", error.getvalue())
 
 
 if __name__ == "__main__":
