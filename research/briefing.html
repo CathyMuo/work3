@@ -1,5 +1,5 @@
 <section class="hero">
-  <div class="kicker">工作三 · ICML 2027 方法论文 · 方案 B（首个实验的 PIVOT 已撤回；第二个实验已冻结，待厂内只读数据清点）</div>
+  <div class="kicker">工作三 · ICML 2027 方法论文 · 方案 B（首个实验的 PIVOT 已撤回；第二个实验清点完成，待厂内预审运行）</div>
   <h1>检索能不能替模型的论断"发证"，而不是一删了之？</h1>
   <p class="lead">带统计保证的事实性方法把长回答拆成论断，删掉拿不准的，保证留下的几乎全对。代价是目标定到 95% 时，输出几乎被删空。方案 B 改为对拿不准的论断按预算补检索再判，整套自适应流程一起校准，在同样的错误率保证下保住更多正确论断；并把判官自身的误判纳入校准。</p>
   <div class="tags"><span>检索增强生成</span><span>事实性</span><span>保形风险控制</span><span>判官误差</span></div>
@@ -7,7 +7,7 @@
 <section class="sec">
   <h2>当前状态</h2>
   <div id="brief-state"><p class="note">读取 research/STATE.json…</p></div>
-  <p>2026-12-01：揭盲完成，正式 L = 0.915，PIVOT 已撤回。第二个实验 claim_cert_b1_v1 已在看到任何新数据之前冻结。正在等厂内用一条 CPU 命令做只读数据清点；清点回来后按协议写定的规则落定参数，再发布实验入口。暂无 GPU 任务。</p>
+  <p>2026-12-01：揭盲完成，正式 L = 0.915，PIVOT 已撤回。第二个实验 claim_cert_b1_v1 的只读清点已完成：FEVER 按协议规则落定，正式集 10,241 条（真论断占比 0.4974），预审池 4,000 条，数据与协议的假设一致。实验入口已发布，正在等厂内四卡预审运行；家服盲标通过后才做正式运行。</p>
   <p class="note">下方"最近一次实验"显示厂内运行的分阶段进度、已用时间和预计剩余时间。</p>
 </section>
 <section class="sec">
@@ -26,7 +26,7 @@
     </tbody>
   </table>
   <p class="callout">三道闸任何一道不过，读作"测不了"，不读作"方法无效"。判官误差降为次要读数，直接对人工标签测，不再触发转向。</p>
-  <p class="note"><a href="https://github.com/CathyMuo/work3/blob/main/research/protocols/claim_cert_b1.md">冻结协议</a> · <a href="https://github.com/CathyMuo/work3/blob/main/docs/factory/claim_cert_b1_inventory.md">只读数据清点指南</a></p>
+  <p class="note"><a href="https://github.com/CathyMuo/work3/blob/main/research/protocols/claim_cert_b1.md">冻结协议（含修订 1、2）</a> · <a href="https://github.com/CathyMuo/work3/blob/main/docs/factory/claim_cert_b1.md">厂内指南（预审运行与正式运行）</a> · <a href="https://github.com/CathyMuo/work3/blob/main/docs/factory/claim_cert_b1_inventory.md">只读数据清点指南（已完成）</a></p>
 </section>
 <section class="sec">
   <h2>揭盲结果（反馈 #68）</h2>
@@ -126,7 +126,8 @@
       <tr><td>其后半天</td><td>厂内运行（复用已有答案与向量，冒烟 10–15 分钟，正式 30–45 分钟）</td></tr>
       <tr><td>11-29</td><td>形式判定 PIVOT，转向暂缓；先做标签盲审</td></tr>
       <tr><td>11-30</td><td>120 条盲标冻结，口径与档位规则写进协议；厂内 CPU 诊断与盲审对照表回传（约 1 分钟）</td></tr>
-      <tr><td>12-01</td><td>揭盲：正式 L = 0.915，撤回 PIVOT；第二个实验 claim_cert_b1_v1 冻结；厂内只读数据清点（CPU）</td></tr>
+      <tr><td>12-01</td><td>揭盲：正式 L = 0.915，撤回 PIVOT；第二个实验 claim_cert_b1_v1 冻结；厂内只读数据清点完成，FEVER 落定；发布实验入口</td></tr>
+      <tr><td>12-02 起</td><td>厂内预审运行（四卡，15–20 分钟）；家服盲标、冻结、复核、揭盲</td></tr>
       <tr><td>12 月上旬</td><td>预审运行、标签预审、正式运行；卖点的最终判定不晚于 12-14</td></tr>
       <tr><td>12 月中下旬</td><td>通过后做主表：长回答事实性（带人工标注的数据集）、开销—保留曲线；同时推导专门的理论结论</td></tr>
       <tr><td>01-15 / 01-23</td><td>ICML 2027 摘要 / 全文截止（北京时间 19:59）</td></tr>

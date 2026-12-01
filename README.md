@@ -1,6 +1,6 @@
 # Work 3
 
-**2026-12-01 揭盲完成：正式 L = 54/59 = 0.915，按事先写定的规则撤回 PIVOT。卖点改在标签可靠的测试台上重测：第二个实验 `claim_cert_b1_v1` 已在看到任何新数据之前冻结，主测试台 FEVER，备选 HoVer。待厂内用一条 CPU 命令做只读数据清点。** [清点指南](docs/factory/claim_cert_b1_inventory.md) · [冻结协议](research/protocols/claim_cert_b1.md) · [首个实验的揭盲后记录](research/protocols/claim_cert_b0.md) · [决策日志](research/DECISION_LOG.md)
+**2026-12-01 第二个实验 `claim_cert_b1_v1`：只读清点完成，FEVER 按协议规则落定（正式集 10,241 条，预审池 4,000 条），数据与协议的假设一致。实验入口已发布，待厂内四卡预审运行；标签预审通过后再做正式运行。** [厂内指南](docs/factory/claim_cert_b1.md) · [冻结协议（含修订 1、2）](research/protocols/claim_cert_b1.md) · [首个实验的揭盲后记录](research/protocols/claim_cert_b0.md) · [决策日志](research/DECISION_LOG.md)
 
 方案 A 答案先验去留检验已于 2026-11-27 判 NO-GO 并收束。 [方案 A 协议](research/protocols/answer_prior_p0.md)
 
