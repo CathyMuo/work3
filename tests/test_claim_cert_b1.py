@@ -13,10 +13,11 @@ from unittest import mock
 
 from work3 import claim_cert_b1 as b1
 from work3 import claim_cert_stats as b0
-from work3.claim_cert_b1_stats import (AUDIT_CELLS, COST, UNIFORM, VERDICTS, YES_NO, aggregate, audit_cell,
-                                       combinations, decide, escalate, fit_escalation, ideal_gain, judge_calibration,
-                                       judge_errors, preaudit_readout, random_reference, readings, review_items,
-                                       run_split, split_of, uniform_reference, wilson)
+from work3.claim_cert_b1_stats import (AUDIT_CELLS, COST, UNIFORM, VERDICTS, YES_NO, aggregate, apply_policy,
+                                       audit_cell, combinations, decide, escalate, fit_escalation, ideal_gain,
+                                       judge_calibration, judge_errors, part_of, preaudit_readout, random_reference,
+                                       readings, review_items, run_split, split_of, tie_order, uniform_reference,
+                                       wilson)
 from work3.claim_cert_diag import BUNDLE, BUNDLE_LIMIT, unpack
 
 DEPTHS = (1, 3, 5, 10, 20)
@@ -192,6 +193,136 @@ class Rules(unittest.TestCase):
                                        cell["reference_random"] - cell["reference_uniform"])
         without = run_split(claims, 1, nei=False, alphas=(0.1,))
         self.assertTrue(all(cell["rule"] != "nei" for cell in without["adaptive"]["0.1"].values()))
+
+
+def tied_sample(n, seed, prefix="t"):
+    """Stage-1 scores with large blocks of exactly 0 and exactly 1 (as when Yes or No is missing from the top 20),
+    and pN with a block of exactly 0."""
+    rng = random.Random(seed)
+    rows = []
+    for index in range(n):
+        draw = rng.random()
+        score = 0.0 if draw < 0.5 else 1.0 if draw < 0.8 else rng.uniform(0.02, 0.98)
+        truth = rng.random() < (0.97 if score == 1.0 else 0.03 if score == 0.0 else score)
+        pn = 0.0 if rng.random() < 0.5 else rng.random()
+        rows.append({"key": f"{prefix}{seed}:{index}", "score": score, "truth": truth, "pn": pn})
+    return rows
+
+
+def flags_of(fitted, rows, repeat=None):
+    return [escalate(fitted, row["score"], row["pn"], None if repeat is None else tie_order(repeat, row["key"]))
+            for row in rows]
+
+
+def fit_on(rows, rule, fraction, repeat=None):
+    ties = None if repeat is None else [tie_order(repeat, row["key"]) for row in rows]
+    return fit_escalation(rule, [row["score"] for row in rows], [row["pn"] for row in rows],
+                          [row["truth"] for row in rows], 0.1, fraction, ties)
+
+
+class TieOrder(unittest.TestCase):
+    """Amendment 3: exactly ceil(fraction * n) tuning claims per rule; equal keys ordered by a per-split hash."""
+
+    def test_without_repeated_scores_the_amended_rules_equal_the_earlier_form(self):
+        generator = random.Random(11)
+        tune = [{"key": f"u:{index}", "score": generator.random(), "truth": generator.random() < 0.6,
+                 "pn": generator.random()} for index in range(1500)]
+        other = [{"key": f"v:{index}", "score": generator.random(), "truth": True, "pn": generator.random()}
+                 for index in range(1500)]
+        for rule in ("near", "below", "nei"):
+            for fraction in (0.1, 0.4, 1.0):
+                old, new = fit_on(tune, rule, fraction), fit_on(tune, rule, fraction, repeat=2)
+                self.assertEqual(flags_of(old, tune), flags_of(new, tune, 2), (rule, fraction))
+                self.assertEqual(flags_of(old, other), flags_of(new, other, 2), (rule, fraction))
+
+    def test_ties_escalate_exactly_the_protocol_share(self):
+        tune, fresh = tied_sample(2000, 1), tied_sample(20000, 2, prefix="f")
+        for rule, fraction in (("near", 0.3), ("below", 0.3), ("nei", 0.7), ("near", 0.05), ("nei", 0.2)):
+            new = fit_on(tune, rule, fraction, repeat=0)
+            taken = sum(flags_of(new, tune, 0))
+            if rule == "below":
+                room = sum(1 for row in tune if escalate({**new, "order": (math.inf, "")}, row["score"], 0.0))
+                self.assertEqual(taken, min(room, math.ceil(fraction * len(tune) - 1e-9)))
+            else:
+                self.assertEqual(taken, math.ceil(fraction * len(tune) - 1e-9), (rule, fraction))
+            share = sum(flags_of(new, fresh, 0)) / len(fresh)
+            self.assertAlmostEqual(share, taken / len(tune), delta=0.03, msg=(rule, fraction))
+        # the earlier form escalates the whole block the width lands on
+        for rule, fraction in (("near", 0.3), ("below", 0.3), ("nei", 0.7)):
+            old = fit_on(tune, rule, fraction)
+            self.assertGreater(sum(flags_of(old, tune)) / len(tune), fraction + 0.15, rule)
+
+    def test_below_stays_under_the_centre_and_takes_all_when_short(self):
+        tune = tied_sample(1000, 3)
+        fitted = fit_on(tune, "below", 1.0, repeat=0)
+        flags = flags_of(fitted, tune, 0)
+        below = [logit_of(row["score"]) < fitted["centre"] for row in tune]
+        self.assertEqual(flags, below)
+        nothing = fit_escalation("below", [1.0] * 50, [0.0] * 50, [True] * 50, 0.1, 0.5,
+                                 [tie_order(0, f"k{index}") for index in range(50)])
+        self.assertIsNone(nothing["order"])
+        self.assertFalse(escalate(nothing, 0.0, 0.0, "0"))
+
+    def test_order_ignores_row_order_and_changes_with_the_split(self):
+        tune = tied_sample(1500, 4)
+        shuffled = list(tune)
+        random.Random(5).shuffle(shuffled)
+        for rule in ("near", "below", "nei"):
+            first = fit_on(tune, rule, 0.3, repeat=7)
+            again = fit_on(shuffled, rule, 0.3, repeat=7)
+            self.assertEqual(first, again)
+        one = {row["key"] for row, flag in zip(tune, flags_of(fit_on(tune, "nei", 0.7, repeat=0), tune, 0)) if flag}
+        two = {row["key"] for row, flag in zip(tune, flags_of(fit_on(tune, "nei", 0.7, repeat=1), tune, 1)) if flag}
+        self.assertEqual(len(one), len(two))
+        self.assertNotEqual(one, two)
+        self.assertEqual(tie_order(3, "a:b"), hashlib.sha256(b"claim_cert_b1:tie:3:a:b").hexdigest())
+
+    def test_policy_uses_the_tie_hashes(self):
+        rows = [{"key": f"p:{index}", "scores": {"c1": 0.0 if index % 2 else 1.0, "c5": 0.5}, "pn": {"n1": 0.0}}
+                for index in range(400)]
+        ties = {row["key"]: tie_order(0, row["key"]) for row in rows}
+        fitted = fit_escalation("nei", [row["scores"]["c1"] for row in rows], [0.0] * 400, [True] * 400, 0.1, 0.25,
+                                [ties[row["key"]] for row in rows])
+        scores, flags, cost = apply_policy(rows, "c1", "c5", fitted, ties)
+        self.assertEqual(sum(flags), 100)
+        self.assertAlmostEqual(cost, 1 + 0.25 * 5)
+        self.assertEqual(sum(score == 0.5 for score in scores), 100)
+
+    def test_groups_move_together_and_plain_claims_keep_their_split(self):
+        claims = [{"key": f"g:{index}", "group": f"hpqa:{index // 3}"} for index in range(3000)]
+        for repeat in (0, 9, 49):
+            for start in range(0, 3000, 3):
+                self.assertEqual(len({part_of(claim, repeat) for claim in claims[start:start + 3]}), 1)
+            self.assertEqual(part_of({"key": "fever_dev:dev_7"}, repeat), split_of("fever_dev:dev_7", repeat))
+            self.assertEqual(part_of({"key": "x:1", "group": None}, repeat), split_of("x:1", repeat))
+        data = world(1200, 8, (0.62, 0.75, 0.80, 0.85, 0.89), 0.45, 0.03, 0.01)
+        grouped = [{**claim, "group": f"hpqa:{index // 4}"} for index, claim in enumerate(data)]
+        result = run_split(grouped, 2, alphas=(0.1,))
+        expected = {name: sum(part_of(claim, 2) == name for claim in grouped) for name in ("tune", "calib", "test")}
+        self.assertEqual(result["sizes"], expected)
+        self.assertTrue(all(size % 4 == 0 for size in expected.values()))
+
+    def test_run_split_without_ties_is_unchanged_and_with_ties_keeps_the_budget(self):
+        smooth = world(2000, 6, (0.62, 0.75, 0.80, 0.85, 0.89), 0.45, 0.03, 0.01)
+        self.assertEqual(run_split(smooth, 4, alphas=(0.1,)), run_split(smooth, 4, alphas=(0.1,), tie_break=False))
+        tied = []
+        for claim in world(4000, 7, (0.62, 0.75, 0.80, 0.85, 0.89), 0.45, 0.03, 0.01):
+            scores = {key: 0.0 if value < 0.05 else 1.0 if value > 0.95 else value
+                      for key, value in claim["scores"].items()}
+            tied.append({**claim, "scores": scores, "pn": {key: 0.0 if value < 0.3 else value
+                                                           for key, value in claim["pn"].items()}})
+        nominal = {target: {(a, b): f for a, b, f in combinations(target)} for target in (3, 5, 10)}
+        for repeat in (0, 1):
+            result = run_split(tied, repeat, alphas=(0.1, 0.2))
+            for alpha in ("0.1", "0.2"):
+                for target in (3, 5, 10):
+                    cell = result["adaptive"][alpha][str(target)]
+                    share = nominal[target][(cell["first"], cell["second"])]
+                    self.assertLessEqual(cell["escalated"], share + 0.06, (repeat, alpha, target, cell["rule"]))
+
+
+def logit_of(score):
+    return b0.logit(score)
 
 
 class Decision(unittest.TestCase):

@@ -3,8 +3,16 @@ three escalation rules, the uniform-depth and random-allocation references, the 
 G1, the decision table, judge readouts and the label-noise floor of the pre-audit.
 
 Frozen protocol: research/protocols/claim_cert_b1.md. Standard library only, so every rule is unit-tested on CPU.
-The certified threshold (exact binomial test over the fixed grid, Bonferroni, delta 0.1) and the near / below rules
-are the first experiment's code, imported unchanged; nothing here edits that module or its tables.
+The certified threshold (exact binomial test over the fixed grid, Bonferroni, delta 0.1), the distance of the near /
+below rules and their first-experiment form are imported unchanged from the first experiment; nothing here edits
+that module or its tables.
+
+Amendment 3 (tie order): every escalation rule takes exactly ceil(fraction * n) tuning claims in the order of its
+primary key (near / below: logit distance to the centre, ascending; nei: pN, descending); equal keys are ordered by
+sha256("claim_cert_b1:tie:<split>:<claim key>"). The cut (key, hash) of the tuning split is applied unchanged to the
+calibration and test splits. Without repeated scores this equals the earlier form, which stays available
+(`tie_break=False`) only to reproduce a run made before the amendment. The 50 splits hash a group key when a claim
+carries one (HoVer: its hpqa_id), else the claim key.
 """
 
 import hashlib
@@ -12,7 +20,8 @@ import math
 import random
 from collections import Counter
 
-from work3.claim_cert_stats import auc, escalated, evaluate, fit_rule, ltt, mean, percentile
+from work3.claim_cert_stats import (GRID, auc, distance, escalated, evaluate, fit_rule, logit, ltt, mean,
+                                    percentile)
 
 PROTOCOL = "claim_cert_b1_v1"
 ALPHAS = (0.05, 0.1, 0.2)
@@ -56,11 +65,17 @@ def at_least(count, share, total):
 # ----------------------------------------------------------------------------- splits and references
 
 def split_of(key, repeat):
-    """25 / 25 / 50 split of claim keys, as in the first experiment with this protocol's prefix."""
+    """25 / 25 / 50 split of claim keys (or group keys), as in the first experiment with this protocol's prefix."""
     value = int(hashlib.sha256(f"{PROTOCOL}:split:{repeat}:{key}".encode("utf-8")).hexdigest()[:8], 16) / 2 ** 32
     if value < FRACTIONS["tune"]:
         return "tune"
     return "calib" if value < FRACTIONS["tune"] + FRACTIONS["calib"] else "test"
+
+
+def part_of(claim, repeat):
+    """The part of one claim in split `repeat`: claims sharing a group key (amendment 3, HoVer) move together;
+    a claim without one is split by its own key, exactly as before."""
+    return split_of(claim.get("group") or claim["key"], repeat)
 
 
 def running_best(points):
@@ -110,29 +125,70 @@ def combinations(target):
     return rows
 
 
-def fit_escalation(rule, stage1, pn, labels, alpha, fraction):
-    """Escalation rule fixed on the tuning split. near / below: the first experiment's rule around the stage-1
-    certified threshold. nei: escalate the claims whose 'not enough information' reading pN is highest; the cut is
-    the ceil(fraction * n)-th largest pN on the tuning split and is reused unchanged on calibration and test."""
+TIE_PREFIX = "claim_cert_b1:tie"
+
+
+def tie_order(repeat, key):
+    """Amendment 3: the order of claims whose primary escalation key is equal, fixed per split."""
+    return hashlib.sha256(f"{TIE_PREFIX}:{repeat}:{key}".encode("utf-8")).hexdigest()
+
+
+def rule_key(rule, score, pn, centre):
+    """Primary escalation key, ascending = escalated first. inf: the claim cannot be escalated (below, at or above
+    the centre)."""
     if rule == "nei":
-        ranked = sorted(pn, reverse=True)
-        if not ranked:
-            return {"rule": "nei", "cut": math.inf}
-        count = min(len(ranked), max(1, math.ceil(fraction * len(ranked) - 1e-9)))
-        return {"rule": "nei", "cut": ranked[count - 1]}
-    return fit_rule(stage1, labels, alpha, fraction, rule)
+        return -pn
+    return distance(score, centre, rule)
 
 
-def escalate(fitted, score, pn):
+def fit_escalation(rule, stage1, pn, labels, alpha, fraction, ties=None):
+    """Escalation rule fixed on the tuning split.
+
+    With `ties` (one tie hash per claim, amendment 3): exactly ceil(fraction * n) claims in the order (primary key,
+    tie hash); the cut is the last of them. near / below centre on the stage-1 certified threshold (the grid top when
+    none is certified); nei ranks pN from the highest. below never escalates a claim at or above the centre, even
+    when that leaves budget unused.
+
+    Without `ties` (the form before amendment 3, kept to reproduce earlier runs): near / below are the first
+    experiment's rule (every claim within the tuned width); nei escalates every claim whose pN is at least the
+    ceil(fraction * n)-th largest."""
+    if ties is None:
+        if rule == "nei":
+            ranked = sorted(pn, reverse=True)
+            if not ranked:
+                return {"rule": "nei", "cut": math.inf}
+            count = min(len(ranked), max(1, math.ceil(fraction * len(ranked) - 1e-9)))
+            return {"rule": "nei", "cut": ranked[count - 1]}
+        return fit_rule(stage1, labels, alpha, fraction, rule)
+    centre = None
+    if rule != "nei":
+        threshold = ltt(stage1, labels, alpha)
+        centre = logit(threshold if threshold is not None else max(GRID))
+    keys = [rule_key(rule, score, value, centre) for score, value in zip(stage1, pn)]
+    ranked = sorted((key, tie) for key, tie in zip(keys, ties) if key != math.inf)
+    if not ranked:
+        return {"rule": rule, "centre": centre, "order": None}  # nothing can be escalated under this rule
+    count = min(len(ranked), max(1, math.ceil(fraction * len(keys) - 1e-9)))
+    return {"rule": rule, "centre": centre, "order": ranked[count - 1]}
+
+
+def escalate(fitted, score, pn, tie=None):
+    if "order" in fitted:  # amendment 3
+        if fitted["order"] is None:
+            return False
+        key = rule_key(fitted["rule"], score, pn, fitted["centre"])
+        return key != math.inf and (key, tie) <= fitted["order"]
     if fitted["rule"] == "nei":
         return pn >= fitted["cut"]
     return escalated(score, fitted)
 
 
-def apply_policy(rows, first, second, fitted):
-    """Final scores (second stage for escalated claims), escalation flags and the realised cost."""
+def apply_policy(rows, first, second, fitted, ties=None):
+    """Final scores (second stage for escalated claims), escalation flags and the realised cost. `ties` maps claim
+    keys to tie hashes when the rule was fitted with them."""
     nei = NEI_OF[first]
-    flags = [escalate(fitted, row["scores"][first], row["pn"][nei]) for row in rows]
+    flags = [escalate(fitted, row["scores"][first], row["pn"][nei], ties[row["key"]] if ties else None)
+             for row in rows]
     scores = [row["scores"][second] if flag else row["scores"][first] for row, flag in zip(rows, flags)]
     share = sum(flags) / len(flags) if flags else 0.0
     return scores, flags, COST[first] + share * COST[second]
@@ -166,15 +222,17 @@ def column(rows, key):
     return [row["scores"][key] for row in rows]
 
 
-def run_split(claims, repeat, label_key="truth", nei=True, alphas=ALPHAS, targets=TARGETS):
+def run_split(claims, repeat, label_key="truth", nei=True, alphas=ALPHAS, targets=TARGETS, tie_break=True):
     """Uniform and adaptive policies on one tuning / calibration / test split of one verifier arm.
 
-    claims: dicts with key, truth, scores (c0..c20), pn (n1, n3) and, for judge-label calibration, the judge label.
-    `label_key` names the labels used for tuning and calibration; the test split is always scored against the
-    truth. `nei` false drops the nei rule (three-way prompts parsed below 0.95)."""
+    claims: dicts with key, truth, scores (c0..c20), pn (n1, n3), optionally a group key (claims of one group stay
+    in one part) and, for judge-label calibration, the judge label. `label_key` names the labels used for tuning and
+    calibration; the test split is always scored against the truth. `nei` false drops the nei rule (three-way prompts
+    parsed below 0.95). `tie_break` false applies the escalation rules as before amendment 3 (reproduction only)."""
     parts = {"tune": [], "calib": [], "test": []}
     for claim in claims:
-        parts[split_of(claim["key"], repeat)].append(claim)
+        parts[part_of(claim, repeat)].append(claim)
+    ties = {claim["key"]: tie_order(repeat, claim["key"]) for claim in claims} if tie_break else None
     tune, calib, test = parts["tune"], parts["calib"], parts["test"]
     labels = lambda rows: [bool(row[label_key]) for row in rows]
     truth_test = [bool(row["truth"]) for row in test]
@@ -202,16 +260,17 @@ def run_split(claims, repeat, label_key="truth", nei=True, alphas=ALPHAS, target
             for first, second, fraction in options:
                 for rule in rules:
                     fitted = fit_escalation(rule, column(tune, first), [row["pn"][NEI_OF[first]] for row in tune],
-                                            labels(tune), alpha, fraction)
-                    scores, _, cost = apply_policy(tune, first, second, fitted)
+                                            labels(tune), alpha, fraction,
+                                            [ties[row["key"]] for row in tune] if ties else None)
+                    scores, _, cost = apply_policy(tune, first, second, fitted, ties)
                     tuned = evaluate(scores, labels(tune), ltt(scores, labels(tune), alpha))
                     rank = (tuned["tpr"] or 0.0, -cost, first, second, rule)
                     if best is None or rank > best[0]:
                         best = (rank, first, second, rule, fitted)
             _, first, second, rule, fitted = best
-            calib_scores, _, _ = apply_policy(calib, first, second, fitted)
+            calib_scores, _, _ = apply_policy(calib, first, second, fitted, ties)
             threshold = ltt(calib_scores, labels(calib), alpha)
-            test_scores, flags, cost = apply_policy(test, first, second, fitted)
+            test_scores, flags, cost = apply_policy(test, first, second, fitted, ties)
             outcome = evaluate(test_scores, truth_test, threshold)
             share = sum(flags) / len(flags)
             retention = outcome["tpr"] or 0.0

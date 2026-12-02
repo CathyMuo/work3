@@ -318,8 +318,10 @@ class Run(unittest.TestCase):
         self.assertIn("按协议 R1–R7 取值", text)
         report = unpack(self.out / "return_bundle.txt", self.base / "unpacked")
         self.assertTrue(report["ok"])
+        # amendment 1 (transfer): every bundled section is ASCII; the readable report stays local
         self.assertEqual(([row["path"] for row in report["sections"]], report["verdict"]),
-                         (["inventory.md", "inventory.json"], "PASS"))
+                         (["inventory.json"], "PASS"))
+        self.assertTrue(bundle.isascii())
         self.assertEqual((self.base / "unpacked" / "inventory.json").read_bytes(),
                          (self.out / "inventory.json").read_bytes())
         again, _ = inventory.run_inventory(self.root, self.out)  # a rerun overwrites its own files
@@ -379,6 +381,153 @@ class Run(unittest.TestCase):
         self.assertFalse((self.base / "o" / "audit_items.jsonl").exists())
         self.assertEqual((missing, bad_name.exception.code, bad_run.exception.code), (2, 2, 2))
         self.assertIn("is not a directory", stderr.getvalue())
+
+
+# The two release files committed under datasets/hover (official repository, commit 39b84697), byte for byte.
+HOVER_RELEASE = {"hover_train_release_v1.1.json": "1f1cd57abd616fa00c70bdc575ce77c16fc6cf1a6cffd5ff87c208030a336bb6",
+                 "hover_dev_release_v1.1.json": "67c14858f2d7fcdb96b6fe3d538ffcd6f76e3ba594aa2c0cd4359f601101e89d"}
+
+
+def hover_rows(split, count, start=0, group_size=3, labelled=True):
+    """HoVer-style release rows: uid, claim, supporting_facts, label, num_hops, hpqa_id (no id field)."""
+    rows = []
+    for index in range(start, start + count):
+        row = {"uid": f"{split}-{index:05d}", "claim": f"Claim {index} about the {split} pages is a statement.",
+               "supporting_facts": [[f"Page {index}", 0], [f"Page {index + 1}", 2], [f"Page {index}", 1]],
+               "num_hops": 2 + index % 3, "hpqa_id": f"q{split}{index // group_size}"}
+        if labelled:
+            row["label"] = "SUPPORTED" if index % 5 < 3 else "NOT_SUPPORTED"
+        rows.append(row)
+    return rows
+
+
+class Hover(unittest.TestCase):
+    """Amendment 3: the backup testbed given by path, as JSON arrays in the official release layout."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.base = Path(self.folder.name)
+        self.hover = self.base / "somewhere" / "hover"
+        self.hover.mkdir(parents=True)
+        self.write("hover_train_release_v1.1.json", hover_rows("train", 300))
+        self.write("hover_dev_release_v1.1.json", hover_rows("dev", 60))
+        self.write("hover_test_release_v1.1.json", hover_rows("test", 40, labelled=False))
+        (self.base / "somewhere" / "unrelated.txt").write_text("x\n", encoding="utf-8")
+        patcher = mock.patch.dict(inventory.RULES, SMALL)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def write(self, name, rows):
+        (self.hover / name).write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+
+    def run_main(self, *extra):
+        stdout = io.StringIO()
+        with mock.patch.dict(os.environ, {"WIKI_RSI_ROOT": str(self.base / "progress")}), redirect_stdout(stdout):
+            code = inventory.main(["--dataset-dir", str(self.hover), "--backup-labels", *extra])
+        return code, json.loads(stdout.getvalue().strip().splitlines()[-1])
+
+    def test_given_folder_is_resolved_with_groups_and_hops(self):
+        code, line = self.run_main()
+        out = self.base / "progress" / "claim-cert-b1-inventory-hover"
+        self.assertEqual((code, line["verdict"], line["resolution"], Path(line["bundle"]).parent),
+                         (0, "PASS", "resolved", out))
+        self.assertFalse((self.base / "progress" / inventory.RUN_NAME).exists())  # FEVER's inventory is untouched
+        result = json.loads((out / "inventory.json").read_text(encoding="ascii"))
+        self.assertEqual(result["meta"]["run"], "claim-cert-b1-inventory-hover")
+        self.assertEqual([entry["name"] for entry in result["root"]],
+                         ["hover_dev_release_v1.1.json", "hover_test_release_v1.1.json",
+                          "hover_train_release_v1.1.json"])  # only the given folder is listed
+        self.assertEqual([entry["name"] for entry in result["datasets"]], ["hover"])
+        self.assertNotIn("audit", result)
+        files = {stats["split"]: stats for stats in result["datasets"][0]["files"]}
+        self.assertEqual({split: (stats["rows"], stats["id_field"], stats["text_field"], stats["label_field"])
+                          for split, stats in files.items()},
+                         {"train": (300, "uid", "claim", "label"), "dev": (60, "uid", "claim", "label"),
+                          "test": (40, "uid", "claim", None)})
+        self.assertEqual(files["dev"]["groups"], {"field": "hpqa_id", "rows": 60, "distinct": 20,
+                                                  "sizes": {"1": 0, "2": 0, "3": 20, "4": 0, "5+": 0}})
+        self.assertEqual(files["dev"]["hops"]["2"], {"NOT_SUPPORTED": 8, "SUPPORTED": 12})
+        self.assertEqual(files["dev"]["supporting_titles"], {"2": 60})
+        resolution = result["resolution"]
+        self.assertEqual((resolution["backup_labels"], resolution["r3"]),
+                         (True, {"branch": "dev+train", "from_dev": 60, "from_train": 20}))
+        self.assertEqual(resolution["label_status_by_split"]["test"], {"unlabelled": 40})
+        facts = result["testbed"]
+        self.assertEqual(facts["overlap_between_splits"]["dev|train"], {"ids": 0, "groups": 0})
+        formal = facts["formal"]
+        self.assertEqual((formal["claims"], formal["claims_with_group"]), (80, 80))
+        self.assertEqual(sum(int(size.rstrip("+")) * count for size, count in formal["unit_sizes"].items()), 80)
+        self.assertEqual(sum(value["true"] + value["false"] for value in formal["hops_by_truth"].values()), 80)
+        self.assertGreater(facts["groups_shared"]["formal|pilot"] + facts["groups_shared"]["formal|reserve"], 0)
+        bundle = (out / "return_bundle.txt").read_bytes()
+        self.assertTrue(bundle.isascii())
+        self.assertNotIn(str(self.base), bundle.decode("ascii"))
+        report = unpack(out / "return_bundle.txt", self.base / "unpacked")
+        self.assertEqual(([row["path"] for row in report["sections"]], report["ok"]), (["inventory.json"], True))
+        rendered = self.base / "rendered.md"
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(inventory.main(["--render", str(self.base / "unpacked" / "inventory.json"),
+                                             "--out", str(rendered)]), 0)
+        self.assertEqual(rendered.read_bytes(), (out / "inventory.md").read_bytes())
+        self.assertIn("组与跳数（修订 3）", rendered.read_text(encoding="utf-8"))
+
+    def test_backup_file_checks(self):
+        self.write("hover_dev_extra.json", hover_rows("dev", 10, start=500))
+        code, line = self.run_main()
+        self.assertEqual((code, line["verdict"], line["resolution"]), (0, "PASS", "mismatch"))
+        out = self.base / "progress" / "claim-cert-b1-inventory-hover"
+        issues = json.loads((out / "inventory.json").read_text(encoding="ascii"))["resolution"]["issues"]
+        self.assertTrue(any("dev 文件有 2 个" in issue for issue in issues))
+        (self.hover / "hover_dev_extra.json").unlink()
+        renamed = [{("statement" if key == "claim" else key): value for key, value in row.items()}
+                   for row in hover_rows("dev", 60)]
+        self.write("hover_dev_release_v1.1.json", renamed)
+        code, line = self.run_main()
+        issues = json.loads((out / "inventory.json").read_text(encoding="ascii"))["resolution"]["issues"]
+        self.assertEqual(line["resolution"], "mismatch")
+        self.assertTrue(any("应为 claim、uid、label" in issue for issue in issues))
+
+    def test_missing_uid_falls_back_to_positions(self):
+        rows = hover_rows("dev", 60)
+        del rows[5]["uid"]
+        self.write("hover_dev_release_v1.1.json", rows)
+        stats, records = inventory.scan_file(self.hover / "hover_dev_release_v1.1.json")
+        self.assertEqual(stats["ids"]["key_source"], "line")
+        self.assertEqual(records[0]["key"], "hover_dev_release_v1.1:#1")
+        self.assertEqual((records[0]["group"], records[0]["hops"]), ("hpqa:qdev0", 2))
+
+    def test_dataset_dir_without_a_path_reads_the_repository_copy(self):
+        self.assertEqual(inventory.HOVER_DIR, inventory.REPO / "datasets" / "hover")
+        with mock.patch.object(inventory, "HOVER_DIR", self.hover):
+            stdout = io.StringIO()
+            with mock.patch.dict(os.environ, {"WIKI_RSI_ROOT": str(self.base / "progress")}), redirect_stdout(stdout):
+                code = inventory.main(["--dataset-dir", "--backup-labels"])
+        line = json.loads(stdout.getvalue().strip().splitlines()[-1])
+        self.assertEqual((code, line["verdict"], line["resolution"], Path(line["bundle"]).parent.name),
+                         (0, "PASS", "resolved", "claim-cert-b1-inventory-hover"))
+
+    def test_repository_copy_matches_its_notice(self):
+        folder = inventory.REPO / "datasets" / "hover"
+        if not folder.is_dir():
+            self.skipTest("datasets/hover is not in this checkout")
+        notice = (folder / "README.md").read_text(encoding="utf-8")
+        for name, digest in HOVER_RELEASE.items():
+            self.assertEqual(hashlib.sha256((folder / name).read_bytes()).hexdigest(), digest, name)
+            self.assertIn(digest, notice)
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), sorted([*HOVER_RELEASE, "README.md"]))
+
+    def test_without_the_backup_flag_not_supported_is_unregistered(self):
+        stdout = io.StringIO()
+        with mock.patch.dict(os.environ, {"WIKI_RSI_ROOT": str(self.base / "progress")}), redirect_stdout(stdout):
+            code = inventory.main(["--dataset-dir", str(self.hover)])
+        line = json.loads(stdout.getvalue().strip().splitlines()[-1])
+        self.assertEqual((code, line["resolution"]), (0, "mismatch"))
+        with mock.patch.dict(os.environ, {"WIKI_RSI_ROOT": str(self.base / "progress")}), \
+                redirect_stderr(io.StringIO()):
+            self.assertEqual(inventory.main(["--dataset-dir", str(self.base / "absent")]), 2)
+            with self.assertRaises(SystemExit):
+                inventory.main(["--dataset-dir", str(self.hover), "--root", str(self.base)])
 
 
 if __name__ == "__main__":

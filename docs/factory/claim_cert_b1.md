@@ -1,6 +1,8 @@
 # 厂内运行：补检索发证第二个实验（`claim_cert_b1_v1`）
 
-> **当前状态（2026-12-02）：预审运行 `claim-cert-b1-pilot1`（反馈 #70）与标签预审均已通过，预审记录 `research/protocols/claim_cert_b1_preaudit.json` 已入库。请直接按第五节启动正式运行 `claim-cert-b1-run1`（四卡，运行期间暂停保活）。** 标签噪声地板 0.0333，门槛 0.05；详见[冻结协议](../../research/protocols/claim_cert_b1.md)文末的预审记录。第三节的预审运行不要再跑。
+> **已完成（2026-12-02，反馈 #71）：FEVER 的正式运行 `claim-cert-b1-run1` 判定为「测不了（深读无余量）」，按协议启用备选测试台 HoVer。本指南的预审运行与正式运行都不要再跑：修订 3 改了升级规则的并列定序，代码指纹已变，正式运行入口会拒绝启动。下一步见 [HoVer 只读清点与 FEVER 事后诊断](claim_cert_b1_hover_inventory.md)。请保留 `claim-cert-b1-pilot1/` 与 `claim-cert-b1-run1/` 全部文件，事后诊断要读后者的逐条得分。**
+>
+> **此前状态（2026-12-02 上午）：预审运行 `claim-cert-b1-pilot1`（反馈 #70）与标签预审均已通过，预审记录 `research/protocols/claim_cert_b1_preaudit.json` 已入库。请直接按第五节启动正式运行 `claim-cert-b1-run1`（四卡，运行期间暂停保活）。** 标签噪声地板 0.0333，门槛 0.05；详见[冻结协议](../../research/protocols/claim_cert_b1.md)文末的预审记录。第三节的预审运行不要再跑。
 
 只读清点已完成（反馈 #69），FEVER 按协议规则 R1–R7 落定，数据与协议的假设一致，门槛与数字都不用改。清点结果已写进[冻结协议](../../research/protocols/claim_cert_b1.md)文末的修订 1。
 

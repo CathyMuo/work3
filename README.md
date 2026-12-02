@@ -1,6 +1,6 @@
 # Work 3
 
-**2026-12-02 第二个实验 `claim_cert_b1_v1`：预审运行（反馈 #70）与标签预审均已通过，标签噪声地板 0.0333（门槛 0.05），预审记录已入库。放行正式运行 `claim-cert-b1-run1`：厂内按指南第五节在四卡上运行（暂停保活）。** [厂内指南（第五节：正式运行）](docs/factory/claim_cert_b1.md) · [冻结协议（含修订 1、2 与预审记录）](research/protocols/claim_cert_b1.md) · [预审记录](research/protocols/claim_cert_b1_preaudit.json) · [首个实验的揭盲后记录](research/protocols/claim_cert_b0.md) · [决策日志](research/DECISION_LOG.md)
+**2026-12-02 第二个实验 `claim_cert_b1_v1`：FEVER 正式运行（反馈 #71）判定为「测不了（深读无余量）」——理想升级增益 0.0971，门槛 0.10，不放宽。按协议启用备选测试台 HoVer：修订 3 写定升级规则的并列定序与 HoVer 的规则，HoVer 的 train、dev 文件已收入 `datasets/hover/`（CC BY-SA 4.0）。厂内本轮只用 CPU：HoVer 只读清点与 FEVER 事后诊断。** [厂内指南（HoVer 清点与 FEVER 事后诊断）](docs/factory/claim_cert_b1_hover_inventory.md) · [冻结协议（含修订 1–3 与正式运行记录）](research/protocols/claim_cert_b1.md) · [HoVer 数据与署名](datasets/hover/README.md) · [预审记录（FEVER）](research/protocols/claim_cert_b1_preaudit.json) · [首个实验的揭盲后记录](research/protocols/claim_cert_b0.md) · [决策日志](research/DECISION_LOG.md)
 
 方案 A 答案先验去留检验已于 2026-11-27 判 NO-GO 并收束。 [方案 A 协议](research/protocols/answer_prior_p0.md)
 
