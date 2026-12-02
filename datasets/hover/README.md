@@ -5,7 +5,7 @@
 ## 署名
 
 - **数据集**：HoVer（many-hop fact extraction and claim verification）。
-- **作者与出处**：Yichen Jiang 等，*HoVer: A Dataset for Many-Hop Fact Extraction And Claim Verification*，Findings of EMNLP 2020。
+- **作者与出处**：Yichen Jiang、Shikha Bordia、Zheng Zhong、Charles Dognin、Maneesh Singh、Mohit Bansal，*HoVer: A Dataset for Many-Hop Fact Extraction And Claim Verification*，Findings of EMNLP 2020。
 - **项目主页**：<https://hover-nlp.github.io/>
 - **来源仓库与固定提交**：<https://github.com/hover-nlp/hover>，提交 `39b84697f196308f398a251a7aea9b82ae0f0562`，路径 `data/hover/`。
 - **许可**：数据集按 CC BY-SA 4.0 发布（见项目主页与数据集卡片）。
