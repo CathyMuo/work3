@@ -1,6 +1,6 @@
 # Work 3
 
-**2026-12-01 第二个实验 `claim_cert_b1_v1`：只读清点完成，FEVER 按协议规则落定（正式集 10,241 条，预审池 4,000 条），数据与协议的假设一致。实验入口已发布，待厂内四卡预审运行；标签预审通过后再做正式运行。** [厂内指南](docs/factory/claim_cert_b1.md) · [冻结协议（含修订 1、2）](research/protocols/claim_cert_b1.md) · [首个实验的揭盲后记录](research/protocols/claim_cert_b0.md) · [决策日志](research/DECISION_LOG.md)
+**2026-12-02 第二个实验 `claim_cert_b1_v1`：预审运行（反馈 #70）与标签预审均已通过，标签噪声地板 0.0333（门槛 0.05），预审记录已入库。放行正式运行 `claim-cert-b1-run1`：厂内按指南第五节在四卡上运行（暂停保活）。** [厂内指南（第五节：正式运行）](docs/factory/claim_cert_b1.md) · [冻结协议（含修订 1、2 与预审记录）](research/protocols/claim_cert_b1.md) · [预审记录](research/protocols/claim_cert_b1_preaudit.json) · [首个实验的揭盲后记录](research/protocols/claim_cert_b0.md) · [决策日志](research/DECISION_LOG.md)
 
 方案 A 答案先验去留检验已于 2026-11-27 判 NO-GO 并收束。 [方案 A 协议](research/protocols/answer_prior_p0.md)
 

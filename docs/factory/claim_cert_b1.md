@@ -1,12 +1,14 @@
 # 厂内运行：补检索发证第二个实验（`claim_cert_b1_v1`）
 
+> **当前状态（2026-12-02）：预审运行 `claim-cert-b1-pilot1`（反馈 #70）与标签预审均已通过，预审记录 `research/protocols/claim_cert_b1_preaudit.json` 已入库。请直接按第五节启动正式运行 `claim-cert-b1-run1`（四卡，运行期间暂停保活）。** 标签噪声地板 0.0333，门槛 0.05；详见[冻结协议](../../research/protocols/claim_cert_b1.md)文末的预审记录。第三节的预审运行不要再跑。
+
 只读清点已完成（反馈 #69），FEVER 按协议规则 R1–R7 落定，数据与协议的假设一致，门槛与数字都不用改。清点结果已写进[冻结协议](../../research/protocols/claim_cert_b1.md)文末的修订 1。
 
 本实验分两次 GPU 运行，中间隔一次家服的标签预审：
 
-1. **预审运行（本次要做的）。** 对预审池的 4,000 条论断检索前 20 段，两个核验器各跑 8 个提示，做技术验收，导出 120 条盲审样本，打成三个文本包。**不输出任何保留率、阈值或增益。**
-2. 家服盲标、冻结、复核、揭盲，把预审判定写进公开仓库（`research/protocols/claim_cert_b1_preaudit.json`）。
-3. **正式运行（等第 2 步完成后再做）。** 对正式集的 10,241 条论断跑同样的配置，50 次划分出判定。见第五节。
+1. **预审运行（已完成，反馈 #70）。** 对预审池的 4,000 条论断检索前 20 段，两个核验器各跑 8 个提示，做技术验收，导出 120 条盲审样本，打成三个文本包。**不输出任何保留率、阈值或增益。**
+2. 家服盲标、冻结、复核、揭盲，把预审判定写进公开仓库（`research/protocols/claim_cert_b1_preaudit.json`）。已完成，判定为通过。
+3. **正式运行（本次要做的）。** 对正式集的 10,241 条论断跑同样的配置，50 次划分出判定。见第五节。
 
 - **不需要带入新资产。** 数据、语料、已存向量和三个模型都是厂内已有的。
 - **只推理，不训练。** 四卡全开，批量按上限设置；**运行期间请暂停保活训练。**
@@ -131,24 +133,44 @@ E5 检索每块 4,096 条查询 × 2,097,152 段。
 | 报 "data differ from the frozen inventory" | `--data-root` 指错了目录，或 `fever/` 下的文件有变动；回传 `data_check.json` |
 | 不要做的事 | 不要改门槛、划分次数和提示词；不要跳过预审运行直接跑正式运行 |
 
-## 五、正式运行（看到预审记录之后再做）
+## 五、正式运行（本次要做的）
 
-**等公开仓库里出现 `research/protocols/claim_cert_b1_preaudit.json`、且家服通知可以跑之后再执行。** 预审判定为「不通过」时没有正式运行。
+**预审记录 `research/protocols/claim_cert_b1_preaudit.json` 已入库（2026-12-02，判定为通过），可以执行。** 拉取之后只多了文档与这份记录，代码与预审运行时相同（代码指纹不变）。
+
+在 Work3 仓库根目录：
 
 ```bash
 git fetch origin refs/heads/main && git merge --ff-only FETCH_HEAD
-git rev-parse HEAD
-git status --short
-ls research/protocols/claim_cert_b1_preaudit.json
+git rev-parse HEAD          # 应为家服交付的提交号
+git status --short          # 应无输出
+sha256sum research/protocols/claim_cert_b1_preaudit.json
+# 应为 f7c43d85a478b9690ca69754a6634504818fad60ccc46341d1b49986edef6e3a
 
-# 环境变量与 COMMON 同第三节
-# 正式运行（四卡，30–45 分钟，暂停保活）
+# 环境变量与 COMMON 与第三节相同，路径填预审运行时用的那几个。
+# WIKI_RSI_ROOT 必须与预审运行时是同一个目录：入口要从那里读 claim-cert-b1-pilot1 的汇总。
+export AP_PYTHON=/path/to/amp-env/bin/python
+export WIKI_RSI_ROOT="$PWD/outputs/wiki_rsi"
+FR=/path/to/FlashRAG_datasets        # 清点时 --root 用的目录
+COMMON=(--data-root "$FR" --corpus "$DRZERO_DIR/corpus/wiki-18.jsonl"
+        --verifier /path/to/models/Qwen3-4B --judge /root/develop/workspace/models/Qwen3-32B
+        --e5 /path/to/models/e5-base-v2 --index-root /root/develop/workspace/answer-prior-index)
+ls "$WIKI_RSI_ROOT/claim-cert-b1-pilot1/pilot_summary.json"   # 应存在
+
+# 0. 单元测试（CPU，约半分钟）：三条都应全部 OK，依次是 26 项、24 项、18 项
+$AP_PYTHON -m unittest discover -s tests -p "test_claim_cert_b1.py"
+$AP_PYTHON -m unittest discover -s tests -p "test_claim_cert_b1_inventory.py"
+$AP_PYTHON -m unittest discover -s tests -p "test_claim_cert.py"
+
+# 1. 正式运行（四卡，30–45 分钟，暂停保活）：最后一行是一条含 "verdict" 的 JSON
 CUDA_VISIBLE_DEVICES=0,1,2,3 bash scripts/run_claim_cert_b1.sh run --id claim-cert-b1-run1 \
   --pilot-run claim-cert-b1-pilot1 "${COMMON[@]}"
 ```
 
+预审运行若当时用过 `--judge-tp 4` 或调小过批量，正式运行用同样的值；否则用默认值。
+
 - **启动前的核对。** 预审运行须为 `PASS`；代码指纹须与预审运行相同；预审记录须为「通过」，并指向 `claim-cert-b1-pilot1` 与同一份代码。任何一项不满足，入口打印一行 `"verdict": "REFUSED"` 并以退出码 2 退出，不建运行目录、不占显卡。启动后还会核对三个模型的散列与语料指纹是否与预审运行相同，不同即判 INCOMPLETE。
 - **预期输出。** 最后一行是一条 JSON：`verdict`（`GO`、`NO-GO`、`NO-GO_NEAR`、`UNTESTABLE_NO_HEADROOM`、`UNTESTABLE_UNCERTIFIABLE`、`UNTESTABLE_LABELS` 或 `INCOMPLETE` 之一）、`validity`（七项）、文本包的路径、字节数与 SHA-256、用时。前六种都是研究判定，退出码 0；`INCOMPLETE` 表示有效性不满足，退出码 1。
-- **回传：** `git rev-parse HEAD`；终端输出；`claim-cert-b1-run1/return_bundle.txt` 全文（约 40 KB，含汇总 JSON 与 `inputs.json`）。判定的解读以家服按协议出具的为准，回执正文照实写最后一行即可。
+- **启动即被拒绝时**（最后一行为 `"verdict": "REFUSED"`）：原样回报这一行。最常见的原因是 `WIKI_RSI_ROOT` 与预审运行时不同（找不到 `claim-cert-b1-pilot1` 的汇总），或 HEAD 不是家服交付的提交。
+- **回传：** `git rev-parse HEAD`；三条单测的输出；终端输出；`claim-cert-b1-run1/return_bundle.txt` 全文（约 40 KB，含汇总 JSON 与 `inputs.json`）。粘贴通道单块的实测上限约 95 KB（预审运行时实测），这个文本包一块就能贴完；万一超过，按行边界切块、按顺序粘贴。判定的解读以家服按协议出具的为准，回执正文照实写最后一行即可，不必概括包里的数字。
 - **留在厂内：** `claims.jsonl` 等逐条文件，供协议第十二节的次要读数补算。
 - **中断时：** 回报最后一行、`incomplete.json` 与 `worker-*.log` 最后 100 行，换新运行名（`claim-cert-b1-run2`）按同样参数重跑。协议规定每个测试台只算一次正式运行，技术原因的重跑不受此限。

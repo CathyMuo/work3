@@ -1,5 +1,5 @@
 <section class="hero">
-  <div class="kicker">工作三 · ICML 2027 方法论文 · 方案 B（首个实验的 PIVOT 已撤回；第二个实验清点完成，待厂内预审运行）</div>
+  <div class="kicker">工作三 · ICML 2027 方法论文 · 方案 B（首个实验的 PIVOT 已撤回；第二个实验标签预审通过，放行正式运行）</div>
   <h1>检索能不能替模型的论断"发证"，而不是一删了之？</h1>
   <p class="lead">带统计保证的事实性方法把长回答拆成论断，删掉拿不准的，保证留下的几乎全对。代价是目标定到 95% 时，输出几乎被删空。方案 B 改为对拿不准的论断按预算补检索再判，整套自适应流程一起校准，在同样的错误率保证下保住更多正确论断；并把判官自身的误判纳入校准。</p>
   <div class="tags"><span>检索增强生成</span><span>事实性</span><span>保形风险控制</span><span>判官误差</span></div>
@@ -7,7 +7,7 @@
 <section class="sec">
   <h2>当前状态</h2>
   <div id="brief-state"><p class="note">读取 research/STATE.json…</p></div>
-  <p>2026-12-01：揭盲完成，正式 L = 0.915，PIVOT 已撤回。第二个实验 claim_cert_b1_v1 的只读清点已完成：FEVER 按协议规则落定，正式集 10,241 条（真论断占比 0.4974），预审池 4,000 条，数据与协议的假设一致。实验入口已发布，正在等厂内四卡预审运行；家服盲标通过后才做正式运行。</p>
+  <p>2026-12-02：第二个实验 claim_cert_b1_v1 的预审运行与标签预审均已通过。120 条盲标在揭盲前冻结，20 条对抗式复核 19 条维持、1 条更正；揭盲后标签噪声地板 0.0333，低于门槛 0.05（取 L_A 区间两端为 0.025 与 0.042），标"低 α 受限"。预审记录已入库，用户已确认放行正式运行，等厂内四卡运行 claim-cert-b1-run1（约 30–45 分钟）；卖点的最终判定不晚于 12-14。</p>
   <p class="note">下方"最近一次实验"显示厂内运行的分阶段进度、已用时间和预计剩余时间。</p>
 </section>
 <section class="sec">
@@ -27,6 +27,23 @@
   </table>
   <p class="callout">三道闸任何一道不过，读作"测不了"，不读作"方法无效"。判官误差降为次要读数，直接对人工标签测，不再触发转向。</p>
   <p class="note"><a href="https://github.com/CathyMuo/work3/blob/main/research/protocols/claim_cert_b1.md">冻结协议（含修订 1、2）</a> · <a href="https://github.com/CathyMuo/work3/blob/main/docs/factory/claim_cert_b1.md">厂内指南（预审运行与正式运行）</a> · <a href="https://github.com/CathyMuo/work3/blob/main/docs/factory/claim_cert_b1_inventory.md">只读数据清点指南（已完成）</a></p>
+</section>
+<section class="sec">
+  <h2>标签预审结果（反馈 #70）</h2>
+  <table class="num">
+    <thead><tr><th>读数</th><th>结果</th></tr></thead>
+    <tbody>
+      <tr><td>预审运行 claim-cert-b1-pilot1</td><td>验收八项全过，912 秒（四卡）；三个文本包逐字节还原，校验全部通过；代码指纹与发布提交相同</td></tr>
+      <tr><td>L_A（格子 A 里问题出在标签的比例）</td><td>27/59 = 0.458，95% 区间 0.337–0.583；严格口径 17/59 = 0.288</td></tr>
+      <tr><td>标签噪声地板（F × L_A，F = 0.0728）</td><td class="good">0.0333，区间两端 0.025–0.042；门槛 0.05，通过</td></tr>
+      <tr><td>标记</td><td>不标"标签边界"；标"低 α 受限"（α = 0.05 的读数只作参考）</td></tr>
+      <tr><td>C、D 一致性校验</td><td>19/20、18/20，通过；E_B = 10/20</td></tr>
+      <tr><td>20 条对抗式复核</td><td>19 条维持，1 条更正（落在格子 B），地板不变</td></tr>
+    </tbody>
+  </table>
+  <p>判官判真而标签为假的 60 条里，17 条按证据其实成立、10 条取决于读法；标签为真而判官判假的 20 条里也有 5 条其实不成立。FEVER 的标签问题两个方向都有，但没有吃掉过半的 α 额度。地板过线只说明标签这一项不挡路，能否认证由正式运行的前提一检查。</p>
+  <p class="callout">标注者是大模型，用来替代人工标注；结果写进论文之前，终稿仍须补正式人工标注。</p>
+  <p class="note"><a href="https://github.com/CathyMuo/work3/blob/main/research/protocols/claim_cert_b1.md">预审记录（冻结协议文末）</a> · <a href="https://github.com/CathyMuo/work3/blob/main/research/protocols/claim_cert_b1_preaudit.json">claim_cert_b1_preaudit.json</a> · <a href="https://github.com/CathyMuo/work3/blob/main/docs/factory/claim_cert_b1.md">厂内指南第五节（正式运行）</a></p>
 </section>
 <section class="sec">
   <h2>揭盲结果（反馈 #68）</h2>
@@ -127,8 +144,8 @@
       <tr><td>11-29</td><td>形式判定 PIVOT，转向暂缓；先做标签盲审</td></tr>
       <tr><td>11-30</td><td>120 条盲标冻结，口径与档位规则写进协议；厂内 CPU 诊断与盲审对照表回传（约 1 分钟）</td></tr>
       <tr><td>12-01</td><td>揭盲：正式 L = 0.915，撤回 PIVOT；第二个实验 claim_cert_b1_v1 冻结；厂内只读数据清点完成，FEVER 落定；发布实验入口</td></tr>
-      <tr><td>12-02 起</td><td>厂内预审运行（四卡，15–20 分钟）；家服盲标、冻结、复核、揭盲</td></tr>
-      <tr><td>12 月上旬</td><td>预审运行、标签预审、正式运行；卖点的最终判定不晚于 12-14</td></tr>
+      <tr><td>12-02</td><td>厂内预审运行完成（四卡，约 15 分钟）；家服盲标、冻结、复核、揭盲：标签预审通过（地板 0.0333 &lt; 0.05），用户确认放行正式运行</td></tr>
+      <tr><td>12-02 起</td><td>厂内正式运行 claim-cert-b1-run1（四卡，30–45 分钟）；家服拆包核验，按判定表出判定；卖点的最终判定不晚于 12-14</td></tr>
       <tr><td>12 月中下旬</td><td>通过后做主表：长回答事实性（带人工标注的数据集）、开销—保留曲线；同时推导专门的理论结论</td></tr>
       <tr><td>01-15 / 01-23</td><td>ICML 2027 摘要 / 全文截止（北京时间 19:59）</td></tr>
     </tbody>
