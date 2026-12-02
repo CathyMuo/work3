@@ -786,5 +786,241 @@ class Entry(unittest.TestCase):
         self.assertEqual(backend.calls, [])
 
 
+# ----------------------------------------------------------------------------- the HoVer testbed (amendments 3 and 4)
+
+def hover_folder(root):
+    """A HoVer-shaped folder: the two official release files as JSON arrays (dev 150, train 900 rows; hpqa_id groups of
+    three, 25 of them shared by dev and train), a label-free test file and a README."""
+    folder = Path(root) / "hover"
+    folder.mkdir(parents=True)
+    generator = random.Random(2)
+    for split, size, offset in (("dev", 150, 0), ("train", 900, 25)):
+        rows = [{"uid": f"{split}-uid-{index}", "claim": f"Claim {split} {index} is about item {index} of kind "
+                 f"{index % 5}.", "supporting_facts": [["Page", 0], [f"Other {index % 4}", 1]],
+                 "label": "SUPPORTED" if generator.random() < 0.55 else "NOT_SUPPORTED", "num_hops": 2 + index % 3,
+                 "hpqa_id": f"h{offset + index // 3}"} for index in range(size)]
+        (folder / f"hover_{split}_release_v1.1.json").write_text(json.dumps(rows), encoding="utf-8")
+    test_rows = [{"uid": f"test-uid-{index}", "claim": f"Claim test {index}.", "supporting_facts": [], "label": "",
+                  "num_hops": 2, "hpqa_id": f"t{index}"} for index in range(30)]
+    (folder / "hover_test_release_v1.1.json").write_text(json.dumps(test_rows), encoding="utf-8")
+    (folder / "README.md").write_text("synthetic\n", encoding="utf-8")
+    return Path(root)
+
+
+def hover_frozen_for(root):
+    check, _ = b1.load_sets(root, b1.FROZEN_HOVER, SMALL_RULES)
+    found = check["found"]
+    return {"dataset": "hover", "backup": True, "files": found["files"], "status": found["status"],
+            **{name: found[name] for name in ("formal", "pilot", "reserve", "r2", "r3", "r6", "units")}}
+
+
+class HoverEntry(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.root = Path(self.folder.name)
+        self.data = hover_folder(self.root / "datasets")
+        self.frozen = hover_frozen_for(self.data)
+        self.env = mock.patch.dict(os.environ, {"WIKI_RSI_ROOT": str(self.root / "runs")})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.folder.cleanup()
+
+    def pilot(self, backend=None, run_id="claim-cert-b1-hover-pilot1"):
+        with redirect_stderr(io.StringIO()):
+            return b1.execute("pilot", run_id, fake_setup(backend or FakeBackend()), self.data, frozen=self.frozen,
+                              rules=SMALL_RULES, testbed="hover")
+
+    def test_frozen_hover_constants(self):
+        frozen = b1.FROZEN_HOVER
+        self.assertEqual(frozen["dataset"], "hover")
+        self.assertTrue(frozen["backup"])
+        self.assertEqual(frozen["formal"], {"claims": 8000, "true": 4395, "false": 3605, "keys_sha256":
+                                            "ed6c7c66a2ea9ed5ef02018f620753580e06298a361dd54462b439e886a12bd3"})
+        self.assertEqual(frozen["pilot"], {"claims": 4000, "true": 2000, "false": 2000, "keys_sha256":
+                                           "ed64c457ff3e13deea4e706cc133bfbc8a38d9d26a42fb193d0a47b5c01367b5"})
+        self.assertEqual(frozen["reserve"], {"claims": 10004, "true": 6491, "false": 3513, "keys_sha256":
+                                             "5b43e93e41f8ff0fb3062696444ce9d683e6d45c0842549c4eae6628f0642634"})
+        for name in ("formal", "pilot", "reserve"):
+            self.assertEqual(frozen[name]["claims"], frozen[name]["true"] + frozen[name]["false"])
+        self.assertEqual(frozen["r3"], {"branch": "dev+train", "from_dev": 3977, "from_train": 4023})
+        self.assertEqual(frozen["r3"]["from_dev"] + frozen["r3"]["from_train"], frozen["formal"]["claims"])
+        self.assertEqual(frozen["files"], {
+            "hover_dev_release_v1.1.json": {"rows": 4000, "sha256":
+                                            "67c14858f2d7fcdb96b6fe3d538ffcd6f76e3ba594aa2c0cd4359f601101e89d"},
+            "hover_train_release_v1.1.json": {"rows": 18171, "sha256":
+                                              "1f1cd57abd616fa00c70bdc575ce77c16fc6cf1a6cffd5ff87c208030a336bb6"}})
+        self.assertEqual(frozen["units"], 4272)
+        self.assertEqual(frozen["status"], "resolved")
+        self.assertEqual(b1.PREAUDIT_HOVER.name, "claim_cert_b1_hover_preaudit.json")
+        self.assertNotEqual(b1.PREAUDIT_HOVER, b1.PREAUDIT)
+        self.assertTrue(b1.HOVER_RUN_ID.fullmatch("claim-cert-b1-hover-pilot1"))
+        self.assertFalse(b1.HOVER_RUN_ID.fullmatch("claim-cert-b1-pilot1"))
+
+    @unittest.skipUnless((b1.HOVER_DIR / "hover_train_release_v1.1.json").is_file()
+                         and (b1.HOVER_DIR / "hover_dev_release_v1.1.json").is_file(), "datasets/hover is absent")
+    def test_repository_files_match_the_frozen_hover_inventory(self):
+        check, claims = b1.load_sets(b1.HOVER_DIR.parent, b1.FROZEN_HOVER)
+        self.assertTrue(check["matches"], check["fields"])
+        self.assertEqual((len(claims["formal"]), len(claims["pilot"])), (8000, 4000))
+        self.assertTrue(all(claim["group"].startswith("hpqa:") for claim in claims["formal"]))
+
+    def test_load_sets_reads_hover_labels_keys_and_groups(self):
+        check, claims = b1.load_sets(self.data, self.frozen, SMALL_RULES)
+        self.assertTrue(check["matches"], check["fields"])
+        self.assertEqual(set(check["fields"]), {"files", "status", "formal", "pilot", "reserve", "testbed_files",
+                                                "r2", "r3", "r6", "units"})
+        self.assertEqual(check["found"]["r3"]["branch"], "dev+train")
+        self.assertEqual(check["found"]["r3"]["from_dev"], 150)
+        self.assertEqual(len(claims["formal"]), 200)
+        self.assertEqual(len(claims["pilot"]), 300)
+        raw = {row["uid"]: row for split in ("dev", "train") for row in json.loads(
+            (self.data / "hover" / f"hover_{split}_release_v1.1.json").read_text(encoding="utf-8"))}
+        for claim in claims["formal"] + claims["pilot"]:
+            stem, uid = claim["key"].split(":", 1)
+            self.assertIn(stem, ("hover_dev_release_v1.1", "hover_train_release_v1.1"))
+            self.assertEqual(claim["truth"], raw[uid]["label"] == "SUPPORTED")
+            self.assertEqual(claim["group"], "hpqa:" + raw[uid]["hpqa_id"])
+            self.assertEqual(claim["text"], raw[uid]["claim"])
+        self.assertEqual(check["found"]["units"], len({claim["group"] for claim in claims["formal"]}))
+        self.assertTrue(any(claim["key"].startswith("hover_train") for claim in claims["formal"]))
+        self.assertFalse([claim for claim in claims["formal"] + claims["pilot"] if "test" in claim["key"]])
+
+    def test_each_hover_constant_is_checked(self):
+        for path in (("units",), ("r3", "from_dev"), ("r2", "duplicate_rows_dropped"), ("r6", "balanced"),
+                     ("formal", "keys_sha256"), ("files", "hover_dev_release_v1.1.json", "sha256")):
+            frozen = json.loads(json.dumps(self.frozen))
+            target = frozen
+            for step in path[:-1]:
+                target = target[step]
+            target[path[-1]] = "x" if isinstance(target[path[-1]], str) else not target[path[-1]] \
+                if isinstance(target[path[-1]], bool) else target[path[-1]] + 1
+            check, _ = b1.load_sets(self.data, frozen, SMALL_RULES)
+            self.assertFalse(check["matches"], path)
+        extra = self.data / "hover" / "hover_train_extra.json"
+        extra.write_text(json.dumps([{"uid": "x", "claim": "Another claim.", "label": "SUPPORTED", "hpqa_id": "z"}]),
+                         encoding="utf-8")
+        check, _ = b1.load_sets(self.data, self.frozen, SMALL_RULES)
+        self.assertFalse(check["fields"]["testbed_files"])
+        self.assertFalse(check["matches"])
+
+    def test_pilot_and_analysis_carry_the_group_keys(self):
+        line, code = self.pilot()
+        self.assertEqual((code, line["verdict"]), (0, "PASS"), line)
+        run_dir = self.root / "runs" / "claim-cert-b1-hover-pilot1"
+        inputs = json.loads((run_dir / "inputs.json").read_text())
+        self.assertEqual(inputs["testbed"], "hover")
+        self.assertEqual(inputs["data"]["units"], self.frozen["units"])
+        summary = json.loads((run_dir / "pilot_summary.json").read_text())
+        self.assertEqual((summary["testbed"], summary["run"]), ("hover", "claim-cert-b1-hover-pilot1"))
+        self.assertEqual(summary["counts"], {"claims": 300, "true": 150, "false": 150})
+        rows = [json.loads(text) for text in (run_dir / "claims.jsonl").read_text().splitlines()]
+        self.assertTrue(all(row["group"].startswith("hpqa:") for row in rows))
+        arms = b1.arm_claims(rows, "primary")
+        self.assertTrue(all(arm["group"] == row["group"] for arm, row in zip(arms, rows)))
+        plain = b1.arm_claims([{key: value for key, value in row.items() if key != "group"} for row in rows],
+                              "primary")
+        self.assertFalse(any("group" in arm for arm in plain))
+        for repeat in range(3):  # claims of one hpqa_id are in one part of every split
+            parts = {}
+            for arm in arms:
+                parts.setdefault(arm["group"], set()).add(part_of(arm, repeat))
+            self.assertTrue(all(len(value) == 1 for value in parts.values()))
+        self.assertTrue(Path(line["bundles"][0]["path"]).read_bytes().isascii())
+
+    def hover_preaudit(self, pilot="claim-cert-b1-hover-pilot1"):
+        out = self.root / "unpacked-diag"
+        self.assertTrue(unpack(self.root / "runs" / pilot / BUNDLE, out)["ok"])
+        key_rows = json_values("x.jsonl", (out / "audit" / "audit_key.jsonl").read_bytes())
+        labels = self.root / "labels.jsonl"
+        labels.write_text("".join(json.dumps({"item": row["item"], "choice": 1 if row["truth"] else 2}) + "\n"
+                                  for row in key_rows), encoding="utf-8")
+        record_path = self.root / "claim_cert_b1_hover_preaudit.json"
+        with redirect_stdout(io.StringIO()):
+            code = b1.main(["preaudit", "--testbed", "hover", "--labels", str(labels), "--key",
+                            str(out / "audit" / "audit_key.jsonl"), "--summary", str(out / "pilot_summary.json"),
+                            "--pilot-run", pilot, "--out", str(record_path)])
+        self.assertEqual(code, 0)
+        return record_path
+
+    def test_formal_run_end_to_end_on_hover(self):
+        self.assertEqual(self.pilot()[1], 0)
+        record_path = self.hover_preaudit()
+        record = json.loads(record_path.read_text())
+        self.assertEqual((record["testbed"], record["decision"]), ("hover", "PASS"))
+        self.assertAlmostEqual(record["frozen"]["inputs"]["base_rate"], 0.5, delta=0.2)
+        fingerprint = b1.code_fingerprint()[0]
+        self.assertEqual(record["pilot"]["code_fingerprint"], fingerprint)
+        with self.assertRaises(b1.Refused) as refused:  # a record without the field is a FEVER record
+            fever = {key: value for key, value in record.items() if key != "testbed"}
+            (self.root / "fever_like.json").write_text(json.dumps(fever))
+            b1.read_preaudit(self.root / "fever_like.json", "claim-cert-b1-hover-pilot1", fingerprint, "hover")
+        self.assertIn("testbed", str(refused.exception))
+        with self.assertRaises(b1.Refused):  # a HoVer record does not open a FEVER run
+            b1.read_preaudit(record_path, "claim-cert-b1-hover-pilot1", fingerprint)
+        with self.assertRaises(b1.Refused):  # a HoVer pilot does not open a FEVER run, nor the reverse
+            b1.read_pilot("claim-cert-b1-hover-pilot1")
+        preaudit = b1.read_preaudit(record_path, "claim-cert-b1-hover-pilot1", fingerprint, "hover")
+        with redirect_stderr(io.StringIO()):
+            line, code = b1.execute("run", "claim-cert-b1-hover-run1", fake_setup(FakeBackend()), self.data,
+                                    "claim-cert-b1-hover-pilot1", preaudit, frozen=self.frozen, rules=SMALL_RULES,
+                                    splits=4, testbed="hover")
+        self.assertEqual(code, 0, line)
+        self.assertIn(line["verdict"], VERDICTS)
+        self.assertTrue(all(line["validity"].values()))
+        result = unpack(line["bundle"]["path"], self.root / "unpacked-run")
+        self.assertTrue(result["ok"])
+        summary = json.loads((self.root / "unpacked-run" / "run_summary.json").read_text())
+        self.assertEqual((summary["testbed"], summary["analysis"]["splits"]), ("hover", 4))
+        self.assertEqual(summary["counts"]["claims"], 200)
+        self.assertEqual(json.loads((self.root / "unpacked-run" / "inputs.json").read_text())["testbed"], "hover")
+        self.assertIn("前提一", b1.render_summary(summary))
+
+    def test_main_names_and_refuses_by_testbed(self):
+        common = ["--corpus", "c", "--verifier", "v", "--judge", "j", "--e5", "e", "--index-root", "i"]
+        for argv in (["pilot", "--testbed", "hover", "--id", "claim-cert-b1-pilot1", *common],
+                     ["pilot", "--testbed", "hover", "--id", "claim-cert-b1-hover-pilot1", "--data-root",
+                      str(self.data), *common],
+                     ["pilot", "--testbed", "hover", "--id", "claim-cert-b1-hover-pilot1", "--dataset-dir",
+                      str(self.root / "missing"), *common],
+                     ["pilot", "--id", "claim-cert-b1-pilot1", "--dataset-dir", str(self.data / "hover"), *common],
+                     ["run", "--testbed", "hover", "--id", "claim-cert-b1-hover-run1", "--pilot-run",
+                      "claim-cert-b1-pilot1", *common]):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stopped:
+                b1.main(argv)
+            self.assertEqual(stopped.exception.code, 2, argv)
+        code_hover = mock.Mock(return_value=({"verdict": "PASS"}, 0))
+        with mock.patch.object(b1, "execute", code_hover), mock.patch.object(b1, "gpu_setup"), \
+                mock.patch.object(b1.os, "name", "posix"), redirect_stdout(io.StringIO()):
+            self.assertEqual(b1.main(["pilot", "--testbed", "hover", "--id", "claim-cert-b1-hover-pilot1",
+                                      "--dataset-dir", str(self.data / "hover"), *common]), 0)
+        arguments = code_hover.call_args
+        self.assertEqual(arguments.args[3], self.data.resolve())  # the data folder's parent, as in load_sets
+        self.assertEqual(arguments.args[5:7], (None, {**b1.FROZEN_HOVER, "dataset": "hover"}))
+        self.assertEqual(arguments.kwargs, {"testbed": "hover"})
+        with mock.patch.object(b1, "execute", code_hover), mock.patch.object(b1, "gpu_setup"), \
+                redirect_stdout(io.StringIO()):  # the default folder is datasets/hover of the repository
+            b1.main(["pilot", "--testbed", "hover", "--id", "claim-cert-b1-hover-pilot2", *common])
+        self.assertEqual(code_hover.call_args.args[3], b1.HOVER_DIR.parent)
+
+    def test_fever_outputs_carry_no_testbed_field(self):
+        data = fever_folder(self.root / "fever-data")
+        frozen = frozen_for(data)
+        with redirect_stderr(io.StringIO()):
+            line, code = b1.execute("pilot", "claim-cert-b1-pilot9", fake_setup(FakeBackend()), data, frozen=frozen,
+                                    rules=SMALL_RULES)
+        self.assertEqual(code, 0, line)
+        run_dir = self.root / "runs" / "claim-cert-b1-pilot9"
+        self.assertNotIn("testbed", json.loads((run_dir / "inputs.json").read_text()))
+        self.assertNotIn("testbed", json.loads((run_dir / "pilot_summary.json").read_text()))
+        self.assertEqual(set(json.loads((run_dir / "data_check.json").read_text())["fields"]),
+                         {"files", "status", "formal", "pilot", "reserve"})
+        self.assertEqual(set(json.loads((run_dir / "data_check.json").read_text())["found"]),
+                         {"files", "status", "r7_size_ok", "formal", "pilot", "reserve"})
+        lines = (run_dir / "claims.jsonl").read_text().splitlines()
+        self.assertFalse(any("group" in json.loads(text) for text in lines))
+
+
 if __name__ == "__main__":
     unittest.main()

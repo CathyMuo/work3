@@ -1,6 +1,6 @@
 # Work 3
 
-**2026-12-02 第二个实验 `claim_cert_b1_v1`：FEVER 正式运行（反馈 #71）判定为「测不了（深读无余量）」——理想升级增益 0.0971，门槛 0.10，不放宽。按协议启用备选测试台 HoVer：修订 3 写定升级规则的并列定序与 HoVer 的规则，HoVer 的 train、dev 文件已收入 `datasets/hover/`（CC BY-SA 4.0）。厂内本轮只用 CPU：HoVer 只读清点与 FEVER 事后诊断。** [厂内指南（HoVer 清点与 FEVER 事后诊断）](docs/factory/claim_cert_b1_hover_inventory.md) · [冻结协议（含修订 1–3 与正式运行记录）](research/protocols/claim_cert_b1.md) · [HoVer 数据与署名](datasets/hover/README.md) · [预审记录（FEVER）](research/protocols/claim_cert_b1_preaudit.json) · [首个实验的揭盲后记录](research/protocols/claim_cert_b0.md) · [决策日志](research/DECISION_LOG.md)
+**2026-12-02 第二个实验 `claim_cert_b1_v1`：FEVER 正式运行判定为「测不了（深读无余量）」（理想升级增益 0.0971，门槛 0.10，不放宽），按协议启用备选测试台 HoVer。HoVer 的只读清点已完成并冻结（修订 4：正式集 8,000 条、预审池 4,000 条、储备集 10,004 条，入口启动时逐项核对），实验入口已加 `--testbed hover`，数据读 `datasets/hover/`（CC BY-SA 4.0）。厂内下一步：四卡满载的 HoVer 预审运行（运行期间暂停保活）。** [厂内指南（HoVer 预审运行）](docs/factory/claim_cert_b1_hover.md) · [冻结协议（含修订 1–4 与正式运行记录）](research/protocols/claim_cert_b1.md) · [HoVer 数据与署名](datasets/hover/README.md) · [预审记录（FEVER）](research/protocols/claim_cert_b1_preaudit.json) · [首个实验的揭盲后记录](research/protocols/claim_cert_b0.md) · [决策日志](research/DECISION_LOG.md)
 
 方案 A 答案先验去留检验已于 2026-11-27 判 NO-GO 并收束。 [方案 A 协议](research/protocols/answer_prior_p0.md)
 

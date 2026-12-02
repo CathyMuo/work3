@@ -1439,3 +1439,27 @@ D1（只作参考，读法写于看到数字之前）：
 下一步：厂内拉取后按新指南跑 HoVer 只读清点与 FEVER 事后诊断（都只用 CPU），回传两个文本包。家服核对后冻结 HoVer 的集合常量并发布实验入口，再做四卡预审运行。停止日期 2026-12-14。
 
 [厂内指南](../docs/factory/claim_cert_b1_hover_inventory.md) · [冻结协议（含正式运行记录与修订 3）](protocols/claim_cert_b1.md) · [HoVer 数据与署名](../datasets/hover/README.md)
+
+## 2026-12-02: HoVer inventory frozen (amendment 4); entry point for the backup testbed
+
+The read-only HoVer inventory ran on commit `56c6399` (CPU only, acceptance four of four, resolution `resolved`). It
+agrees item by item with the pre-push trial run recorded in amendment 3. No retrieval, no score and no label-to-score
+pairing exists for HoVer yet.
+
+- **Amendment 4** freezes the inventory as constants the entry checks at every start (a mismatch is INCOMPLETE, no model is
+  loaded): both files' row counts and SHA-256, the R2, R3 and R6 counts, the formal set (8,000 claims, 4,395 true, 3,605
+  false), the pre-audit pool (2,000 / 2,000), the reserve (10,004; 6,491 / 3,513), their key digests and the 4,272 split
+  units. R3 takes 3,977 claims from dev and 4,023 from train.
+- **Entry.** `claim_cert_b1.py` takes `--testbed {fever,hover}` (default `fever`, behaviour unchanged). For HoVer it reads
+  `datasets/hover/` (`--dataset-dir` to change), reads `NOT_SUPPORTED` as false, keys claims as file name plus `uid`,
+  groups the 50 splits by `hpqa_id` (amendment 3), names runs `claim-cert-b1-hover-<name>` and writes its pre-audit record
+  to `research/protocols/claim_cert_b1_hover_preaudit.json` with a `testbed` field. Thresholds, grids, split fractions,
+  prompts and the verdict logic are unchanged.
+- **Code fingerprint.** The twelve files of amendment 2 item 1, as committed with this entry, are the fingerprint shared by
+  the HoVer pre-audit run and the formal run. Any later change to one of them means rerunning the pre-audit run and
+  redoing the blind labels.
+
+Decision: `FREEZE_HOVER_INVENTORY_AND_PUBLISH_ENTRY`. Next: the HoVer pre-audit run on four GPUs, then the label
+pre-audit, then the formal run; final verdict no later than 2026-12-14.
+
+[Factory guide](../docs/factory/claim_cert_b1_hover.md) · [Frozen protocol (amendments 1-4)](protocols/claim_cert_b1.md)

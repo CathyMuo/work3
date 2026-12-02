@@ -1,8 +1,9 @@
 """Plan B, second experiment (claim_cert_b1_v1): at the same certified error rate and the same mean retrieval cost,
 does reading a few passages first and more only for uncertain claims keep more true claims than reading the same
-number of passages for every claim? Claims are FEVER statements with their human labels; passages come from the
-stored wiki-18 E5 vectors (never re-encoded). Frozen protocol: research/protocols/claim_cert_b1.md. Factory guide:
-docs/factory/claim_cert_b1.md.
+number of passages for every claim? Claims are FEVER statements (or, with --testbed hover, HoVer claims) with their
+human labels; passages come from the stored wiki-18 E5 vectors (never re-encoded). Frozen protocol:
+research/protocols/claim_cert_b1.md (HoVer: amendments 3 and 4). Factory guides: docs/factory/claim_cert_b1.md (FEVER,
+finished) and docs/factory/claim_cert_b1_hover.md (HoVer).
 
     # factory, 4 GPUs: pre-audit run on the pre-audit pool (no gains, retention or thresholds are written anywhere)
     bash scripts/run_claim_cert_b1.sh pilot --id claim-cert-b1-pilot1 --data-root DIR --corpus ... --verifier ...
@@ -13,6 +14,10 @@ docs/factory/claim_cert_b1.md.
     python3 -m work3.claim_cert_b1 render --summary run_summary.json --out report.md
     python3 -m work3.claim_cert_b1 preaudit --labels LABELS.jsonl --key audit_key.jsonl --summary pilot_summary.json \
         --pilot-run claim-cert-b1-pilot1 [--corrections FIX.jsonl] --out research/protocols/claim_cert_b1_preaudit.json
+    # HoVer (backup testbed, amendments 3 and 4): same commands with --testbed hover, run names
+    # claim-cert-b1-hover-<name>, the data folder datasets/hover/ of this repository (--dataset-dir to change it)
+    # instead of --data-root, and the pre-audit record research/protocols/claim_cert_b1_hover_preaudit.json
+    bash scripts/run_claim_cert_b1.sh pilot --testbed hover --id claim-cert-b1-hover-pilot1 --corpus ... --verifier ...
 
 Exit codes: 0 PASS (pilot) or a research verdict (run); 1 FAIL or INCOMPLETE by validity (the bundles are still
 written); 2 bad arguments or a refused start (nothing written); 3 stopped by an error (incomplete.json written).
@@ -35,8 +40,9 @@ from work3.answer_prior import (PREPARE_ID, PREPARE_SUMMARY, Stages, model_input
                                 visible_gpus, wait_all)
 from work3.answer_prior_text import split_contents
 from work3.claim_cert import stored_shards
+from work3.claim_cert_b1_inventory import HOVER_DIR
 from work3.claim_cert_b1_inventory import RULES as DATA_RULES
-from work3.claim_cert_b1_inventory import order, resolve, scan_dataset, truth_of
+from work3.claim_cert_b1_inventory import backup_issues, order, resolve, scan_dataset, truth_of
 from work3.claim_cert_b1_stats import (AUC_MIN, AUDIT_CELLS, CHOICE, JUDGE_CUT, PARSED_MIN, PROTOCOL, SPLITS,
                                        VERDICT_NAMES, YES_NO, aggregate, audit_cell, decide, depth_curve,
                                        judge_calibration, judge_errors, preaudit_readout, readings, review_items,
@@ -47,6 +53,8 @@ from work3.wiki_rsi_progress import REPO, Progress, atomic_json, progress_root
 
 PHASE = "claim_cert"  # progress phase shown on the board (stage timeline)
 RUN_ID = re.compile(r"claim-cert-b1-[a-z0-9][a-z0-9-]{0,40}")
+HOVER_RUN_ID = re.compile(r"claim-cert-b1-hover-[a-z0-9][a-z0-9-]{0,34}")  # HoVer runs are named apart from FEVER's
+TESTBEDS = ("fever", "hover")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 MAX_GPUS = 4
 LIMITS = {"pilot": 90 * 60, "run": 4 * 3600}
@@ -55,6 +63,7 @@ SUMMARIES = {"pilot": "pilot_summary.json", "run": "run_summary.json"}
 SAMPLES = ("audit_samples_1", "audit_samples_2")
 SAMPLE_SPLIT, AUDIT_PASSAGES, AUDIT_CHARS = 60, 5, 600
 PREAUDIT = REPO / "research" / "protocols" / "claim_cert_b1_preaudit.json"
+PREAUDIT_HOVER = REPO / "research" / "protocols" / "claim_cert_b1_hover_preaudit.json"
 EXIT_PASS, EXIT_FAIL, EXIT_INPUT, EXIT_INCOMPLETE = 0, 1, 2, 3
 # Every code file the readings depend on; the pre-audit record and the documents are outside the fingerprint.
 CODE_FILES = ("scripts/run_claim_cert_b1.sh", "work3/answer_prior_corpus.py", "work3/answer_prior_encode.py",
@@ -75,6 +84,31 @@ FROZEN = {
               "keys_sha256": "cb48b6b04dad516800d4a6b583f9030fd9d5a88112af357d7f8f20f6096c91a8"},
     "reserve": {"claims": 93695, "true": 68574, "false": 25121,
                 "keys_sha256": "bca881cbc53ba4b545c62247fb4168c927d1fc05f00f7f75a42e7f5c7cd365c0"},
+}
+# Amendment 4: the read-only HoVer inventory (feedback #72; run claim-cert-b1-inventory-hover on commit 56c6399, the
+# receipt checked at home), written before any HoVer retrieval or score. Checked at every start; a mismatch stops
+# the run.
+# The two files are the official release files, unchanged (CC BY-SA 4.0), in datasets/hover/ of this repository.
+FROZEN_HOVER = {
+    "dataset": "hover",
+    "backup": True,   # NOT_SUPPORTED reads as false; one labelled train and one labelled dev file (claim, uid, label)
+    "files": {
+        "hover_dev_release_v1.1.json": {
+            "rows": 4000, "sha256": "67c14858f2d7fcdb96b6fe3d538ffcd6f76e3ba594aa2c0cd4359f601101e89d"},
+        "hover_train_release_v1.1.json": {
+            "rows": 18171, "sha256": "1f1cd57abd616fa00c70bdc575ce77c16fc6cf1a6cffd5ff87c208030a336bb6"}},
+    "status": "resolved",
+    "r2": {"texts_with_opposite_labels": 11, "rows_dropped_for_opposite_labels": 23, "duplicate_rows_dropped": 144,
+           "train_rows_sharing_text_with_dev": 0, "rows_without_text": 0},
+    "r3": {"branch": "dev+train", "from_dev": 3977, "from_train": 4023},
+    "r6": {"true_share_before": 0.5494, "balanced": False, "rows_removed": 0},
+    "formal": {"claims": 8000, "true": 4395, "false": 3605,
+               "keys_sha256": "ed6c7c66a2ea9ed5ef02018f620753580e06298a361dd54462b439e886a12bd3"},
+    "pilot": {"claims": 4000, "true": 2000, "false": 2000,
+              "keys_sha256": "ed64c457ff3e13deea4e706cc133bfbc8a38d9d26a42fb193d0a47b5c01367b5"},
+    "reserve": {"claims": 10004, "true": 6491, "false": 3513,
+                "keys_sha256": "5b43e93e41f8ff0fb3062696444ce9d683e6d45c0842549c4eae6628f0642634"},
+    "units": 4272,    # split units of the formal set: claims of one hpqa_id move together (amendment 3, item 3)
 }
 STAGE_PLAN = {
     "pilot": [("preflight", 240, False, False), ("search", 180, False, False), ("primary", 240, False, False),
@@ -113,10 +147,13 @@ def stop(signum, _frame):
 
 def load_sets(root, frozen=FROZEN, rules=DATA_RULES):
     """(check, claims): the frozen inventory compared field by field, and the formal and pre-audit claims as
-    {key, text, truth}. The sealed reserve is only counted and hashed; none of its claims leaves this function."""
+    {key, text, truth} (plus group, the hpqa_id group key, when the claim has one). The sealed reserve is only counted
+    and hashed; none of its claims leaves this function. A frozen inventory with "backup" (HoVer, amendment 4) also
+    reads NOT_SUPPORTED as false and compares the file layout, the R2, R3 and R6 counts and the split units."""
+    backup = bool(frozen.get("backup"))
     report, records = scan_dataset(Path(root), frozen["dataset"])
     files = {stats["file"]: {"rows": stats.get("rows"), "sha256": stats.get("sha256")} for stats in report["files"]}
-    resolution = resolve(records, rules=rules, with_keys=True) if records else None
+    resolution = resolve(records, rules=rules, backup=backup, with_keys=True) if records else None
     sets = {} if resolution is None else {"formal": resolution["formal"], "pilot": resolution["r4"]["pilot"],
                                           "reserve": resolution["r5"]["reserve"]}
     fields = ("claims", "true", "false", "keys_sha256")
@@ -130,8 +167,20 @@ def load_sets(root, frozen=FROZEN, rules=DATA_RULES):
     if resolution is not None:
         by_key = {record["key"]: record for record in records}
         for name in ("formal", "pilot"):
-            claims[name] = [{"key": key, "text": by_key[key]["text"].strip(),
-                             "truth": truth_of(by_key[key]["labels"]) == "true"} for key in resolution["keys"][name]]
+            claims[name] = []
+            for key in resolution["keys"][name]:
+                record = by_key[key]
+                claim = {"key": key, "text": record["text"].strip(),
+                         "truth": truth_of(record["labels"], backup) == "true"}
+                if record.get("group"):
+                    claim["group"] = record["group"]
+                claims[name].append(claim)
+    if backup:
+        units = len({claim.get("group") or claim["key"] for claim in claims.get("formal", [])})
+        found.update(units=units if resolution is not None else None,
+                     **{name: None if resolution is None else resolution[name] for name in ("r2", "r3", "r6")})
+        check.update(testbed_files=bool(report.get("present")) and not backup_issues(report),
+                     **{name: found[name] == frozen[name] for name in ("r2", "r3", "r6", "units")})
     return {"matches": all(check.values()), "fields": check, "found": found}, claims
 
 
@@ -288,6 +337,8 @@ def assemble(claims, scored):
     records = []
     for claim in claims:
         row = {"key": claim["key"], "truth": claim["truth"]}
+        if claim.get("group"):
+            row["group"] = claim["group"]
         for arm in ARMS:
             item = scored[arm][claim["key"]]
             row[arm] = {field: item[field] for field in ("scores", "pn", "choice", "parsed")}
@@ -301,8 +352,11 @@ def parse_rates(records, arm):
 
 
 def arm_claims(records, arm):
+    """Per-claim inputs of the analysis; a claim with a group key (HoVer) carries it, so that the 50 splits keep the
+    claims of one group together."""
     return [{"key": row["key"], "truth": row["truth"], "scores": row[arm]["scores"], "pn": row[arm]["pn"],
-             "judge": row["secondary"]["scores"]["c20"] >= JUDGE_CUT} for row in records]
+             "judge": row["secondary"]["scores"]["c20"] >= JUDGE_CUT, **({"group": row["group"]} if "group" in row
+                                                                         else {})} for row in records]
 
 
 _ARMS, _NEI = None, None
@@ -376,6 +430,11 @@ def audit_export(records, texts, search, passages_of):
     return samples, checksums, key_rows, {"pool": totals, "sampled": sampled, "items": len(chosen)}
 
 
+def testbed_field(inputs):
+    """{"testbed": "hover"} for the backup testbed; nothing for FEVER, whose summaries stay as they were."""
+    return {"testbed": inputs["testbed"]} if "testbed" in inputs else {}
+
+
 def write_bundle(path, header, sections):
     for name, data in sections:
         if not data.isascii():
@@ -387,19 +446,21 @@ def write_bundle(path, header, sections):
 
 # ----------------------------------------------------------------------------- driver
 
-def read_pilot(run):
+def read_pilot(run, testbed="fever"):
     path = progress_root() / run / SUMMARIES["pilot"]
     if not path.is_file():
         raise Refused(f"no pilot summary at {path}")
     summary = load(path)
     if summary.get("phase") != "pilot" or summary.get("verdict") != "PASS":
         raise Refused(f"{run} is not a PASS pilot (verdict {summary.get('verdict')})")
+    if (summary.get("testbed") or "fever") != testbed:  # only HoVer summaries carry the field
+        raise Refused(f"{run} is a pilot of the {summary.get('testbed') or 'fever'} testbed, not {testbed}")
     return summary
 
 
-def read_preaudit(path, pilot_run, fingerprint):
-    """The pre-audit record must be in the repository, say PASS, carry the frozen blind labels' SHA-256 and point at
-    the pilot run of this code."""
+def read_preaudit(path, pilot_run, fingerprint, testbed="fever"):
+    """The pre-audit record must be in the repository, say PASS, carry the frozen blind labels' SHA-256, belong to this
+    testbed (only HoVer records name it) and point at the pilot run of this code."""
     path = Path(path)
     if not path.is_file():
         raise Refused(f"no pre-audit record at {path}: the formal run waits for the label pre-audit")
@@ -410,15 +471,19 @@ def read_preaudit(path, pilot_run, fingerprint):
         ("decision", record.get("decision") == "PASS"),
         ("frozen_labels_sha256", bool(HEX64.fullmatch(str(record.get("frozen_labels_sha256"))))),
         ("pilot.run", pilot.get("run") == pilot_run), ("pilot.code_fingerprint", pilot.get("code_fingerprint")
-                                                       == fingerprint)) if not ok]
+                                                       == fingerprint),
+        ("testbed", (record.get("testbed") or "fever") == testbed)) if not ok]
     if problems:
         raise Refused("the pre-audit record does not allow this run: " + ", ".join(problems))
     return record, sha256(path.read_bytes())
 
 
-def execute(phase, run_id, setup, data_root, pilot_run=None, preaudit=None, frozen=FROZEN, rules=DATA_RULES,
-            splits=None):
-    """One pilot or formal run under $WIKI_RSI_ROOT/<run_id>/. Returns (final line, exit code)."""
+def execute(phase, run_id, setup, data_root, pilot_run=None, preaudit=None, frozen=None, rules=DATA_RULES,
+            splits=None, testbed="fever"):
+    """One pilot or formal run under $WIKI_RSI_ROOT/<run_id>/. Returns (final line, exit code). `testbed` picks the
+    frozen inventory when none is given; data_root is the folder that holds the dataset folder named by it."""
+    if frozen is None:
+        frozen = FROZEN_HOVER if testbed == "hover" else FROZEN
     started = monotonic()
     directory = progress_root() / run_id
     directory.parent.mkdir(parents=True, exist_ok=True)
@@ -429,7 +494,7 @@ def execute(phase, run_id, setup, data_root, pilot_run=None, preaudit=None, froz
     try:
         with progress.heartbeat():
             line, code = experiment(phase, run_id, directory, stages, setup, data_root, pilot_run, preaudit, frozen,
-                                    rules, splits or SPLITS[phase], started)
+                                    rules, splits or SPLITS[phase], started, testbed)
             ok = code == EXIT_PASS
             progress.update("done" if ok else "blocked", len(stages.rows), len(stages.rows),
                             detail=f"claim_cert_b1_{phase}_{line['verdict'].lower().replace('-', '_')}",
@@ -448,11 +513,11 @@ def execute(phase, run_id, setup, data_root, pilot_run=None, preaudit=None, froz
 
 
 def experiment(phase, run_id, directory, stages, setup, data_root, pilot_run, preaudit, frozen, rules, splits,
-               started):
+               started, testbed="fever"):
     stages.start("preflight")
     stages.push(detail=f"claim_cert_b1_{phase}_preflight")
     fingerprint, code_files = code_fingerprint()
-    reference = read_pilot(pilot_run) if phase == "run" else None
+    reference = read_pilot(pilot_run, testbed) if phase == "run" else None
     data, claims = load_sets(data_root, frozen, rules)
     atomic_write(directory / "data_check.json", ascii_json(data))
     if not data["matches"]:
@@ -467,7 +532,8 @@ def experiment(phase, run_id, directory, stages, setup, data_root, pilot_run, pr
             if before.get(key) != provenance[key]:
                 raise ValueError(f"the pilot {pilot_run} differs in {key}")
     inputs = {"provenance": provenance, "phase": phase, "run": run_id, "pilot_run": pilot_run, "claims": len(claims),
-              "true": sum(claim["truth"] for claim in claims), "data": data["found"]}
+              "true": sum(claim["truth"] for claim in claims), "data": data["found"],
+              **({"testbed": testbed} if testbed != "fever" else {})}
     atomic_write(directory / "inputs.json", ascii_json(inputs))
     stages.finish("preflight", note=f"{len(claims):,} 条论断")
     stages.start("search")
@@ -550,7 +616,8 @@ def pilot_finish(run_id, directory, stages, records, claims, search, backend, co
     def diagnostics(within):
         final = {**checks, "bundles_within_limit": within}
         verdict = "PASS" if all(final.values()) else "FAIL"
-        summary = {"protocol": PROTOCOL, "phase": "pilot", "run": run_id, "verdict": verdict, "checks": final,
+        summary = {"protocol": PROTOCOL, "phase": "pilot", "run": run_id, **testbed_field(inputs),
+                   "verdict": verdict, "checks": final,
                    "counts": counts, "parsed": rates, "nei_parsed": {arm: all(rates[arm][c] >= PARSED_MIN
                                                                               for c in CHOICE) for arm in ARMS},
                    "truncated_prompts": truncated,
@@ -598,7 +665,7 @@ def run_finish(run_id, pilot_run, directory, stages, records, common, rates, cou
                              low_alpha_limited=bool(flags.get("low_alpha_limited")))
     stages.finish("analysis", note=decision["verdict"])
     stages.start("bundle")
-    summary = {"protocol": PROTOCOL, "phase": "run", "run": run_id, "pilot_run": pilot_run,
+    summary = {"protocol": PROTOCOL, "phase": "run", "run": run_id, "pilot_run": pilot_run, **testbed_field(inputs),
                "verdict": decision["verdict"], "decision": decision, "validity": validity,
                "preaudit": {"sha256": record_sha256, "decision": record["decision"],
                             "frozen_labels_sha256": record["frozen_labels_sha256"],
@@ -694,13 +761,16 @@ def render_summary(summary):
     return "\n".join(lines) + "\n"
 
 
-def preaudit_record(labels_path, key_path, summary_path, pilot_run, corrections_path=None, frozen=FROZEN):
+def preaudit_record(labels_path, key_path, summary_path, pilot_run, corrections_path=None, frozen=FROZEN,
+                    testbed="fever"):
     """Pre-audit readout and decision from the frozen blind labels (rows {item, choice}). The decision uses the frozen
     labels under the primary reading; the corrections of the adversarial review are read alongside."""
     key_rows = read_jsonl(key_path)
     summary = load(summary_path)
     if summary.get("phase") != "pilot" or summary.get("run") != pilot_run:
         raise ValueError(f"{summary_path} is not the summary of pilot {pilot_run}")
+    if (summary.get("testbed") or "fever") != testbed:
+        raise ValueError(f"{summary_path} is not a summary of the {testbed} testbed")
 
     def choices_of(path, base=None):
         rows = read_jsonl(path)
@@ -721,7 +791,8 @@ def preaudit_record(labels_path, key_path, summary_path, pilot_run, corrections_
     if corrections_path is not None:
         corrected = preaudit_readout(choices_of(corrections_path, frozen_choices), key_rows, base_rate,
                                      share["label_true"], share["label_false"])
-    return {"protocol": PROTOCOL, "record": "label_pre_audit", "decision": readout["decision"],
+    return {"protocol": PROTOCOL, "record": "label_pre_audit", **({"testbed": testbed} if testbed != "fever" else {}),
+            "decision": readout["decision"],
             "label_noise_floor": readout["label_noise_floor"], "flags": readout["flags"],
             "pilot": {"run": pilot_run, "code_fingerprint": summary["provenance"]["code_fingerprint"],
                       "summary_sha256": sha256(Path(summary_path).read_bytes())},
@@ -738,9 +809,16 @@ def main(argv=None):
                       HF_HUB_DISABLE_TELEMETRY="1")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("phase", choices=("pilot", "run", "worker", "render", "preaudit"))
-    parser.add_argument("--id", help="pilot / run: claim-cert-b1-<name>, a new directory under $WIKI_RSI_ROOT")
+    parser.add_argument("--testbed", choices=TESTBEDS, default="fever",
+                        help="pilot / run / preaudit: fever (default; finished) or hover (backup testbed, amendments 3 "
+                             "and 4); HoVer run names start with claim-cert-b1-hover-")
+    parser.add_argument("--id", help="pilot / run: claim-cert-b1-<name> (hover: claim-cert-b1-hover-<name>), a new "
+                                     "directory under $WIKI_RSI_ROOT")
     parser.add_argument("--pilot-run", help="run / preaudit: the PASS pilot run")
-    parser.add_argument("--data-root", type=Path, help="the FlashRAG dataset folder that holds fever/")
+    parser.add_argument("--data-root", type=Path, help="fever: the FlashRAG dataset folder that holds fever/")
+    parser.add_argument("--dataset-dir", type=Path,
+                        help="hover: the folder with the two official release files (default: datasets/hover of this "
+                             "repository)")
     parser.add_argument("--corpus", type=Path, help="wiki-18.jsonl (the prepared corpus)")
     parser.add_argument("--verifier", type=Path, help="primary verifier: Qwen3-4B")
     parser.add_argument("--judge", type=Path, help="secondary verifier and judge: Qwen3-32B")
@@ -772,18 +850,35 @@ def main(argv=None):
         args.out.write_text(text, encoding="utf-8")
         print(json.dumps({"written": str(args.out)}))
         return EXIT_PASS
+    hover = args.testbed == "hover"
+    pattern = HOVER_RUN_ID if hover else RUN_ID
+    pattern_text = "claim-cert-b1-hover-<name>" if hover else "claim-cert-b1-<name>"
     if args.phase == "preaudit":
-        if None in (args.labels, args.key, args.summary, args.out) or not RUN_ID.fullmatch(args.pilot_run or ""):
-            parser.error("preaudit takes --labels, --key, --summary, --pilot-run claim-cert-b1-<name> and --out")
-        record = preaudit_record(args.labels, args.key, args.summary, args.pilot_run, args.corrections)
+        if None in (args.labels, args.key, args.summary, args.out) or not pattern.fullmatch(args.pilot_run or ""):
+            parser.error(f"preaudit takes --labels, --key, --summary, --pilot-run {pattern_text} and --out")
+        record = preaudit_record(args.labels, args.key, args.summary, args.pilot_run, args.corrections,
+                                 FROZEN_HOVER if hover else FROZEN, args.testbed)
         args.out.write_bytes(ascii_json(record))
         line = {key: record[key] for key in ("decision", "label_noise_floor", "flags", "frozen_labels_sha256")}
         print(json.dumps({**line, "written": str(args.out)}))
         return EXIT_PASS
-    if not RUN_ID.fullmatch(args.id or ""):
-        parser.error("--id must be claim-cert-b1-<name> (lowercase letters, digits, dashes)")
-    if None in (args.data_root, args.corpus, args.verifier, args.judge, args.e5, args.index_root):
-        parser.error(f"{args.phase} requires --data-root, --corpus, --verifier, --judge, --e5 and --index-root")
+    if not pattern.fullmatch(args.id or ""):
+        parser.error(f"--id must be {pattern_text} (lowercase letters, digits, dashes)")
+    data_root, frozen = args.data_root, None
+    if hover:
+        if args.data_root is not None:
+            parser.error("--testbed hover reads --dataset-dir (default datasets/hover), not --data-root")
+        folder = Path(args.dataset_dir if args.dataset_dir is not None else HOVER_DIR).resolve()
+        if not folder.is_dir():
+            parser.error(f"--dataset-dir {folder} is not a directory")
+        data_root, frozen = folder.parent, {**FROZEN_HOVER, "dataset": folder.name}
+        data_option = "--dataset-dir (optional)"
+    else:
+        if args.dataset_dir is not None:
+            parser.error("--dataset-dir belongs to --testbed hover; fever reads --data-root")
+        data_option = "--data-root"
+    if None in (data_root, args.corpus, args.verifier, args.judge, args.e5, args.index_root):
+        parser.error(f"{args.phase} requires {data_option}, --corpus, --verifier, --judge, --e5 and --index-root")
     if not 0.3 <= args.gpu_memory <= 0.97:
         parser.error("--gpu-memory must be within 0.3..0.97")
     if os.name != "posix":
@@ -792,18 +887,19 @@ def main(argv=None):
         parser.error(f"{progress_root() / args.id} exists; use a new --id")
     preaudit = None
     if args.phase == "run":
-        if not RUN_ID.fullmatch(args.pilot_run or ""):
-            parser.error("run requires --pilot-run claim-cert-b1-<name> of a PASS pilot")
+        if not pattern.fullmatch(args.pilot_run or ""):
+            parser.error(f"run requires --pilot-run {pattern_text} of a PASS pilot")
         try:
             fingerprint, _ = code_fingerprint()
-            pilot = read_pilot(args.pilot_run)
+            pilot = read_pilot(args.pilot_run, args.testbed)
             if pilot["provenance"].get("code_fingerprint") != fingerprint:
                 raise Refused(f"{args.pilot_run} ran other code (fingerprint differs); run a new pilot")
-            preaudit = read_preaudit(PREAUDIT, args.pilot_run, fingerprint)
+            preaudit = read_preaudit(PREAUDIT_HOVER if hover else PREAUDIT, args.pilot_run, fingerprint, args.testbed)
         except Refused as error:
             print(json.dumps({"phase": "run", "verdict": "REFUSED", "error": str(error)}), flush=True)
             return EXIT_INPUT
-    line, code = execute(args.phase, args.id, gpu_setup(args), args.data_root, args.pilot_run, preaudit)
+    line, code = execute(args.phase, args.id, gpu_setup(args), data_root, args.pilot_run, preaudit, frozen,
+                         testbed=args.testbed)
     print(json.dumps(line, ensure_ascii=True), flush=True)
     return code
 
