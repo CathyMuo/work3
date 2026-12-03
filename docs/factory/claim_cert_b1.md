@@ -1,6 +1,8 @@
 # 厂内运行：补检索发证第二个实验（`claim_cert_b1_v1`）
 
-> **已完成（2026-12-02，反馈 #71）：FEVER 的正式运行 `claim-cert-b1-run1` 判定为「测不了（深读无余量）」，按协议启用备选测试台 HoVer。本指南的预审运行与正式运行都不要再跑：修订 3 改了升级规则的并列定序，代码指纹已变，正式运行入口会拒绝启动。下一步见 [HoVer 预审运行](claim_cert_b1_hover.md)（HoVer 清点已完成并冻结，见 [清点指南](claim_cert_b1_hover_inventory.md)）。请保留 `claim-cert-b1-pilot1/` 与 `claim-cert-b1-run1/` 全部文件，事后诊断要读后者的逐条得分。**
+> **已收束（2026-12-03，反馈 #73）：备选测试台 HoVer 的预审运行 `claim-cert-b1-hover-pilot1` 经标签预审判定为不通过（`FAIL` / `UNTESTABLE_LABELS`，标签噪声地板 0.1633 > 0.05），预审记录 `research/protocols/claim_cert_b1_hover_preaudit.json` 已入库。按冻结协议不做 HoVer 正式运行，厂内无需再跑 HoVer 正式运行；FEVER 与 HoVer 双测试台均读到「测不了」，方案 B 按协议第九节第 2 条正式收束（卖点记为「在标准测试台上测不了」）。请保留 `claim-cert-b1-pilot1/`、`claim-cert-b1-run1/` 与 `claim-cert-b1-hover-pilot1/` 全部文件，详见[冻结协议](../../research/protocols/claim_cert_b1.md)文末记录。**
+>
+> **此前状态（2026-12-02，反馈 #71）：FEVER 的正式运行 `claim-cert-b1-run1` 判定为「测不了（深读无余量）」，按协议启用备选测试台 HoVer。本指南的预审运行与正式运行都不要再跑：修订 3 改了升级规则的并列定序，代码指纹已变，正式运行入口会拒绝启动。下一步见 [HoVer 预审运行](claim_cert_b1_hover.md)（HoVer 清点已完成并冻结，见 [清点指南](claim_cert_b1_hover_inventory.md)）。请保留 `claim-cert-b1-pilot1/` 与 `claim-cert-b1-run1/` 全部文件，事后诊断要读后者的逐条得分。**
 >
 > **此前状态（2026-12-02 上午）：预审运行 `claim-cert-b1-pilot1`（反馈 #70）与标签预审均已通过，预审记录 `research/protocols/claim_cert_b1_preaudit.json` 已入库。请直接按第五节启动正式运行 `claim-cert-b1-run1`（四卡，运行期间暂停保活）。** 标签噪声地板 0.0333，门槛 0.05；详见[冻结协议](../../research/protocols/claim_cert_b1.md)文末的预审记录。第三节的预审运行不要再跑。
 

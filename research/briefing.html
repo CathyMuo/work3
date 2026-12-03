@@ -1,5 +1,5 @@
 <section class="hero">
-  <div class="kicker">工作三 · ICML 2027 方法论文 · 方案 B（首个实验的 PIVOT 已撤回；第二个实验 FEVER 测不了，启用备选测试台 HoVer）</div>
+  <div class="kicker">工作三 · ICML 2027 方法论文 · 方案 B（已收束：FEVER 与 HoVer 均测不了，按协议第九节第 2 条收束）</div>
   <h1>检索能不能替模型的论断"发证"，而不是一删了之？</h1>
   <p class="lead">带统计保证的事实性方法把长回答拆成论断，删掉拿不准的，保证留下的几乎全对。代价是目标定到 95% 时，输出几乎被删空。方案 B 改为对拿不准的论断按预算补检索再判，整套自适应流程一起校准，在同样的错误率保证下保住更多正确论断；并把判官自身的误判纳入校准。</p>
   <div class="tags"><span>检索增强生成</span><span>事实性</span><span>保形风险控制</span><span>判官误差</span></div>
@@ -7,11 +7,11 @@
 <section class="sec">
   <h2>当前状态</h2>
   <div id="brief-state"><p class="note">读取 research/STATE.json…</p></div>
-  <p>2026-12-02：FEVER 正式运行 claim-cert-b1-run1 判定为"测不了（深读无余量）"：即使知道真值、完美地挑论断，也只比同开销的统一深度多 9.7 点（门槛 10 点，不放宽），所以这个测试台分不出方法有没有用。按协议启用备选测试台 HoVer。修订 3 写定升级规则的并列定序（FEVER 上主臂的两条规则因得分并列整块升级，实际开销远超名义，不影响判定）与 HoVer 的规则；HoVer 的 train、dev 文件已收入仓库。厂内本轮只用 CPU：HoVer 只读清点与 FEVER 事后诊断。卖点的最终判定不晚于 12-14。</p>
+  <p>2026-12-03：备选测试台 HoVer 的预审运行（claim-cert-b1-hover-pilot1，945.9 秒，四卡）经标签预审判定为不通过（FAIL / UNTESTABLE_LABELS）：标签噪声地板 0.163322（门槛 0.05，已超过 α = 0.1 本身），全部并报与敏感性读数下均不通过，预审记录已入库。按冻结协议不做 HoVer 正式运行。主测试台 FEVER 已判定为"测不了（深读无余量）"，备选测试台 HoVer 判定为"测不了（标签）"；两个测试台均读到"测不了"，按协议第九节第 2 条不再找第三个测试台，方案 B 卖点记为"在标准测试台上测不了"并正式收束，当前无待执行实验。</p>
   <p class="note">下方"最近一次实验"显示厂内运行的分阶段进度、已用时间和预计剩余时间。</p>
 </section>
 <section class="sec">
-  <h2>第二个实验（claim_cert_b1_v1，2026-12-01 冻结）</h2>
+  <h2>第二个实验（claim_cert_b1_v1，2026-12-01 冻结，2026-12-03 收束）</h2>
   <p>卖点不变：同样的错误率保证、同样的平均检索开销下，"先读少量段落，拿不准的再读更多"比"所有论断读同样多的段落"多保留至少 10 个点的正确论断。测试台换成标签可靠的：主测试台 FEVER（人写的完整陈述，人工标签，厂内已有），备选 HoVer。协议冻结于看到新测试台任何数据之前。</p>
   <table class="num">
     <thead><tr><th>项目</th><th>写定的内容</th></tr></thead>
@@ -26,7 +26,25 @@
     </tbody>
   </table>
   <p class="callout">三道闸任何一道不过，读作"测不了"，不读作"方法无效"。判官误差降为次要读数，直接对人工标签测，不再触发转向。</p>
-  <p class="note"><a href="https://github.com/CathyMuo/work3/blob/main/research/protocols/claim_cert_b1.md">冻结协议（含修订 1–3 与正式运行记录）</a> · <a href="https://github.com/CathyMuo/work3/blob/main/docs/factory/claim_cert_b1_hover_inventory.md">厂内指南（HoVer 清点与 FEVER 事后诊断）</a> · <a href="https://github.com/CathyMuo/work3/blob/main/docs/factory/claim_cert_b1.md">FEVER 预审运行与正式运行指南（已完成）</a> · <a href="https://github.com/CathyMuo/work3/blob/main/datasets/hover/README.md">HoVer 数据与署名</a></p>
+  <p class="note"><a href="https://github.com/CathyMuo/work3/blob/main/research/protocols/claim_cert_b1.md">冻结协议（含修订 1–4 与收束记录）</a> · <a href="https://github.com/CathyMuo/work3/blob/main/research/protocols/claim_cert_b1_hover_preaudit.json">HoVer 预审记录</a> · <a href="https://github.com/CathyMuo/work3/blob/main/research/protocols/claim_cert_b1_preaudit.json">FEVER 预审记录</a> · <a href="https://github.com/CathyMuo/work3/blob/main/docs/factory/claim_cert_b1.md">厂内指南（已收束）</a> · <a href="https://github.com/CathyMuo/work3/blob/main/datasets/hover/README.md">HoVer 数据与署名</a></p>
+</section>
+<section class="sec">
+  <h2>HoVer 标签预审与方案 B 收束（反馈 #73）</h2>
+  <table class="num">
+    <thead><tr><th>读数</th><th>结果</th></tr></thead>
+    <tbody>
+      <tr><td>预审运行 claim-cert-b1-hover-pilot1</td><td>单测 41/30/18/10 全过，验收八项全真，945.9 秒（四卡）；主臂 c20 AUC 0.7067（副臂 0.738）；三份文本包与 120/120 逐条校验全过，代码指纹与提交 97f3e21 一致</td></tr>
+      <tr><td>L_A（格子 A 里问题出在标签的比例）</td><td>17/33 = 0.5152，95% 区间 0.3522–0.6750；严格口径 16/33 = 0.4848</td></tr>
+      <tr><td>标签噪声地板（F × L_A，F = 0.317037）</td><td class="bad">0.163322，区间两端 0.1117–0.2140；门槛 0.05，不通过（超过 α = 0.1）</td></tr>
+      <tr><td>标记</td><td>不标"标签边界"；标"低 α 受限"</td></tr>
+      <tr><td>C、D 一致性校验</td><td>11/12、11/12，通过（各有 8 条选 4 不计入分母）；E_B = 2/12</td></tr>
+      <tr><td>20 条对抗式复核与各格选 4</td><td>19 条维持，1 条更正（第 23 条 1→4，落在格子 B），地板不变；各格选 4 为 A 26、B 8、C 8、D 8（合计 50/120）</td></tr>
+      <tr><td>敏感性与判定</td><td class="bad">全部并报及敏感性读数下均不通过（仅算段落直接支持的 7 条地板亦达 0.067）；判定 FAIL / UNTESTABLE_LABELS，不做正式运行，按协议第九节第 2 条收束方案 B</td></tr>
+    </tbody>
+  </table>
+  <p>HoVer 上地板超门槛 3 倍多，一半来自标签（L_A = 0.515），一半来自判官将 41.2% 的 NOT_SUPPORTED 论断判为真（F = 0.3170）。双测试台（FEVER 测不了深读无余量、HoVer 测不了标签）均读到"测不了"，按协议停止找第三个测试台，卖点记为"在标准测试台上测不了"并收束；累计显卡约 4.01 卡时。</p>
+  <p class="callout">盲标、复核与独立重标由家服大模型标注者完成，用来替代人工标注；结果若写进论文，终稿仍须补正式人工标注。</p>
+  <p class="note"><a href="https://github.com/CathyMuo/work3/blob/main/research/protocols/claim_cert_b1.md">HoVer 预审与收束记录（冻结协议文末）</a> · <a href="https://github.com/CathyMuo/work3/blob/main/research/protocols/claim_cert_b1_hover_preaudit.json">claim_cert_b1_hover_preaudit.json</a></p>
 </section>
 <section class="sec">
   <h2>FEVER 正式运行（反馈 #71）</h2>
@@ -160,8 +178,8 @@
       <tr><td>12-01</td><td>揭盲：正式 L = 0.915，撤回 PIVOT；第二个实验 claim_cert_b1_v1 冻结；厂内只读数据清点完成，FEVER 落定；发布实验入口</td></tr>
       <tr><td>12-02</td><td>厂内预审运行完成（四卡，约 15 分钟）；家服盲标、冻结、复核、揭盲：标签预审通过（地板 0.0333 &lt; 0.05），用户确认放行正式运行</td></tr>
       <tr><td>12-02</td><td>厂内 FEVER 正式运行（四卡，约 29 分钟）：测不了（深读无余量）；用户确认启用 HoVer，修订 3 写定并列定序与 HoVer 的规则</td></tr>
-      <tr><td>12-03 起</td><td>厂内 HoVer 只读清点与 FEVER 事后诊断（只用 CPU）→ HoVer 实验入口 → 预审运行（四卡约 15 分钟）→ 标签预审 → 正式运行（四卡约 25 分钟）；卖点的最终判定不晚于 12-14</td></tr>
-      <tr><td>12 月中下旬</td><td>通过后做主表：长回答事实性（带人工标注的数据集）、开销—保留曲线；同时推导专门的理论结论</td></tr>
+      <tr><td>12-03</td><td>厂内 HoVer 只读清点完成并冻结（修订 4）→ HoVer 预审运行完成（945.9 秒，四卡）；家服盲标、复核、揭盲：地板 0.1633 &gt; 0.05，判定不通过（测不了（标签）），不做正式运行；双测试台均测不了，按协议第九节第 2 条正式收束方案 B</td></tr>
+      <tr><td>待定</td><td>方案 B 已收束（卖点记为"在标准测试台上测不了"），当前无待执行实验；后续方向待另行确定</td></tr>
       <tr><td>01-15 / 01-23</td><td>ICML 2027 摘要 / 全文截止（北京时间 19:59）</td></tr>
     </tbody>
   </table>
