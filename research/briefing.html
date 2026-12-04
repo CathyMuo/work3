@@ -1,14 +1,70 @@
 <section class="hero">
+  <div class="kicker">工作三 · ICML 2027 方法论文 · 检索平滑第一轮诊断（已收束：测不了（无近失））· 下一步方向未定</div>
+  <h1>训练时给检索加一点噪声，能让"整组全错"的题重新给出信号吗？</h1>
+  <p class="lead">组内归一化优势下，5 条轨迹全错的题组不给梯度信号。第一轮诊断先量前提：含答案的段落是否常常落在前 50 却没进前 3，按 rollout 固定噪声的扰动检索能否让这些题组变得有信号。两项读数都没达到事先冻结的门槛，按协议收束。</p>
+  <div class="tags"><span>知识密集型检索</span><span>搜索智能体</span><span>强化学习</span></div>
+</section>
+<section class="sec">
+  <h2>当前状态</h2>
+  <div id="brief-state"><p class="note">读取 research/STATE.json…</p></div>
+  <p>2026-12-04：检索平滑第一轮诊断（rspo_diag_v1，运行 rspo-diag-run1，反馈 #74，提交 c08ef79）判定为测不了（无近失）（UNTESTABLE_NO_NEARMISS），按冻结协议收束，不放宽、不重跑；A4 短训未触发。下一步方向未定，当前无待执行实验。</p>
+  <p class="note">下方"最近一次实验"显示厂内运行的分阶段进度、已用时间和预计剩余时间。</p>
+</section>
+<section class="sec">
+  <h2>研究问题与动机</h2>
+  <div class="cols eq">
+    <div>
+      <h3>研究问题</h3>
+      <p>在 Search-R1 的标准设定（NQ + HotpotQA 训练集、E5 检索 wiki-18、前 3）下，训练时把检索换成按 rollout 固定噪声的扰动前 3 并把扰动温度退火到 0，能否让整组答错的题组变得有信号，从而在短训里提升效果？</p>
+    </div>
+    <div>
+      <h3>研究动机</h3>
+      <p>确定性前 3 下同一查询永远返回同样的三篇；若含答案的段落排在第 4 名之后，整组可能一起失败。第一段先量这件事有多普遍，再看扰动能否转出信号、代价是否有限。</p>
+    </div>
+  </div>
+</section>
+<section class="sec">
+  <h2>第一轮诊断结果（rspo_diag_v1，反馈 #74）</h2>
+  <table class="num">
+    <thead><tr><th>判据</th><th>读数</th><th>门槛</th></tr></thead>
+    <tbody>
+      <tr><td>A1 全错组占比</td><td class="good">995/2000 = 0.4975，过</td><td>≥ 0.30</td></tr>
+      <tr><td>A2 可匹配全错组里近失占比</td><td class="bad">228/969 = 0.2353，不过</td><td>≥ 0.25（分母 ≥ 30）</td></tr>
+      <tr><td>A3a 全错组转为有信号组的比例差</td><td class="bad">(125 − 91)/995 = 0.0342，不过</td><td>≥ 0.05</td></tr>
+      <tr><td>A3b 其他组平均奖励下降</td><td class="good">104/2500 = 0.0416，过</td><td>≤ 0.10</td></tr>
+    </tbody>
+  </table>
+  <ul class="ticks">
+    <li>全错组转为有信号组：确定性世界 9.1%，扰动世界 12.6%（σ₀ = 0.6704）。即使 A2 通过，也会因 A3a 判 NO-GO。</li>
+    <li>可匹配全错组 969 组里，读失败 454、近失 228、真缺失 287（其中 70 组五条轨迹都没有检索）。</li>
+    <li>近失的增益集中在第 4–10 名（128 组，有信号组 7 → 22）；第 11–50 名 100 组没有增加（10 → 7）。</li>
+    <li>有信号组总比例 0.324 → 0.392，其中约 5.1 个点来自原本不是全错的题组。</li>
+  </ul>
+  <p class="callout">按协议收束：不放宽、不换门槛重测。短训增益没有被检验，不能表述为训练效果已被证伪。</p>
+  <p class="note"><a href="https://github.com/CathyMuo/work3/blob/main/research/results/rspo_diag_summary_20261203.json">汇总记录</a> · <a href="https://github.com/CathyMuo/work3/blob/main/research/protocols/rspo_diag_v1.md">冻结协议</a> · <a href="https://github.com/CathyMuo/work3/blob/main/research/DECISION_LOG.md">决策日志</a> · <a href="https://github.com/CathyMuo/work3/blob/main/docs/factory/rspo_diag.md">厂内指南（已收束）</a></p>
+</section>
+<section class="sec">
+  <h2>时间线</h2>
+  <table class="tl">
+    <tbody>
+      <tr><td>12-03</td><td>协议冻结并发布诊断入口；厂内正式运行 rspo-diag-run1（四卡，约 18 分钟）</td></tr>
+      <tr><td>12-04</td><td>家服核验汇总，判定测不了（无近失），按协议收束；A4 未触发</td></tr>
+      <tr><td>待定</td><td>下一步方向未定，当前无待执行实验</td></tr>
+      <tr><td>01-15 / 01-23</td><td>ICML 2027 摘要 / 全文截止（北京时间 19:59）</td></tr>
+    </tbody>
+  </table>
+</section>
+<details class="sec">
+<summary>方案 B：用检索给论断发证（12-03 收束：FEVER 与 HoVer 均测不了）</summary>
+<section class="hero">
   <div class="kicker">工作三 · ICML 2027 方法论文 · 方案 B（已收束：FEVER 与 HoVer 均测不了，按协议第九节第 2 条收束）</div>
   <h1>检索能不能替模型的论断"发证"，而不是一删了之？</h1>
   <p class="lead">带统计保证的事实性方法把长回答拆成论断，删掉拿不准的，保证留下的几乎全对。代价是目标定到 95% 时，输出几乎被删空。方案 B 改为对拿不准的论断按预算补检索再判，整套自适应流程一起校准，在同样的错误率保证下保住更多正确论断；并把判官自身的误判纳入校准。</p>
   <div class="tags"><span>检索增强生成</span><span>事实性</span><span>保形风险控制</span><span>判官误差</span></div>
 </section>
 <section class="sec">
-  <h2>当前状态</h2>
-  <div id="brief-state"><p class="note">读取 research/STATE.json…</p></div>
+  <h2>收束时的状态</h2>
   <p>2026-12-03：备选测试台 HoVer 的预审运行（claim-cert-b1-hover-pilot1，945.9 秒，四卡）经标签预审判定为不通过（FAIL / UNTESTABLE_LABELS）：标签噪声地板 0.163322（门槛 0.05，已超过 α = 0.1 本身），全部并报与敏感性读数下均不通过，预审记录已入库。按冻结协议不做 HoVer 正式运行。主测试台 FEVER 已判定为"测不了（深读无余量）"，备选测试台 HoVer 判定为"测不了（标签）"；两个测试台均读到"测不了"，按协议第九节第 2 条不再找第三个测试台，方案 B 卖点记为"在标准测试台上测不了"并正式收束，当前无待执行实验。</p>
-  <p class="note">下方"最近一次实验"显示厂内运行的分阶段进度、已用时间和预计剩余时间。</p>
 </section>
 <section class="sec">
   <h2>第二个实验（claim_cert_b1_v1，2026-12-01 冻结，2026-12-03 收束）</h2>
@@ -184,6 +240,7 @@
     </tbody>
   </table>
 </section>
+</details>
 <details class="sec">
 <summary>方案 A：把模型的先验从检索里拆出来（11-27 判 NO-GO，已收束）</summary>
 <section class="hero">

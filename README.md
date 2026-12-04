@@ -1,6 +1,6 @@
 # Work 3
 
-**2026-12-03 启动检索平滑第一轮诊断（`rspo_diag_v1`）：协议随本提交冻结，待厂内运行，尚无任何结果。** 单一入口先做 CPU 清点（不过即零显卡退出），再四卡抽样、σ₀ 自动定标与成对重跑（约 1–1.5 小时，运行期间暂停保活）；停止日期 2026-12-12。 [冻结协议](research/protocols/rspo_diag_v1.md) · [厂内指南](docs/factory/rspo_diag.md) · [决策日志](research/DECISION_LOG.md)
+**2026-12-04 检索平滑第一轮诊断（`rspo_diag_v1`）判定为「测不了（无近失）」（`UNTESTABLE_NO_NEARMISS`），按协议收束；下一步方向未定，当前无待执行实验。** 运行 `rspo-diag-run1`（反馈 #74，`c08ef79`）：可匹配全错组里近失占比 228/969 = 0.2353（门槛 0.25）；扰动检索相对确定性检索的全错组转出差 34/995 = 0.0342（门槛 0.05）。不放宽、不重跑，A4 短训未触发。 [汇总记录](research/results/rspo_diag_summary_20261203.json) · [冻结协议](research/protocols/rspo_diag_v1.md) · [厂内指南（已收束）](docs/factory/rspo_diag.md) · [决策日志](research/DECISION_LOG.md)
 
 **2026-12-03 方案 B 正式收束（`claim_cert_b1_v1`）：主测试台 FEVER 正式运行判定为「测不了（深读无余量）」（理想升级增益 0.0971 < 0.10）；备选测试台 HoVer 的预审运行（反馈 #73）经标签预审判定为不通过（`FAIL` / `UNTESTABLE_LABELS`，标签噪声地板 0.163322 > 0.05，预审记录已入库），按协议不做 HoVer 正式运行。双测试台均测不了，按冻结协议第九节第 2 条不再找第三个测试台，方案 B 卖点记为「在标准测试台上测不了」并收束，当时无待执行实验。** [冻结协议（含修订 1–4 与收束记录）](research/protocols/claim_cert_b1.md) · [HoVer 预审记录](research/protocols/claim_cert_b1_hover_preaudit.json) · [FEVER 预审记录](research/protocols/claim_cert_b1_preaudit.json) · [厂内指南（已收束，无需正式运行）](docs/factory/claim_cert_b1.md) · [HoVer 数据与署名](datasets/hover/README.md) · [首个实验的揭盲后记录](research/protocols/claim_cert_b0.md) · [决策日志](research/DECISION_LOG.md)
 
