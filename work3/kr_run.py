@@ -1,5 +1,5 @@
-"""Orchestrator of the knowledge-randomisation experiment (kr_h1_v2): fixed stage table, resumable stage markers,
-retries, hang and out-of-memory handling, the soft deadline, STATUS.txt and the ASCII return bundle. Standard
+"""Orchestrator of the knowledge-randomisation experiment (kr_h1_v2.1): fixed stage table, resumable stage markers,
+retries, hang and out-of-memory handling, STATUS.txt and the ASCII return bundle. Standard
 library only; every GPU or training step runs as a subprocess of the stage code in `work3.kr_stages`.
 
     run       a new run: every stage in order        resume    continue an existing run, skipping finished stages
@@ -10,7 +10,7 @@ library only; every GPU or training step runs as a subprocess of the stage code 
 Exit codes: 0 the whole flow ended, 1 a validity condition failed (INCOMPLETE or PENDING), 2 refused before the start,
 3 a critical stage still failed after its retries (the run stopped and was bundled), 4 S0 failed (no GPU used);
 >= 70 only for an abnormal end of the orchestrator itself. The last line printed is one JSON object.
-Guide: docs/factory/kr_h1.md; frozen protocol: research/protocols/kr_h1_v2.md.
+Guide: docs/factory/kr_h1.md; frozen protocol: research/protocols/kr_h1_v2.1.md.
 """
 
 import argparse
@@ -28,7 +28,7 @@ from pathlib import Path
 from work3 import kr_analysis
 from work3.rspo_bundle import PART_MAX, build, part_names, split
 
-PROTOCOL = "kr_h1_v2"
+PROTOCOL = "kr_h1_v2.1"
 REPO = Path(__file__).resolve().parents[1]
 RUN_ID = re.compile(r"kr-h1-[a-z0-9][a-z0-9-]{0,40}")
 EXIT_OK, EXIT_INVALID, EXIT_REFUSED, EXIT_STOPPED, EXIT_S0 = 0, 1, 2, 3, 4
@@ -38,44 +38,43 @@ MAX_MEMORY_FALLBACKS = 2
 MAX_RESTARTS = 3
 RETRYABLE_CODE, SELFCHECK_CODE = 3, 5
 HANG_INFERENCE, HANG_TRAIN = 45 * 60, 60 * 60
-DEFAULT_SOFT_DEADLINE = "2026-12-07T08:00+08:00"
 OOM_PATTERN = re.compile(r"CUDA out of memory|OutOfMemoryError")
 CPU_STAGES = ("S0", "VOCAB", "LENSCHECK")
-STAGE_SKIPPED = ("SKIPPED_PROTOCOL", "SKIPPED_DEADLINE")
+STAGE_SKIPPED = ("SKIPPED_PROTOCOL",)
 STAGE_FILE_LIMIT = 64 << 20
 INFERENCE_MEMORY = (0.72, 0.65, 0.60)
 INFERENCE_QUERY_BLOCK = (2048, 1024, 1024)
 FAILURE_CODES = ("GPU_BUSY DISK_LOW MISSING ENV UNITTEST_FAIL LENS_BIJECTION_FAIL LENS_ROUNDTRIP_FAIL "
                  "IDENTITY_PARITY_FAIL TOOL_PARITY_FAIL TEMPLATE_PARITY_FAIL REWARD_PARITY_FAIL CONFIG_DIFF_FAIL "
                  "SMOKE_FAIL OOM_AFTER_FALLBACK HANG_TIMEOUT NAN_LOSS CKPT_MISSING CONVERT_FAIL SGLANG_START_FAIL "
-                 "RETRIEVER_START_FAIL RA_TOOLCOUNT_UNAVAILABLE STAGE_ERROR").split()
+                 "RETRIEVER_START_FAIL RA_TOOLCOUNT_UNAVAILABLE RA_TABLE_FAIL LENS_TEXTS_SOURCE LENS_TEXTS_MISMATCH "
+                 "FIC_SAMPLE_SHORT RESUME_CODE_MISMATCH STAGE_ERROR").split()
 
 
 class Spec:
-    """One row of the stage table (section 5.3)."""
+    """One row of the stage table (section 5.3). A non-critical stage that fails is recorded as failed and the run goes
+    on; no stage is ever skipped for lack of time."""
 
-    def __init__(self, name, critical, optional=False, est=600, hang=None, g2=False, blocks=()):
-        self.name, self.critical, self.optional, self.est, self.hang, self.g2 = name, critical, optional, est, hang, g2
-        self.blocks = blocks  # names of the stages whose measured time prices an optional stage
+    def __init__(self, name, critical, hang=None, g2=False):
+        self.name, self.critical, self.hang, self.g2 = name, critical, hang, g2
 
 
-STAGES = (Spec("S0", True, est=600), Spec("VOCAB", True, est=2400), Spec("LENSCHECK", True, est=600),
-          Spec("G1_SMOKE", True, est=900, hang=HANG_INFERENCE), Spec("G1_MAIN", True, est=4 * 3600, hang=HANG_INFERENCE),
-          Spec("J1A", True, est=300), Spec("G1_SCORE", False, est=5400, hang=HANG_INFERENCE),
-          Spec("J1", True, est=300), Spec("PREP", True, est=2700, hang=HANG_INFERENCE, g2=True),
-          Spec("G2_SMOKE", True, est=2700, hang=HANG_TRAIN, g2=True),
-          Spec("TRAIN_GRPO_50", True, est=6 * 3600, hang=HANG_TRAIN, g2=True),
-          Spec("TRAIN_KR_50", True, est=6 * 3600, hang=HANG_TRAIN, g2=True),
-          Spec("EVAL_50", True, est=3 * 3600, hang=HANG_INFERENCE, g2=True),
-          Spec("J2_INTERIM", False, est=300, g2=True),
-          Spec("TRAIN_GRPO_100", True, est=6 * 3600, hang=HANG_TRAIN, g2=True),
-          Spec("TRAIN_KR_100", True, est=6 * 3600, hang=HANG_TRAIN, g2=True),
-          Spec("EVAL_100", True, est=3 * 3600, hang=HANG_INFERENCE, g2=True),
-          Spec("J2", True, est=300, g2=True),
-          Spec("TRAIN_RA", False, optional=True, est=13 * 3600, hang=HANG_TRAIN, g2=True,
-               blocks=("TRAIN_GRPO_50", "TRAIN_GRPO_100", "EVAL_100")),
-          Spec("G1_OPTIONAL", False, optional=True, est=3 * 3600, hang=HANG_INFERENCE, blocks=("G1_MAIN",)),
-          Spec("BUNDLE", True, est=120))
+STAGES = (Spec("S0", True), Spec("VOCAB", True), Spec("LENSCHECK", True),
+          Spec("G1_SMOKE", True, hang=HANG_INFERENCE), Spec("G1_MAIN", True, hang=HANG_INFERENCE),
+          Spec("J1A", True), Spec("G1_SCORE", False, hang=HANG_INFERENCE),
+          Spec("J1", True), Spec("PREP", True, hang=HANG_INFERENCE, g2=True),
+          Spec("G2_SMOKE", True, hang=HANG_TRAIN, g2=True),
+          Spec("TRAIN_GRPO_50", True, hang=HANG_TRAIN, g2=True),
+          Spec("TRAIN_KR_50", True, hang=HANG_TRAIN, g2=True),
+          Spec("EVAL_50", True, hang=HANG_INFERENCE, g2=True),
+          Spec("J2_INTERIM", False, g2=True),
+          Spec("TRAIN_GRPO_100", True, hang=HANG_TRAIN, g2=True),
+          Spec("TRAIN_KR_100", True, hang=HANG_TRAIN, g2=True),
+          Spec("EVAL_100", True, hang=HANG_INFERENCE, g2=True),
+          Spec("J2", True, g2=True),
+          Spec("TRAIN_RA", False, hang=HANG_TRAIN, g2=True),
+          Spec("G1_OPTIONAL", False, hang=HANG_INFERENCE),
+          Spec("BUNDLE", True))
 NAMES = tuple(spec.name for spec in STAGES)
 SPECS = {spec.name: spec for spec in STAGES}
 
@@ -129,13 +128,6 @@ def load_json(path, default=None):
         return json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return default
-
-
-def parse_deadline(text):
-    value = datetime.fromisoformat(text)
-    if value.tzinfo is None:
-        raise ValueError("the soft deadline needs a UTC offset, e.g. 2026-12-07T08:00+08:00")
-    return value.timestamp()
 
 
 # ----------------------------------------------------------------------------- processes
@@ -351,12 +343,6 @@ def write_status(ctx, progress=None):
 
 # ----------------------------------------------------------------------------- the stage loop
 
-def stage_estimate(ctx, spec):
-    """Seconds an optional stage is expected to take: the measured time of its reference stages, else the prior."""
-    measured = [read_marker(ctx, name).get("seconds") for name in spec.blocks]
-    return int(sum(measured)) if spec.blocks and all(measured) else spec.est
-
-
 def run_stage(ctx, spec, implementation):
     """Runs one stage with retries. Returns (status, error). `implementation(ctx, spec)` returns {"outputs": [...],
     "note": ...} and raises StageError. A retry resumes the same stage (the implementation skips finished work)."""
@@ -406,28 +392,19 @@ def skip_stage(ctx, name, status, why):
     write_marker(ctx, marker)
 
 
-def past_deadline(ctx, spec):
-    if not spec.optional:
-        return False
-    deadline = ctx.inputs.get("soft_deadline_ts")
-    return deadline is not None and ctx.clock() + stage_estimate(ctx, spec) > deadline
-
-
 def execute(ctx, implementations, stop_after=None):
     """Runs the stage table in order. Returns (exit code, stopped stage or None).
 
     BUNDLE always runs last, whatever happened before. A critical failure stops the run (exit 3); the G-H1-2 stages
-    are skipped when J1 says there is no main lens (section 2.9); optional stages are skipped when they would end after
-    the soft deadline. `stop_after` ends the loop after the named stage (operations only; recorded in inputs.json)."""
+    are skipped when J1 says there is no main lens (section 2.9). Every other stage always runs; a failed stage that is
+    not critical is recorded and the run goes on. `stop_after` ends the loop after the named stage (only the CPU
+    stages, for `preflight` and `s0`; recorded in inputs.json)."""
     code, protocol_skip, stopped = EXIT_OK, False, None
     for spec in STAGES:
         if spec.name == "BUNDLE":
             continue
         if protocol_skip and spec.g2:
             skip_stage(ctx, spec.name, "SKIPPED_PROTOCOL", "no main lens or the run is incomplete")
-            continue
-        if past_deadline(ctx, spec):
-            skip_stage(ctx, spec.name, "SKIPPED_DEADLINE", "would end after the soft deadline")
             continue
         outputs = implementations.outputs(ctx, spec.name)
         if marker_done(ctx, spec.name, outputs):
@@ -534,8 +511,7 @@ def build_parser():
             for option in ("data-root", "corpus", "index-root", "faiss-index", "e5", "base", "a1", "a2", "teacher",
                            "qwen3-4b", "a4", "train-parquet"):
                 one.add_argument(f"--{option}")
-        one.add_argument("--soft-deadline", default=None if name == "resume" else DEFAULT_SOFT_DEADLINE)
-        one.add_argument("--stop-after", choices=NAMES)
+        one.add_argument("--stop-after", choices=CPU_STAGES)
         one.add_argument("--gpu-memory", type=float, default=INFERENCE_MEMORY[0])
         one.add_argument("--retriever-port", type=int, default=8200)
         one.add_argument("--retriever-port-2", type=int, default=8201)
@@ -574,9 +550,11 @@ def main(argv=None):
         if reasons:
             print(json.dumps({"exit": EXIT_REFUSED, "refused": reasons}))
             return EXIT_REFUSED
-    elif not (root / "inputs.json").is_file():
-        print(json.dumps({"exit": EXIT_REFUSED, "refused": [f"{root} has no inputs.json"]}))
-        return EXIT_REFUSED
+    else:
+        reasons = kr_stages.resume_refusals(root)
+        if reasons:
+            print(json.dumps({"exit": EXIT_REFUSED, "refused": reasons}))
+            return EXIT_REFUSED
     if not kr_stages.acquire_lock(root):
         print(json.dumps({"exit": EXIT_REFUSED, "refused": ["another orchestrator holds the lock of this run"]}))
         return EXIT_REFUSED
@@ -591,8 +569,6 @@ def main(argv=None):
             return EXIT_REFUSED
     if args.command == "resume":
         ctx.inputs["resumed_at"] = utc()
-        if args.soft_deadline:
-            ctx.inputs["soft_deadline_ts"] = parse_deadline(args.soft_deadline)
         ctx.save_inputs()
     stop_after = {"s0": "S0", "preflight": "LENSCHECK"}.get(args.command, args.stop_after)
     if stop_after:

@@ -1,4 +1,4 @@
-"""Consistent renaming lens of the knowledge-randomisation experiment (kr_h1_v2). Standard library only.
+"""Consistent renaming lens of the knowledge-randomisation experiment (kr_h1_v2.1). Standard library only.
 
 A lens renames every word of the name vocabulary V that occurs in a text (question, gold answers, shown passages)
 by a bijection chosen per world, and renames queries back before the real retriever sees them, so retrieval is
@@ -6,7 +6,7 @@ equivariant by construction. Two lenses: "fic" (every name of V maps one-to-one 
 fictional words, by an affine permutation of the global name order) and "shuf" (a fixed-point-free permutation
 inside buckets of real names). "none" is the identity lens.
 
-Frozen protocol: research/protocols/kr_h1_v2.md (section 2.4).
+Frozen protocol: research/protocols/kr_h1_v2.1.md (section 2.4).
 """
 
 import hashlib
@@ -14,8 +14,8 @@ import math
 import re
 import unicodedata
 
-PROTOCOL = "kr_h1_v2"
-SALT = "kr_h1_v1"  # literal prefix of every key and seed, kept from v1 so that v2 draws the same questions
+PROTOCOL = "kr_h1_v2.1"
+SALT = "kr_h1_v1"  # literal prefix of every key and seed, kept from v1 so that v2.1 draws the same questions
 WORD = re.compile(r"[^\W\d_]+")
 LENGTH_EDGES = (2, 4, 6, 8, 10, 13)  # bins 2-3, 4-5, 6-7, 8-9, 10-12, >=13 (shuffle buckets only)
 N_BINS = len(LENGTH_EDGES)
@@ -27,6 +27,12 @@ FIC_BUCKET = "all"
 
 def sha256_hex(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def text_keys(text):
+    """The casefolded word forms of a text: the one way words are taken from a text, for the corpus statistics and for
+    the set E of words in the lensed question and answer texts (no Unicode normalisation, as the lens itself)."""
+    return {match.group(0).casefold() for match in WORD.finditer(text)}
 
 
 def key_hash(*parts):

@@ -1,11 +1,12 @@
-"""Questions, training tables and the training-script template of the knowledge-randomisation experiment (kr_h1_v2).
+"""Questions, training tables and the training-script template of the knowledge-randomisation experiment (kr_h1_v2.1).
 The sampling and the template rules use the standard library only; pyarrow is imported inside the table readers and
 writers (run under the training environment).
 
     python3 -m work3.kr_data tables --run-dir DIR --data-root DIR ...   (training environment)
     python3 -m work3.kr_data ra-filter --run-dir DIR ...                (inference environment, GPU)
+    python3 -m work3.kr_data lens-texts --run-dir DIR                   (training environment; before the vocabulary)
 
-Frozen protocol: research/protocols/kr_h1_v2.md (sections 2.2 and 3.2 to 3.4, 3.8).
+Frozen protocol: research/protocols/kr_h1_v2.1.md (sections 2.2 and 3.2 to 3.4, 3.8).
 """
 
 import copy
@@ -27,6 +28,10 @@ TRAIN_EXTRA = 2000
 STEPS_PER_ARM = 100
 VAL_ROWS = 256
 KR_FIELDS = ("kr_lens", "kr_seed")
+TRAIN_PREFER = "parquet"  # protocol 3.3: the Search-R1 train.parquet first, the FlashRAG files when it is not usable
+EVAL_WORLDS = 3  # worlds 0 to 2 of the development set
+LENS_ITEMS_FILE = "lens_items.jsonl"
+LENS_TEXTS_FILE = "lens_texts.json"
 SOURCE_PREFIX = "searchR1_"  # the data_source names of the upstream test.parquet carry this prefix
 
 
@@ -118,6 +123,37 @@ def select_train(rows_by_set, batch_size):
     return [{"dataset": name, "question": prompt_question(row["question"]), "golden": list(row["golden"]),
              "qkey": row["qkey"], "item": item_key(name, row["qkey"]), "rank": rank}
             for rank, (_, name, row) in enumerate(pool[:need])]
+
+
+def resolve_kr_train(data_root, parquet_path, min_unique=None):
+    """The training source of the experiment (protocol 3.3): the Search-R1 parquet when it holds both sets, else the
+    FlashRAG files. Used by S0, by the lensed-text sampling before VOCAB and by PREP, so that all three agree."""
+    from work3 import rspo_data
+
+    return rspo_data.resolve_train(data_root, [parquet_path], rspo_data.MIN_UNIQUE if min_unique is None
+                                   else min_unique, prefer=TRAIN_PREFER)
+
+
+def lens_item_rows(g1_items, dev_items, train_rows):
+    """The questions and gold answers that go through a lens, as the lens sees them: the G-H1-1 sample, the G-H1-2
+    development set and the training rows (all of them: the renamed half is the even ranks, but the other half is
+    cheap to include and keeps the rule independent of the assignment). Pure."""
+    rows = [{"stage": "g1", "item": entry["item"], "question": entry["question"], "golden": list(entry["golden"])}
+            for entry in g1_items]
+    rows += [{"stage": "g2eval", "item": entry["item"], "question": entry["question"],
+              "golden": list(entry["golden"])} for entry in dev_items]
+    rows += [{"stage": "train", "item": entry["item"], "question": entry["question"],
+              "golden": list(entry["golden"])} for entry in train_rows]
+    return rows
+
+
+def lens_texts_record(g1_items, dev_items, train_rows, source, items_sha256):
+    """What inputs.json keeps about the three samples: their key hashes, sizes, the training source and the digest of
+    the lens_items file. PREP draws the samples again and must reproduce every field."""
+    return {"g1": {"keys_sha256": keys_sha256(g1_items), "n": len(g1_items)},
+            "g2eval": {"keys_sha256": keys_sha256(dev_items), "n": len(dev_items)},
+            "train": {"keys_sha256": keys_sha256(train_rows), "n": len(train_rows), "source": source},
+            "items_sha256": items_sha256}
 
 
 def kr_assignment(rows, lens_kind, vocab):
@@ -371,11 +407,9 @@ def has_test_sources(sources):
 def inventory(run_dir):
     """S0 data items that need pyarrow (training environment): unique training rows and the sources of test.parquet.
     Writes s0_data.json and returns it."""
-    from work3.rspo_data import resolve_train
-
     run_dir = Path(run_dir)
     inputs = _inputs(run_dir)
-    train = resolve_train(inputs["paths"]["data_root"], [inputs["paths"].get("train_parquet")])
+    train = resolve_kr_train(inputs["paths"]["data_root"], inputs["paths"].get("train_parquet"))
     unique = sum(len(rows) for rows in train["rows"].values())
     test_rows = read_parquet_rows(Path(inputs["env"]["DRZERO_DIR"]) / "data" / "test.parquet")
     sources = sorted({row.get("data_source") for row in test_rows if isinstance(row.get("data_source"), str)})
@@ -389,7 +423,6 @@ def command_tables(run_dir):
     """PREP step 1 (training environment): the GRPO, KR and validation tables, the development set, the template rows
     and the candidate file of the closed-book filter."""
     from work3.kr_vocab import load_vocab
-    from work3.rspo_data import resolve_train
 
     run_dir = Path(run_dir)
     inputs = _inputs(run_dir)
@@ -399,10 +432,14 @@ def command_tables(run_dir):
     vocab, _ = load_vocab(run_dir / "vocab")
     lens_kind = json.loads((run_dir / "g1" / "lens.json").read_text(encoding="utf-8"))["lens"]
     batch = extract_int(Path(template["script"]).read_text(encoding="utf-8"), "train_batch_size")
-    train = resolve_train(paths["data_root"], [paths.get("train_parquet")])
+    train = resolve_kr_train(paths["data_root"], paths.get("train_parquet"))
     if train["source"] is None:
         raise DataError("MISSING_TRAIN", "no training source has enough unique rows")
     chosen = select_train(train["rows"], batch)
+    recorded = inputs.get("lens_texts") or {}
+    if recorded.get("train", {}).get("source") != train["source"] or recorded.get("train", {}).get(
+            "keys_sha256") != keys_sha256(chosen):
+        raise DataError("LENS_TEXTS_MISMATCH", "the training rows differ from the ones whose words VOCAB excluded")
     grpo, kr = grpo_assignment(chosen), kr_assignment(chosen, lens_kind, vocab)
     test_rows = read_parquet_rows(Path(inputs["env"]["DRZERO_DIR"]) / "data" / "test.parquet")
     templates = first_rows_by_source(test_rows)
@@ -412,6 +449,9 @@ def command_tables(run_dir):
     dev_sets = [(name, read_set(paths["data_root"], name, split)[0]) for name, split in G1_SETS]
     g1_items = read_items(run_dir / "g1" / "items.jsonl")
     dev = sample_dev(dev_sets, read_set(paths["data_root"], *BAMBOOGLE)[0], g1_items)
+    if recorded.get("g2eval", {}).get("keys_sha256") != keys_sha256(dev) or recorded.get("g1", {}).get(
+            "keys_sha256") != keys_sha256(g1_items):
+        raise DataError("LENS_TEXTS_MISMATCH", "the questions differ from the ones whose words VOCAB excluded")
     write_items(out / "dev_items.jsonl", dev)
     to_entries = [dict(entry, dataset=entry["dataset"]) for entry in dev[:VAL_ROWS]]
     for entry in to_entries:
@@ -430,6 +470,34 @@ def command_tables(run_dir):
                "train_keys_sha256": keys_sha256(chosen)}
     (out / "tables.json").write_text(json.dumps(summary, indent=1) + "\n", encoding="utf-8")
     return summary
+
+
+def command_lens_texts(run_dir):
+    """Before VOCAB (training environment, because the Search-R1 parquet needs pyarrow): draws the three samples whose
+    texts go through a lens, with the frozen rules and without V or F, and writes `vocab/lens_items.jsonl` (stage,
+    item, question, gold answers; the question and gold answers only, no model output) and `vocab/lens_texts.json`."""
+    from work3.kr_lens import sha256_hex
+
+    run_dir = Path(run_dir)
+    inputs = _inputs(run_dir)
+    paths, template = inputs["paths"], inputs["template"]
+    batch = int(template["train_batch_size"])
+    sets = [(name, read_set(paths["data_root"], name, split)[0]) for name, split in G1_SETS]
+    g1_items = sample_g1(sets)
+    dev = sample_dev(sets, read_set(paths["data_root"], *BAMBOOGLE)[0], g1_items)
+    train = resolve_kr_train(paths["data_root"], paths.get("train_parquet"))
+    if train["source"] is None:
+        raise DataError("MISSING_TRAIN", "no training source has enough unique rows")
+    chosen = select_train(train["rows"], batch)
+    text = "".join(json.dumps(row, ensure_ascii=True) + "\n" for row in lens_item_rows(g1_items, dev, chosen))
+    out = run_dir / "vocab"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / LENS_ITEMS_FILE).write_text(text, encoding="ascii", newline="\n")
+    record = lens_texts_record(g1_items, dev, chosen, train["source"], sha256_hex(text))
+    (out / LENS_TEXTS_FILE).write_text(json.dumps(record, indent=1, sort_keys=True) + "\n", encoding="utf-8",
+                                       newline="\n")
+    return {"items": text.count("\n"), "source": train["source"], "g1": len(g1_items), "g2eval": len(dev),
+            "train": len(chosen)}
 
 
 def command_ra_filter(run_dir):
@@ -455,6 +523,34 @@ def command_ra_filter(run_dir):
         hits[row["item"]] = int(bool(answer) and em_check(answer, row["golden"]) == 1)
     (run_dir / "g2" / "data" / "ra_hits.json").write_text(json.dumps(hits), encoding="utf-8")
     return {"candidates": len(rows), "closed_book_correct": sum(hits.values())}
+
+
+def build_ra_table(out, hits, grpo_rows=None):
+    """Writes ra.parquet: the GRPO rows the starting model does not answer correctly without tools (`hits` maps item
+    to 0 or 1, in the order of ra_candidates.jsonl). Returns the record kept under checks["ra_table"]."""
+    out = Path(out)
+    grpo_rows = read_parquet_rows(out / "grpo.parquet") if grpo_rows is None else grpo_rows
+    by_item = {row["item"]: row for row in (json.loads(line) for line in (out / "ra_candidates.jsonl").read_text(
+        encoding="utf-8").splitlines() if line)}
+    kept_items = [item for item in by_item if not hits.get(item)]
+    kept_rows = [row for row, item in zip(grpo_rows, by_item) if not hits.get(item)]
+    write_parquet_rows(out / "ra.parquet", kept_rows)
+    return {"ok": bool(kept_rows), "candidates": len(by_item), "kept": len(kept_items),
+            "short_of_target": max(0, len(by_item) - len(kept_items))}
+
+
+def command_ra_table(run_dir):
+    """Only the RA table, from ra_hits.json (training environment): used by the RA stage when PREP could not make it.
+    Updates the ra entries of g2/checks.json and leaves every other check as PREP wrote it."""
+    run_dir = Path(run_dir)
+    out = run_dir / "g2" / "data"
+    hits = json.loads((out / "ra_hits.json").read_text(encoding="utf-8"))
+    record = build_ra_table(out, hits)
+    path = run_dir / "g2" / "checks.json"
+    checks = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    checks["ra_table"], checks["ra_filter_ok"] = record, True
+    path.write_text(json.dumps(checks, indent=1, default=str) + "\n", encoding="utf-8")
+    return record
 
 
 def command_finish(run_dir):
@@ -484,13 +580,7 @@ def command_finish(run_dir):
             wrong += float(value) != float(expected)
     checks["reward_parity"] = {"ok": wrong == 0 and total > 0, "calls": total, "mismatch": wrong}
     if hits is not None:
-        by_item = {row["item"]: row for row in (json.loads(line) for line in (out / "ra_candidates.jsonl").read_text(
-            encoding="utf-8").splitlines() if line)}
-        kept_items = [item for item in by_item if not hits.get(item)]
-        kept_rows = [row for row, item in zip(grpo_rows, by_item) if not hits.get(item)]
-        write_parquet_rows(out / "ra.parquet", kept_rows)
-        checks["ra_table"] = {"ok": bool(kept_rows), "candidates": len(by_item), "kept": len(kept_items),
-                              "short_of_target": max(0, len(by_item) - len(kept_items))}
+        checks["ra_table"] = build_ra_table(out, hits, grpo_rows)
     (run_dir / "g2" / "checks.json").write_text(json.dumps(checks, indent=1, default=str) + "\n", encoding="utf-8")
     return checks
 
@@ -500,12 +590,12 @@ def main(argv=None):
     import sys
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=("tables", "ra-filter", "finish"))
+    parser.add_argument("command", choices=("tables", "ra-filter", "finish", "lens-texts", "ra-table"))
     parser.add_argument("--run-dir", required=True)
     args = parser.parse_args(argv)
     try:
-        result = {"tables": command_tables, "ra-filter": command_ra_filter, "finish": command_finish}[
-            args.command](args.run_dir)
+        result = {"tables": command_tables, "ra-filter": command_ra_filter, "finish": command_finish,
+                  "lens-texts": command_lens_texts, "ra-table": command_ra_table}[args.command](args.run_dir)
     except DataError as error:
         print(json.dumps({"ok": False, "code": error.code, "message": str(error)[:500]}))
         return 5

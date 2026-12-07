@@ -1,11 +1,11 @@
-"""G-H1-2 evaluation of one checkpoint (kr_h1_v2, section 3.6): greedy episodes of the Dr. Zero solver on the development
+"""G-H1-2 evaluation of one checkpoint (kr_h1_v2.1, section 3.6): greedy episodes of the Dr. Zero solver on the development
 set against a running SGLang server and the real retrieval service, with the renaming lens wrapped around the search
 callback. Chunks of 250 questions per world are written atomically and skipped on resume.
 
     python -m work3.kr_eval run --run-dir DIR --arm KR --step 50 --gen-url URL --search-url URL --tokenizer DIR ...
 
 Third-party libraries (httpx, transformers) are imported inside functions; the episode logic is `work3.p1_agent`.
-Frozen protocol: research/protocols/kr_h1_v2.md (section 3.6).
+Frozen protocol: research/protocols/kr_h1_v2.1.md (section 3.6).
 """
 
 import argparse

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Knowledge-randomisation experiment (kr_h1_v2): G-H1-1 (inference only) and G-H1-2 (short training).
+# Knowledge-randomisation experiment (kr_h1_v2.1): G-H1-1 (inference only) and G-H1-2 (short training).
 #   run       a new run (needs --id kr-h1-<name>), every stage in order
 #   resume    continue an existing run (--id), finished stages are skipped
 #   s0        the CPU inventory only (needs --id); no GPU is used
@@ -10,7 +10,7 @@
 # Exit codes: 0 finished with a research decision, 1 a validity condition failed, 2 refused before the start,
 # 3 a critical stage failed after its retries, 4 S0 failed. After an abnormal end of the orchestrator itself
 # (exit code >= 70) the loop below resumes the same run, at most three times.
-# Guide: docs/factory/kr_h1.md; frozen protocol: research/protocols/kr_h1_v2.md.
+# Guide: docs/factory/kr_h1.md; frozen protocol: research/protocols/kr_h1_v2.1.md.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1 WANDB_MODE=disabled

@@ -149,7 +149,7 @@ class LensTest(unittest.TestCase):
         self.assertEqual(lens.unrename_query("born in 1999"), "born in 1999")
 
     def test_protocol_name_changes_but_every_salt_keeps_its_v1_literal(self):
-        self.assertEqual((PROTOCOL, SALT), ("kr_h1_v2", "kr_h1_v1"))
+        self.assertEqual((PROTOCOL, SALT), ("kr_h1_v2.1", "kr_h1_v1"))
         self.assertEqual(key_hash("g1", "nq", "abc"), sha256_hex("kr_h1_v1|g1|nq|abc"))
         self.assertEqual(world_seed("train", "x", 2), sha256_hex("kr_h1_v1|seed|train|x|2")[:16])
         self.assertEqual(void_word("zzz", "ab", "smith"),

@@ -1,4 +1,4 @@
-"""Reward of the Rufus-Air style arm (kr_h1_v2, sections 1.3, 3.4 and 3.5): the template's own reward multiplied by a
+"""Reward of the Rufus-Air style arm (kr_h1_v2.1, sections 1.3, 3.4 and 3.5): the template's own reward multiplied by a
 tool gate, 1 when at least two tool calls returned at least one passage. Standard library only; the template's reward
 function is loaded from KR_UPSTREAM_REWARD_PATH and KR_UPSTREAM_REWARD_NAME (a file path and a function name, the
 custom reward of the template) or, when those are unset, from verl's default scorer.
@@ -7,7 +7,7 @@ The tool responses are read from the decoded solution text (`<tool_response> ...
 is a block that contains "Doc 1 (Title:"). When the text of a rollout shows no tool-response markers at all although
 the rollout made tool calls, the count is unavailable; the smoke stage checks this through KR_REWARD_LOG.
 
-Frozen protocol: research/protocols/kr_h1_v2.md (sections 3.4 and 3.5).
+Frozen protocol: research/protocols/kr_h1_v2.1.md (sections 3.4 and 3.5).
 """
 
 import importlib.util

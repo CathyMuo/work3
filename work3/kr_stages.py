@@ -1,8 +1,8 @@
-"""Stage implementations of the knowledge-randomisation experiment (kr_h1_v2): what each row of the stage table of
+"""Stage implementations of the knowledge-randomisation experiment (kr_h1_v2.1): what each row of the stage table of
 `work3.kr_run` actually does. Standard library only; GPU, vLLM, SGLang and verl work happens in subprocesses started
 through `ctx.exec`, so the orchestrator never imports torch.
 
-Frozen protocol: research/protocols/kr_h1_v2.md; stage table: section 5.3 of the implementation specification.
+Frozen protocol: research/protocols/kr_h1_v2.1.md; stage table: section 5.3 of the implementation specification.
 """
 
 import fcntl
@@ -19,8 +19,8 @@ from pathlib import Path
 
 from work3 import kr_analysis, kr_data, kr_g1
 from work3.kr_lens import Lens, check_bijection, roundtrip_ok, world_seed
-from work3.kr_run import (INFERENCE_MEMORY, INFERENCE_QUERY_BLOCK, REPO, STAGES, Ctx, StageError, ascii_json,
-                          execute, load_json, parse_deadline, read_marker, sha256_bytes, sha256_file, utc,
+from work3.kr_run import (INFERENCE_MEMORY, INFERENCE_QUERY_BLOCK, PROTOCOL, REPO, STAGES, Ctx, StageError,
+                          ascii_json, execute, load_json, read_marker, sha256_bytes, sha256_file, utc,
                           write_atomic, write_bundle)
 from work3.rspo_inventory import (DEFAULT_MODELS_ROOT, WORKSPACE, git_porcelain, r2_corpus, r3_shards, r5_e5,
                                   stored_shards, visible_gpu_state)
@@ -75,11 +75,6 @@ def pre_start_refusals(args, root, gpu_query=None):
         reasons.append(f"run name {args.id!r} does not match kr-h1-[a-z0-9][a-z0-9-]{{0,40}}")
     elif Path(root).exists():
         reasons.append(f"the run directory already exists: {root}")
-    try:
-        if args.soft_deadline:
-            parse_deadline(args.soft_deadline)
-    except ValueError as error:
-        reasons.append(f"soft deadline: {error}")
     for name in ("AP_PYTHON", "DRZERO_PY", "DRZERO_DIR") + (("KR_CKPT_ROOT",) if args.command in (
             "run", "preflight") else ()):
         if not os.environ.get(name):
@@ -92,6 +87,19 @@ def pre_start_refusals(args, root, gpu_query=None):
     if args.command in ("s0", "preflight"):  # CPU only: the GPUs may stay busy
         return reasons
     return reasons + gpu_refusals(args, gpu_query)
+
+
+def resume_refusals(root, fingerprint=None):
+    """Reasons to refuse `resume`: no inputs.json, or the code is not the code the run was started with (a run is
+    never continued with other code than the one that wrote its earlier stages)."""
+    inputs = load_json(Path(root) / "inputs.json")
+    if not inputs:
+        return [f"{root} has no inputs.json"]
+    current = fingerprint or code_fingerprint()[0]
+    if inputs.get("fingerprint") != current:
+        return [f"RESUME_CODE_MISMATCH: the code fingerprint {str(current)[:16]} differs from the "
+                f"{str(inputs.get('fingerprint'))[:16]} that started this run"]
+    return []
 
 
 def gpu_refusals(args, gpu_query=None):
@@ -147,9 +155,8 @@ def initialise(args, root):
     paths = {name: getattr(args, name, None) for name in ("data_root", "corpus", "index_root", "faiss_index", "e5",
                                                            "base", "a1", "a2", "teacher", "qwen3_4b", "a4",
                                                            "train_parquet")}
-    inputs = {"protocol": "kr_h1_v2", "run": args.id, "head": head_revision(), "fingerprint": fingerprint,
+    inputs = {"protocol": PROTOCOL, "run": args.id, "head": head_revision(), "fingerprint": fingerprint,
               "code_files": digests, "created_utc": utc(), "env": env, "paths": paths,
-              "soft_deadline": args.soft_deadline, "soft_deadline_ts": parse_deadline(args.soft_deadline),
               "ports": {"retriever": args.retriever_port, "sglang": args.retriever_port_2},
               "gpu_memory": args.gpu_memory, "fallbacks": [], "stop_after": args.stop_after}
     write_atomic(root / "inputs.json", ascii_json(inputs))
@@ -389,24 +396,54 @@ def stage_s0(ctx, spec):
 
 # ----------------------------------------------------------------------------- VOCAB, LENSCHECK
 
+def s0_train_source(ctx):
+    """The training source that S0 recorded (None when S0 has not recorded one)."""
+    checks = (load_json(ctx.path("s0.json"), {}) or {}).get("checks") or {}
+    detail = (checks.get("train_rows") or {}).get("detail")
+    return detail.get("train_source") if isinstance(detail, dict) else None
+
+
 def stage_vocab(ctx, spec):
+    """Section 2.4: the three samples whose texts go through a lens are drawn first (no V, no F, only questions and
+    gold answers), the words of those texts are excluded from the fictional pool, then V and F are built."""
     paths = ctx.inputs["paths"]
+    exec_checked(ctx, "VOCAB", [interpreter(ctx, "DR"), "-m", "work3.kr_data", "lens-texts", "--run-dir", ctx.root],
+                 env=drzero_env(ctx), cwd=drzero(ctx), hang=None, timeout=3600)
+    record = load_json(ctx.path("vocab", "lens_texts.json"))
+    if not record or not ctx.path("vocab", "lens_items.jsonl").is_file():
+        raise StageError("STAGE_ERROR", "lens-texts left no lens_items.jsonl or lens_texts.json", selfcheck=True)
+    source = s0_train_source(ctx)
+    if record["train"]["source"] != source:
+        raise StageError("LENS_TEXTS_SOURCE", f"the training source is {record['train']['source']!r} here but S0 "
+                         f"recorded {source!r}", selfcheck=True)
+    ctx.inputs["lens_texts"] = record
+    ctx.save_inputs()
     exec_checked(ctx, "VOCAB", [interpreter(ctx, "AP"), "-m", "work3.kr_vocab", "build", "--corpus", paths["corpus"],
-                                "--out", ctx.path("vocab")], env=common_env(ctx), hang=None, timeout=4 * 3600)
+                                "--out", ctx.path("vocab"), "--lens-items", ctx.path("vocab", "lens_items.jsonl")],
+                 env=common_env(ctx), hang=None, timeout=4 * 3600)
     from work3.kr_vocab import load_vocab
 
     vocab, manifest = load_vocab(ctx.path("vocab"))
     sets = [(name, kr_data.read_set(paths["data_root"], name, split)[0]) for name, split in kr_data.G1_SETS]
     items = kr_data.mark_name_answers(kr_data.sample_g1(sets), vocab)
+    if kr_data.keys_sha256(items) != record["g1"]["keys_sha256"]:
+        raise StageError("LENS_TEXTS_MISMATCH", "the G-H1-1 sample differs from the one whose words were excluded",
+                         selfcheck=True)
     kr_data.write_items(ctx.path("g1", "items.jsonl"), items)
     ctx.inputs["g1_sample"] = {"keys_sha256": kr_data.keys_sha256(items), "n": len(items),
                                "name_answer": sum(entry["name_answer"] for entry in items)}
     ctx.save_inputs()
-    return {"outputs": ["vocab/V.tsv", "vocab/F.tsv", "vocab/manifest.json", "vocab/vocab.json", "g1/items.jsonl"]}
+    return {"outputs": ["vocab/V.tsv", "vocab/F.tsv", "vocab/manifest.json", "vocab/vocab.json",
+                        "vocab/lens_items.jsonl", "vocab/lens_texts.json", "g1/items.jsonl"]}
 
 
-def lenscheck(vocab, items, passages, seeds=3, roundtrip_passages=10000):
-    """Section 2.8, items 2 and 3 on given data: bijections, round trips and the identity parity. Pure."""
+LENS_WORLDS = {"g2eval": kr_data.EVAL_WORLDS, "train": 1}  # worlds per stage of the lens_items file
+
+
+def lenscheck(vocab, items, passages, seeds=3, roundtrip_passages=10000, lens_items=()):
+    """Section 2.8, items 2 and 3 on given data: bijections, round trips and the identity parity. Pure.
+    `lens_items` are the rows of the lens_items file: the development questions go through worlds 0 to 2 and the
+    training questions through world 0, as in the evaluation and in the training table."""
     problems = {"bijection": [], "roundtrip": [], "identity": []}
     for index in range(seeds):
         for kind in ("fic", "shuf"):
@@ -419,6 +456,14 @@ def lenscheck(vocab, items, passages, seeds=3, roundtrip_passages=10000):
         for number, text in enumerate(passages[:roundtrip_passages]):
             if not roundtrip_ok(Lens(vocab, kind, world_seed("check", kind, number)), text):
                 problems["roundtrip"].append(f"passage {number}")
+    for kind in ("fic", "shuf"):
+        for entry in lens_items:
+            for number in range(LENS_WORLDS.get(entry["stage"], 0)):
+                lens = Lens(vocab, kind, world_seed(entry["stage"], entry["item"], number))
+                if not roundtrip_ok(lens, entry["question"]) or not all(roundtrip_ok(lens, a)
+                                                                         for a in entry["golden"]):
+                    problems["roundtrip"].append(f"{entry['stage']}:{entry['item']}")
+                    break
     identity = Lens(vocab, "none")
     for entry in items[:1000]:
         golden = entry["golden"]
@@ -437,28 +482,46 @@ def command_lenscheck(run_dir):
     import random
 
     from work3.answer_prior_corpus import Corpus
-    from work3.kr_vocab import load_vocab
+    from work3.kr_vocab import load_vocab, read_lens_items
 
     ctx = Ctx(run_dir, None)
     vocab, manifest = load_vocab(ctx.path("vocab"))
     items = kr_data.read_items(ctx.path("g1", "items.jsonl"))
+    lens_items = [row for row in read_lens_items(ctx.path("vocab", "lens_items.jsonl"))[0]
+                  if row["stage"] in LENS_WORLDS]
     corpus = Corpus(ctx.inputs["paths"]["corpus"], ctx.inputs["corpus_offsets"])
     rng = random.Random(20261205)
     passages = [corpus.get(rng.randrange(len(corpus))) for _ in range(10000)]
     corpus.close()
-    problems = lenscheck(vocab, items, passages)
+    problems = lenscheck(vocab, items, passages, lens_items=lens_items)
+    counts = {stage: sum(1 for row in lens_items if row["stage"] == stage) for stage in LENS_WORLDS}
     result = {"ok": not any(problems.values()), "problems": {k: v[:20] for k, v in problems.items()},
-              "n_keys": len(vocab), "bin_sizes": vocab.bin_sizes(), "n_items": len(items), "n_passages": len(passages)}
+              "n_problems": {k: len(v) for k, v in problems.items()},
+              "n_keys": len(vocab), "bin_sizes": vocab.bin_sizes(), "n_items": len(items), "n_passages": len(passages),
+              "n_g2eval_items": counts["g2eval"], "n_train_items": counts["train"],
+              "g2eval_worlds": kr_data.EVAL_WORLDS, "train_worlds": 1}
     write_atomic(ctx.path("lenscheck.json"), ascii_json(result))
     return 0 if result["ok"] else 5
+
+
+def lens_failure_code(problems):
+    """The reason code of a failed lens self-check, by the kind of problem found first."""
+    if problems.get("bijection"):
+        return "LENS_BIJECTION_FAIL"
+    if problems.get("roundtrip"):
+        return "LENS_ROUNDTRIP_FAIL"
+    if problems.get("identity"):
+        return "IDENTITY_PARITY_FAIL"
+    return "STAGE_ERROR"
 
 
 def stage_lenscheck(ctx, spec):
     code = ctx.exec("LENSCHECK", [interpreter(ctx, "AP"), "-m", "work3.kr_stages", "lenscheck", str(ctx.root)],
                     env=common_env(ctx), hang=None, timeout=3600)
     if code == 5:
-        raise StageError("LENS_BIJECTION_FAIL", "the lens self-check failed; see lenscheck.json", selfcheck=True,
-                         exit_code=5)
+        problems = (load_json(ctx.path("lenscheck.json"), {}) or {}).get("problems") or {}
+        raise StageError(lens_failure_code(problems), "the lens self-check failed; see lenscheck.json",
+                         selfcheck=True, exit_code=5)
     if code != 0:
         raise StageError("STAGE_ERROR", f"lenscheck exited with {code}", retry=True, exit_code=code)
     return {"outputs": ["lenscheck.json"]}
@@ -478,7 +541,7 @@ def worker_plan(ctx, stage, agent, rank, units, root, items_path, claims, model,
     manifest = shards[0]["data"]
     expected = {key: manifest[key] for key in ("protocol", "model_sha256", "corpus_range_sha256", "encoder_version")}
     vllm, search = inference_settings(ctx, stage)
-    plan = {"protocol": "kr_h1_v2", "rank": rank, "agent": agent, "units": [list(unit) for unit in units],
+    plan = {"protocol": PROTOCOL, "rank": rank, "agent": agent, "units": [list(unit) for unit in units],
             "items": str(items_path), "vocab": str(ctx.path("vocab")), "root": str(root), "claims": str(claims),
             "policy": model, "chat_kwargs": kwargs, "e5": ctx.inputs["models"]["e5"],
             "shards": [{k: shard[k] for k in ("manifest", "vectors")} for shard in shards],
@@ -855,18 +918,22 @@ def run_training(ctx, stage, arm, steps, smoke=False):
     return ckpt
 
 
+def ra_toolcount_available(ctx):
+    """The RA smoke run counted at least one successful tool call in its reward log."""
+    log = ctx.path("g2", "ra_reward_log.jsonl")
+    counts = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line] \
+        if log.is_file() else []
+    return any(row["successes"] > 0 for row in counts)
+
+
 def stage_g2_smoke(ctx, spec):
     report = {}
     for arm in ARMS:
         try:
             run_training(ctx, "G2_SMOKE", arm, 2, smoke=True)
             report[arm] = "ok"
-            if arm == "ra":
-                log = ctx.path("g2", "ra_reward_log.jsonl")
-                counts = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line] \
-                    if log.is_file() else []
-                if not any(row["successes"] > 0 for row in counts):
-                    report[arm] = "RA_TOOLCOUNT_UNAVAILABLE"
+            if arm == "ra" and not ra_toolcount_available(ctx):
+                report[arm] = "RA_TOOLCOUNT_UNAVAILABLE"
         except (StageError, OSError) as failure:
             report[arm] = f"failed: {failure}"[:300]
             if arm != "ra":
@@ -1080,11 +1147,49 @@ def stage_j2(ctx, spec):
     return {"outputs": ["g2/verdict.json", "decision.json"]}
 
 
-def stage_train_ra(ctx, spec):
+def ensure_ra_table(ctx):
+    """The closed-book-filtered RA table of PREP; made again here when PREP could not make it. Never skipped: when
+    it cannot be made the stage fails with RA_TABLE_FAIL."""
+    data = ctx.path("g2", "data")
+    if (data / "ra.parquet").is_file():
+        return
+    if not (data / "ra_hits.json").is_file():
+        ctx.exec("TRAIN_RA", [interpreter(ctx, "AP"), "-m", "work3.kr_data", "ra-filter", "--run-dir", ctx.root],
+                 env={**common_env(ctx), "CUDA_VISIBLE_DEVICES": "0"}, hang=None, timeout=3 * 3600,
+                 tag="TRAIN_RA-filter")
+    if (data / "ra_hits.json").is_file():
+        ctx.exec("TRAIN_RA", [interpreter(ctx, "DR"), "-m", "work3.kr_data", "ra-table", "--run-dir", ctx.root],
+                 env=drzero_env(ctx), cwd=drzero(ctx), hang=None, timeout=3600, tag="TRAIN_RA-table")
+    if not (data / "ra.parquet").is_file():
+        raise StageError("RA_TABLE_FAIL", "the RA table could not be made (closed-book filter or table step failed)",
+                         retry=True)
+
+
+def ensure_ra_smoke(ctx):
+    """The RA smoke record must be ok; when it is not, the RA smoke run is done again here. A reward log without
+    successful tool calls is a structural problem and is not retried."""
     smoke = load_json(ctx.path("g2", "smoke.json"), {})
-    if smoke.get("ra") != "ok" or not ctx.path("g2", "data", "ra.parquet").is_file():
-        write_atomic(ctx.path("g2", "ra_skipped.json"), ascii_json({"reason": smoke.get("ra", "no RA table")}))
-        return {"outputs": ["g2/ra_skipped.json"]}
+    if smoke.get("ra") == "ok":
+        return
+    ctx.path("g2", "ra_reward_log.jsonl").unlink(missing_ok=True)
+    try:
+        run_training(ctx, "TRAIN_RA", "ra", 2, smoke=True)
+    except StageError as failure:
+        if failure.code == "OOM":
+            raise
+        raise StageError("SMOKE_FAIL", f"the RA smoke run failed: {failure.message}", retry=failure.retry,
+                         selfcheck=failure.selfcheck, exit_code=failure.exit_code)
+    if not ra_toolcount_available(ctx):
+        raise StageError("RA_TOOLCOUNT_UNAVAILABLE", "the RA smoke run counted no successful tool call",
+                         selfcheck=True)
+    shutil.rmtree(ctx.path("g2", "smoke_ckpt"), ignore_errors=True)
+    write_atomic(ctx.path("g2", "smoke.json"), ascii_json({**smoke, "ra": "ok"}))
+
+
+def stage_train_ra(ctx, spec):
+    """The RA arm, 0 to 100 steps and the evaluation at step 100. It always runs; what cannot be done is a failure."""
+    ensure_ra_table(ctx)
+    ensure_ra_smoke(ctx)
     for steps in (50, 100):
         make_train_stage("ra", steps)(ctx, spec)
     make_eval_stage(100, ("ra",))(ctx, spec)
@@ -1092,11 +1197,14 @@ def stage_train_ra(ctx, spec):
 
 
 def stage_g1_optional(ctx, spec):
+    """A3 and A4 on the G-H1-1 questions: every one found is run to the end; one not found is recorded as missing."""
     done = {}
     for agent in ("A3", "A4"):
         if agent_model(ctx, agent):
             run_g1_units(ctx, "G1_OPTIONAL", agent, ctx.root, ctx.path("g1", "items.jsonl"))
-            done[agent] = True
+            done[agent] = "done"
+        else:
+            done[agent] = "MISSING_MODEL"
     write_atomic(ctx.path("g1", "optional_done.json"), ascii_json(done))
     return {"outputs": ["g1/optional_done.json"]}
 
@@ -1126,7 +1234,7 @@ class Implementations:
 
     def outputs(self, ctx, name):
         fixed = {"S0": ["s0.json"], "VOCAB": ["vocab/V.tsv", "vocab/F.tsv", "vocab/manifest.json", "vocab/vocab.json",
-                           "g1/items.jsonl"],
+                           "vocab/lens_items.jsonl", "vocab/lens_texts.json", "g1/items.jsonl"],
                  "LENSCHECK": ["lenscheck.json"], "G1_SMOKE": ["smoke/smoke.json"], "J1A": ["g1/lens.json"],
                  "J1": ["g1/readouts.json", "g1/verdict.json"], "PREP": ["g2/checks.json", "g2/data/tables.json"],
                  "G2_SMOKE": ["g2/smoke.json"], "J2_INTERIM": ["g2/interim.json"],
@@ -1246,12 +1354,12 @@ def run_scenario(root, scenario):
 
     name, g1_parts, g2_parts, want_g1, want_g2, want_decision = scenario
     run = Path(root) / f"kr-h1-selftest-{name.replace('_', '-')}"
-    args = argparse.Namespace(command="run", id=run.name, soft_deadline="2026-12-07T08:00+08:00", stop_after=None,
-                              gpu_memory=0.72, retriever_port=8200, retriever_port_2=8201)
+    args = argparse.Namespace(command="run", id=run.name, stop_after=None, gpu_memory=0.72, retriever_port=8200,
+                              retriever_port_2=8201)
     for sub in ("stages", "logs", "g1", "g2", "vocab", "score", "claims"):
         (run / sub).mkdir(parents=True, exist_ok=True)
     write_atomic(run / "inputs.json", ascii_json({"run": run.name, "head": "selftest", "fingerprint": "0" * 64,
-                                                  "models": {"A1": "x"}, "soft_deadline_ts": time.time() + 10 ** 7}))
+                                                  "models": {"A1": "x"}}))
     canned = {**g1_parts, **(g2_parts or {})}
     ctx = Ctx(run, args, executor=StandInExecutor(), canned=canned, selftest=True)
     code, stopped = execute(ctx, stand_in_implementations(canned))

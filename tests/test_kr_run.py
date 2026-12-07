@@ -45,12 +45,11 @@ class Impl:
         return [] if name == "BUNDLE" else [f"out/{name}.json"]
 
 
-def make_ctx(root, clock=time.time, deadline=None):
+def make_ctx(root, clock=time.time):
     root = Path(root)
     for sub in ("stages", "logs", "g1", "g2"):
         (root / sub).mkdir(parents=True, exist_ok=True)
-    kr_run.write_atomic(root / "inputs.json", json.dumps({"run": "kr-h1-t", "head": "abc", "fingerprint": "f" * 64,
-                                                           "soft_deadline_ts": deadline}))
+    kr_run.write_atomic(root / "inputs.json", json.dumps({"run": "kr-h1-t", "head": "abc", "fingerprint": "f" * 64}))
     return kr_run.Ctx(root, argparse.Namespace(), clock=clock)
 
 
@@ -169,29 +168,40 @@ class OrchestratorTest(unittest.TestCase):
         self.assertIn("J2", impl.calls)
         self.assertEqual(kr_run.NAMES.index("G1_SCORE"), 6)
 
-    def test_optional_stages_are_skipped_when_they_would_end_after_the_deadline(self):
-        now = 1_000_000.0
-        ctx = make_ctx(self.root, clock=lambda: now, deadline=now + 3600)
-        impl = Impl()
-        kr_run.execute(ctx, impl)
-        for name in ("TRAIN_RA", "G1_OPTIONAL"):
-            self.assertEqual(kr_run.read_marker(ctx, name)["status"], "SKIPPED_DEADLINE")
-            self.assertNotIn(name, impl.calls)
-        self.assertIn("J2", impl.calls)  # the decision path is never skipped by the deadline
-        ctx = make_ctx(Path(self.directory.name) / "c" / "kr-h1-t", clock=lambda: now, deadline=now + 100 * 3600)
-        impl = Impl()
-        kr_run.execute(ctx, impl)
-        self.assertIn("TRAIN_RA", impl.calls)
+    def test_optional_stages_always_run_whatever_the_clock_says(self):
+        for clock, name in ((1_000_000.0, "near"), (4_000_000_000.0, "far")):
+            ctx = make_ctx(Path(self.directory.name) / name / "kr-h1-t", clock=lambda clock=clock: clock)
+            impl = Impl()
+            kr_run.execute(ctx, impl)
+            for stage in ("TRAIN_RA", "G1_OPTIONAL"):
+                self.assertIn(stage, impl.calls)
+            self.assertEqual({kr_run.read_marker(ctx, stage)["status"] for stage in kr_run.NAMES}, {"DONE"})
+        self.assertEqual(kr_run.STAGE_SKIPPED, ("SKIPPED_PROTOCOL",))
 
-    def test_the_estimate_of_an_optional_stage_uses_measured_blocks(self):
-        ctx = make_ctx(self.root)
+    def test_a_failed_side_stage_is_recorded_as_failed_and_the_run_goes_on_to_the_bundle(self):
+        for name in ("TRAIN_RA", "G1_OPTIONAL", "G1_SCORE", "J2_INTERIM"):
+            ctx = make_ctx(Path(self.directory.name) / name / "kr-h1-t")
+            impl = Impl({name: [kr_run.StageError("SMOKE_FAIL", "x", selfcheck=True)]})
+            code, stopped = kr_run.execute(ctx, impl)
+            self.assertEqual(kr_run.read_marker(ctx, name)["status"], "FAILED", name)
+            self.assertTrue((Path(self.directory.name) / name / "kr-h1-t" / f"FAILED_{name}.txt").is_file())
+            self.assertIsNone(stopped)
+            self.assertNotEqual(code, kr_run.EXIT_STOPPED)
+            self.assertIn("BUNDLE", impl.calls)
+            self.assertEqual(impl.calls[-1], "BUNDLE")
+
+    def test_no_stage_status_comes_from_the_clock(self):
+        source = {name: Path(kr_run.__file__).with_name(name).read_text(encoding="utf-8")
+                  for name in ("kr_run.py", "kr_stages.py")}
+        for name, text in source.items():
+            self.assertNotIn("SKIPPED_DEADLINE", text, name)
+        for forbidden in ("parse_deadline", "past_deadline", "stage_estimate", "DEFAULT_SOFT_DEADLINE"):
+            self.assertFalse(hasattr(kr_run, forbidden), forbidden)
         spec = kr_run.SPECS["TRAIN_RA"]
-        self.assertEqual(kr_run.stage_estimate(ctx, spec), spec.est)
-        for name, seconds in (("TRAIN_GRPO_50", 100), ("TRAIN_GRPO_100", 200), ("EVAL_100", 300)):
-            marker = kr_run.read_marker(ctx, name)
-            marker["seconds"] = seconds
-            kr_run.write_marker(ctx, marker)
-        self.assertEqual(kr_run.stage_estimate(ctx, spec), 600)
+        for forbidden in ("optional", "est", "blocks"):
+            self.assertFalse(hasattr(spec, forbidden), forbidden)
+        self.assertFalse(spec.critical)
+        self.assertFalse(kr_run.SPECS["G1_OPTIONAL"].critical)
 
     def test_stop_after_runs_to_that_stage_then_bundles(self):
         ctx = make_ctx(self.root)
@@ -299,7 +309,7 @@ class BundleTest(unittest.TestCase):
             self.assertEqual(names[0], "inputs.json")
             self.assertEqual(len(names), len(kr_run.BUNDLE_SECTIONS))
             self.assertTrue(all(section["ok"] for section in sections))
-            self.assertEqual(header["protocol"], "kr_h1_v2")
+            self.assertEqual(header["protocol"], "kr_h1_v2.1")
 
     def test_a_small_bundle_is_one_file_and_a_missing_file_gives_a_placeholder(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -336,8 +346,7 @@ class PreflightBundleTest(unittest.TestCase):
 
 class StartTest(unittest.TestCase):
     def args(self, **kw):
-        base = dict(command="run", id="kr-h1-run1", soft_deadline="2026-12-07T08:00+08:00", retriever_port=8200,
-                    retriever_port_2=8201)
+        base = dict(command="run", id="kr-h1-run1", retriever_port=8200, retriever_port_2=8201)
         return argparse.Namespace(**{**base, **kw})
 
     def gpus(self, used=0, count=4, apps=""):
@@ -362,7 +371,6 @@ class StartTest(unittest.TestCase):
         self.assertTrue(any("GPU_BUSY" in r for r in self.refusals(gpus=self.gpus(count=3))))
         self.assertTrue(any("GPU_BUSY" in r for r in self.refusals(gpus=self.gpus(apps="1, 500, GPU-0\n"))))
         self.assertTrue(any("AP_PYTHON" in r for r in self.refusals(environment={"AP_PYTHON": ""})))
-        self.assertTrue(any("soft deadline" in r for r in self.refusals(self.args(soft_deadline="2026-12-07T08:00"))))
         with mock.patch.object(kr_stages, "port_free", return_value=False):
             self.assertTrue(any("port 8200" in r for r in self.refusals()))
         with mock.patch.dict(os.environ, {"AP_PYTHON": "a", "DRZERO_PY": "b", "DRZERO_DIR": "c", "KR_CKPT_ROOT": "d"}), \
@@ -401,18 +409,57 @@ class StartTest(unittest.TestCase):
                 marker.update(status="DONE")
                 kr_run.write_marker(ctx, marker)
             busy = mock.patch.object(kr_stages, "gpu_refusals", return_value=["GPU_BUSY: stand-in"])
+            same_code = mock.patch.object(kr_stages, "code_fingerprint", return_value=("f" * 64, {}))
             out = io.StringIO()
-            with busy, redirect_stdout(out):
+            with busy, same_code, redirect_stdout(out):
                 code = kr_run.main(["resume", "--id", "kr-h1-t"])
             self.assertEqual(code, kr_run.EXIT_REFUSED)
             self.assertIn("GPU_BUSY", out.getvalue())
             [stream.close() for stream in kr_stages._LOCKS]; kr_stages._LOCKS.clear()  # release the run lock
-            with busy as patched, mock.patch.object(kr_run, "execute", return_value=(0, "LENSCHECK")), \
+            with busy as patched, same_code, mock.patch.object(kr_run, "execute", return_value=(0, "LENSCHECK")), \
                     redirect_stdout(io.StringIO()):
                 code = kr_run.main(["resume", "--id", "kr-h1-t", "--stop-after", "LENSCHECK"])
             self.assertEqual(code, 0)
             patched.assert_not_called()
             [stream.close() for stream in kr_stages._LOCKS]; kr_stages._LOCKS.clear()
+
+    def test_the_command_line_has_no_soft_deadline_and_stops_only_after_cpu_stages(self):
+        parser = kr_run.build_parser()
+        for command in ("run", "resume", "s0", "preflight"):
+            with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as raised:
+                parser.parse_args([command, "--id", "kr-h1-x", "--soft-deadline", "2026-12-07T08:00+08:00"])
+            self.assertEqual(raised.exception.code, 2, command)
+        for stage in ("J1", "G1_MAIN", "BUNDLE"):
+            with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as raised:
+                parser.parse_args(["resume", "--id", "kr-h1-x", "--stop-after", stage])
+            self.assertEqual(raised.exception.code, 2, stage)
+        for stage in kr_run.CPU_STAGES:
+            self.assertEqual(parser.parse_args(["resume", "--id", "kr-h1-x", "--stop-after", stage]).stop_after, stage)
+        self.assertEqual(kr_run.CPU_STAGES, ("S0", "VOCAB", "LENSCHECK"))
+
+    def test_initialise_writes_no_deadline_and_the_new_protocol_name(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"AP_PYTHON": "a"}):
+            root = Path(directory) / "kr-h1-x"
+            args = argparse.Namespace(command="run", id="kr-h1-x", stop_after=None, gpu_memory=0.72,
+                                      retriever_port=8200, retriever_port_2=8201)
+            kr_stages.initialise(args, root)
+            inputs = json.loads((root / "inputs.json").read_text())
+        self.assertEqual(inputs["protocol"], "kr_h1_v2.1")
+        self.assertFalse([key for key in inputs if "deadline" in key.lower()])
+
+    def test_resume_refuses_other_code_than_the_one_that_started_the_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "kr-h1-t"
+            self.assertTrue(kr_stages.resume_refusals(root))  # no inputs.json
+            make_ctx(root)
+            self.assertEqual(kr_stages.resume_refusals(root, "f" * 64), [])
+            reasons = kr_stages.resume_refusals(root, "e" * 64)
+            self.assertEqual(len(reasons), 1)
+            self.assertIn("RESUME_CODE_MISMATCH", reasons[0])
+            with mock.patch.dict(os.environ, {"KR_ROOT": directory}), redirect_stdout(io.StringIO()) as out:
+                code = kr_run.main(["resume", "--id", "kr-h1-t"])
+            self.assertEqual(code, kr_run.EXIT_REFUSED)
+            self.assertIn("RESUME_CODE_MISMATCH", out.getvalue())
 
     def test_the_run_lock_admits_one_orchestrator(self):
         with tempfile.TemporaryDirectory() as directory:

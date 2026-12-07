@@ -144,10 +144,11 @@ def read_parquet_train(path, rows=None):
     return result
 
 
-def resolve_train(data_root, parquet_paths, min_unique=MIN_UNIQUE):
+def resolve_train(data_root, parquet_paths, min_unique=MIN_UNIQUE, prefer="flashrag"):
     """Rule R1: the FlashRAG training files when both have at least `min_unique` unique valid rows, else the first
     existing parquet file when both of its data sources do, else no source. When both exist, `other` holds the rows of
-    the source not chosen (for the cross-check R1x)."""
+    the source not chosen (for the cross-check R1x). With `prefer="parquet"` the order is reversed (the Search-R1
+    parquet first, FlashRAG when it is absent or short), as the knowledge-randomisation protocol states."""
     flash, stats = {}, {"flashrag": {}, "parquet": None}
     for name in DATASETS:
         path = Path(data_root) / name / "train.jsonl"
@@ -169,7 +170,12 @@ def resolve_train(data_root, parquet_paths, min_unique=MIN_UNIQUE):
     def complete(rows):
         return rows is not None and all(len(rows.get(name, [])) >= min_unique for name in DATASETS)
 
-    source = "flashrag" if complete(flash) else "parquet" if complete(parquet) else None
+    if prefer == "parquet":
+        source = "parquet" if complete(parquet) else "flashrag" if complete(flash) else None
+    elif prefer == "flashrag":
+        source = "flashrag" if complete(flash) else "parquet" if complete(parquet) else None
+    else:
+        raise ValueError(f"prefer must be 'flashrag' or 'parquet', not {prefer!r}")
     rows = flash if source == "flashrag" else parquet if source == "parquet" else {name: [] for name in DATASETS}
     other = parquet if source == "flashrag" else flash if source == "parquet" else None
     return {"source": source, "rows": rows, "stats": stats, "other": other or None}

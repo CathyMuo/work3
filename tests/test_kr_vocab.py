@@ -186,8 +186,8 @@ class VocabTest(unittest.TestCase):
             self.assertEqual(report["n_keys"], len(NAMES))
             self.assertEqual(sum(report["length_histogram"].values()), len(NAMES))
             self.assertEqual(sum(report["length_bin_sizes"]), len(NAMES))
-            self.assertEqual(report["capacity"], {"pool_size": 20, "w7": 0, "free": 20, "need": len(NAMES),
-                                                  "ok": False})
+            self.assertEqual(report["capacity"], {"pool_size": 20, "w7": 0, "e7": 0, "x7": 0, "free": 20,
+                                                  "need": len(NAMES), "ok": False})
             self.assertEqual(len(report["void_prefix"]), 3)
             self.assertFalse((Path(directory) / "V.tsv").exists())
 
