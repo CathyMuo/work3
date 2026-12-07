@@ -1,11 +1,12 @@
-"""Consistent renaming lens of the knowledge-randomisation experiment (kr_h1_v1). Standard library only.
+"""Consistent renaming lens of the knowledge-randomisation experiment (kr_h1_v2). Standard library only.
 
 A lens renames every word of the name vocabulary V that occurs in a text (question, gold answers, shown passages)
 by a bijection chosen per world, and renames queries back before the real retriever sees them, so retrieval is
-equivariant by construction. Two lenses: "fic" (fictional words, one fixed pseudo-word list F per length bin) and
-"shuf" (a fixed-point-free permutation inside buckets of real names). "none" is the identity lens.
+equivariant by construction. Two lenses: "fic" (every name of V maps one-to-one into one pool F of 7-letter
+fictional words, by an affine permutation of the global name order) and "shuf" (a fixed-point-free permutation
+inside buckets of real names). "none" is the identity lens.
 
-Frozen protocol: research/protocols/kr_h1_v1.md (section 2.4).
+Frozen protocol: research/protocols/kr_h1_v2.md (section 2.4).
 """
 
 import hashlib
@@ -13,13 +14,15 @@ import math
 import re
 import unicodedata
 
-PROTOCOL = "kr_h1_v1"
+PROTOCOL = "kr_h1_v2"
+SALT = "kr_h1_v1"  # literal prefix of every key and seed, kept from v1 so that v2 draws the same questions
 WORD = re.compile(r"[^\W\d_]+")
-LENGTH_EDGES = (2, 4, 6, 8, 10, 13)  # bins 2-3, 4-5, 6-7, 8-9, 10-12, >=13
+LENGTH_EDGES = (2, 4, 6, 8, 10, 13)  # bins 2-3, 4-5, 6-7, 8-9, 10-12, >=13 (shuffle buckets only)
 N_BINS = len(LENGTH_EDGES)
 MIN_BUCKET = 100
 LENSES = ("none", "fic", "shuf")
 VOID_LETTERS = 10
+FIC_BUCKET = "all"
 
 
 def sha256_hex(text):
@@ -28,7 +31,7 @@ def sha256_hex(text):
 
 def key_hash(*parts):
     """Deterministic ordering key, e.g. key_hash("g1", dataset, qkey)."""
-    return sha256_hex(f"{PROTOCOL}|" + "|".join(map(str, parts)))
+    return sha256_hex(f"{SALT}|" + "|".join(map(str, parts)))
 
 
 def world_seed(stage, item, index):
@@ -81,12 +84,12 @@ def _coprime_multiplier(h, n):
 # ----------------------------------------------------------------------------- vocabulary
 
 class Vocab:
-    """V (casefolded key -> canonical spelling, non-initial count), the fictional lists F_B and the buckets.
+    """V (casefolded key -> canonical spelling, non-initial count), the fictional pool F and the shuffle buckets.
 
-    rows: iterable of (key, canonical, count); fic_words: {bin: [word, ...]} with exactly as many words as V has
-    keys in that bin (lowercase, distinct); void_prefix: letters that start every void word."""
+    rows: iterable of (key, canonical, count); fic_words: [word, ...] with exactly as many words as V has keys
+    (lowercase, distinct, none of them a vocabulary word); void_prefix: letters that start every void word."""
 
-    def __init__(self, rows, fic_words, void_prefix="qz", min_bucket=MIN_BUCKET):
+    def __init__(self, rows, fic_words, void_prefix="qzx", min_bucket=MIN_BUCKET):
         self.canon, self.count = {}, {}
         for key, canonical, count in rows:
             if key in self.canon:
@@ -98,23 +101,16 @@ class Vocab:
         by_bin = [[] for _ in range(N_BINS)]
         for key in self.canon:
             by_bin[length_bin(len(key))].append(key)
-        self.fic_order, self.fic_pos = [], {}
-        for index, keys in enumerate(by_bin):  # fixed global shuffle: sorted by a hash
-            keys.sort(key=lambda word, i=index: key_hash("order", f"f{i}", word))
-            self.fic_order.append(keys)
-            for position, key in enumerate(keys):
-                self.fic_pos[key] = position
-        self.fic_words = [list(fic_words.get(index, [])) for index in range(N_BINS)]
-        for index in range(N_BINS):
-            if len(self.fic_words[index]) != len(self.fic_order[index]):
-                raise ValueError(f"bin {index}: {len(self.fic_words[index])} fictional words for "
-                                 f"{len(self.fic_order[index])} keys")
+        self.fic_order = sorted(self.canon, key=lambda word: key_hash("order", "fall", word))  # fixed global shuffle
+        self.fic_pos = {key: position for position, key in enumerate(self.fic_order)}
+        self.fic_words = list(fic_words)
+        if len(self.fic_words) != len(self.fic_order):
+            raise ValueError(f"{len(self.fic_words)} fictional words for {len(self.fic_order)} keys")
         self.fic_index = {}
-        for index, words in enumerate(self.fic_words):
-            for position, word in enumerate(words):
-                if word in self.fic_index or word in self.canon:
-                    raise ValueError(f"fictional word {word!r} repeats or is a vocabulary word")
-                self.fic_index[word] = (index, position)
+        for position, word in enumerate(self.fic_words):
+            if word in self.fic_index or word in self.canon:
+                raise ValueError(f"fictional word {word!r} repeats or is a vocabulary word")
+            self.fic_index[word] = position
         self.shuf_buckets, self.shuf_of, self.shuf_pos = {}, {}, {}
         self._build_shuffle_buckets(by_bin)
 
@@ -151,7 +147,11 @@ class Vocab:
         return len(self.canon)
 
     def bin_sizes(self):
-        return [len(order) for order in self.fic_order]
+        """Number of keys of V per length bin (the shuffle lens buckets are built inside these bins)."""
+        sizes = [0] * N_BINS
+        for key in self.canon:
+            sizes[length_bin(len(key))] += 1
+        return sizes
 
     def shuffle_sizes(self):
         return {name: len(keys) for name, keys in sorted(self.shuf_buckets.items())}
@@ -161,23 +161,19 @@ class Vocab:
 
 
 def parse_vocab_tables(v_text, f_text):
-    """Vocab.__init__ arguments from the text of V.tsv (key, canonical, count) and F.tsv (bin, word)."""
+    """Vocab.__init__ arguments from the text of V.tsv (key, canonical, count) and F.tsv (one word per line)."""
     rows = []
     for line in v_text.splitlines():
         if line.strip():
             key, canonical, count = line.split("\t")
             rows.append((key, canonical, int(count)))
-    fic = {}
-    for line in f_text.splitlines():
-        if line.strip():
-            index, word = line.split("\t")
-            fic.setdefault(int(index), []).append(word)
+    fic = [line.strip() for line in f_text.splitlines() if line.strip()]
     return rows, fic
 
 
 def void_word(prefix, seed, word):
     """A word of the void alphabet for a real name that does not exist in the renamed world."""
-    digest = sha256_hex(f"{PROTOCOL}|void|{seed}|{word}")
+    digest = sha256_hex(f"{SALT}|void|{seed}|{word}")
     return prefix + "".join(chr(ord("a") + int(ch, 16)) for ch in digest[:VOID_LETTERS])
 
 
@@ -196,7 +192,7 @@ class Lens:
         """(a, b) of the bucket in this world, derived on first use."""
         found = self._params.get(bucket)
         if found is None:
-            digest = sha256_hex(f"{PROTOCOL}|world|{self.kind}|{self.seed}|{bucket}")
+            digest = sha256_hex(f"{SALT}|world|{self.kind}|{self.seed}|{bucket}")
             high, low = int(digest[:16], 16), int(digest[16:32], 16)
             if self.kind == "fic":
                 found = (_coprime_multiplier(high, size), low % size)
@@ -209,9 +205,8 @@ class Lens:
     def forward(self, key):
         vocab = self.vocab
         if self.kind == "fic":
-            index = length_bin(len(key))
-            words = vocab.fic_words[index]
-            a, b = self.params(f"f{index}", len(words))
+            words = vocab.fic_words
+            a, b = self.params(FIC_BUCKET, len(words))
             target = words[(a * vocab.fic_pos[key] + b) % len(words)]
             return target, target.capitalize()
         bucket = vocab.shuf_of[key]
@@ -227,10 +222,9 @@ class Lens:
             found = vocab.fic_index.get(word)
             if found is None:
                 return None
-            index, position = found
-            order = vocab.fic_order[index]
-            a, b = self.params(f"f{index}", len(order))
-            return order[((position - b) * pow(a, -1, len(order)) % len(order)) if len(order) > 1 else 0]
+            order = vocab.fic_order
+            a, b = self.params(FIC_BUCKET, len(order))
+            return order[((found - b) * pow(a, -1, len(order)) % len(order)) if len(order) > 1 else 0]
         if word not in vocab.canon:
             return None
         bucket = vocab.shuf_of[word]
@@ -296,14 +290,16 @@ def check_bijection(vocab, kind, seed):
     lens = Lens(vocab, kind, seed)
     problems = []
     if kind == "fic":
-        for index, order in enumerate(vocab.fic_order):
-            targets = [lens.forward(key)[0] for key in order]
-            if sorted(targets) != sorted(vocab.fic_words[index]):
-                problems.append(f"fic bin {index} is not a bijection")
-            if any(target in vocab for target in targets):
-                problems.append(f"fic bin {index} maps a key to a real name")
-            if any(lens.backward(target) != key for target, key in zip(targets, order)):
-                problems.append(f"fic bin {index} has no exact inverse")
+        order = vocab.fic_order
+        targets = [lens.forward(key)[0] for key in order]
+        if sorted(targets) != sorted(vocab.fic_words):
+            problems.append("fic pool is not a bijection")
+        if any(target in vocab for target in targets):
+            problems.append("fic maps a key to a real name")
+        if any(target == key for target, key in zip(targets, order)):
+            problems.append("fic has a fixed point")
+        if any(lens.backward(target) != key for target, key in zip(targets, order)):
+            problems.append("fic has no exact inverse")
     elif kind == "shuf":
         for name, order in vocab.shuf_buckets.items():
             targets = [lens.forward(key)[0] for key in order]

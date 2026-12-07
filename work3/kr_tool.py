@@ -1,11 +1,11 @@
-"""Search tool of the training chain with the renaming lens (kr_h1_v1, section 3.2). The tool is a thin subclass of the
+"""Search tool of the training chain with the renaming lens (kr_h1_v2, section 3.2). The tool is a thin subclass of the
 upstream search tool: `create` reads the row's lens (`kr_lens`, `kr_seed`), `execute` renames the queries back
 (and sanitises them for the fictional lens), calls the upstream tool unchanged, and renames the passages of what it
 returns. With lens "none" the upstream result is returned untouched.
 
 The upstream class is named by the environment variable KR_UPSTREAM_TOOL as `module:Class` (default
 `verl.tools.search_tool:SearchTool`); the vocabulary directory by KR_VOCAB_DIR. Frozen protocol:
-research/protocols/kr_h1_v1.md (section 3.2).
+research/protocols/kr_h1_v2.md (section 3.2).
 """
 
 import importlib

@@ -1,3 +1,4 @@
+import re
 import sys
 import tempfile
 import unittest
@@ -123,6 +124,98 @@ class RowsTest(unittest.TestCase):
         with self.assertRaises(kd.DataError) as raised:
             kd.find_question_answers({"prompt": [], "reward_model": {}})
         self.assertEqual(raised.exception.code, "TEMPLATE_PARITY_FAIL")
+
+
+PREFIXED = ("searchR1_nq", "searchR1_triviaqa", "searchR1_popqa", "searchR1_hotpotqa", "searchR1_2wikimultihopqa",
+            "searchR1_musique", "searchR1_bamboogle")  # the seven data_source names of the upstream test.parquet
+
+
+def prefixed_rows(sources=PREFIXED):
+    """Upstream rows as test.parquet holds them: two rows per source, the data_source carrying the prefix."""
+    out = []
+    for source in sources:
+        for number in range(2):
+            row = kd.build_row(TEMPLATE, f"Who is {source} {number}?", [f"A {source}"])
+            row["data_source"] = source
+            out.append(strip(row))
+    return out
+
+
+def strip(row):
+    return kd.strip_lens_fields(row)
+
+
+class PrefixedSourcesTest(unittest.TestCase):
+    """The upstream data_source names carry the `searchR1_` prefix; every lookup must be by dataset name while the
+    rows keep the upstream string."""
+
+    def test_dataset_names_drop_the_prefix_and_only_the_prefix(self):
+        self.assertEqual([kd.dataset_name(source) for source in PREFIXED],
+                         ["nq", "triviaqa", "popqa", "hotpotqa", "2wikimultihopqa", "musique", "bamboogle"])
+        self.assertEqual(kd.dataset_name("nq"), "nq")
+        self.assertEqual(kd.dataset_name("my_searchR1_nq"), "my_searchR1_nq")
+
+    def test_templates_are_keyed_by_dataset_and_keep_the_upstream_data_source(self):
+        templates = kd.first_rows_by_source(prefixed_rows())
+        self.assertEqual(sorted(templates), sorted(kd.dataset_name(source) for source in PREFIXED))
+        self.assertEqual(templates["nq"]["data_source"], "searchR1_nq")
+        self.assertEqual(templates["2wikimultihopqa"]["data_source"], "searchR1_2wikimultihopqa")
+        self.assertEqual(kd.first_rows_by_source(prefixed_rows(("nq", "hotpotqa")))["nq"]["data_source"], "nq")
+        for spelling in ("nq", "searchR1_nq"):
+            self.assertIs(kd.template_for(templates, spelling), templates["nq"])
+        self.assertIs(kd.template_for(templates, "unknown"), templates["nq"])  # the fallback of the spec
+        self.assertIsNone(kd.template_for({}, "nq"))
+
+    def test_the_source_check_of_s0_accepts_both_spellings(self):
+        self.assertTrue(kd.has_test_sources(sorted(PREFIXED)))
+        self.assertTrue(kd.has_test_sources(["nq", "hotpotqa"]))
+        self.assertTrue(kd.has_test_sources(["searchR1_nq", "hotpotqa"]))
+        self.assertFalse(kd.has_test_sources(["searchR1_nq", "searchR1_popqa"]))
+        self.assertFalse(kd.has_test_sources([]))
+
+    def test_every_table_row_takes_its_dataset_template_and_keeps_its_data_source(self):
+        templates = kd.first_rows_by_source(prefixed_rows())
+        entries = [{"dataset": name, "question": f"q {name}", "golden": ["g"], "kr_lens": "fic", "kr_seed": "ab"}
+                   for name in ("nq", "hotpotqa", "triviaqa", "bamboogle")]
+        table = kd.make_table(entries, templates)
+        self.assertEqual([row["data_source"] for row in table],
+                         ["searchR1_nq", "searchR1_hotpotqa", "searchR1_triviaqa", "searchR1_bamboogle"])
+        for row in table:
+            kwargs = row["extra_info"]["tools_kwargs"]["search"]["create_kwargs"]
+            self.assertEqual((kwargs["kr_lens"], kwargs["kr_seed"]), ("fic", "ab"))
+        only_nq = kd.first_rows_by_source(prefixed_rows(("searchR1_nq", "searchR1_hotpotqa")))
+        self.assertEqual(kd.make_table(entries[2:3], only_nq)[0]["data_source"], "searchR1_nq")  # fallback template
+        with self.assertRaises(kd.DataError):
+            kd.make_table(entries[:1], {})
+
+    def test_template_parity_holds_for_prefixed_rows_and_fails_for_unknown_sources(self):
+        rows = prefixed_rows()
+        templates = kd.first_rows_by_source(rows)
+        self.assertEqual(kd.template_parity(rows, templates), [])
+        stranger = dict(rows[0], data_source="searchR1_other")
+        self.assertEqual(kd.template_parity([stranger], templates), [0])
+        self.assertEqual(kd.template_parity(rows, {"nq": templates["nq"]}), [number for number, row in enumerate(rows)
+                                                                              if row["data_source"] != "searchR1_nq"])
+
+    def test_evaluation_prompts_use_the_template_of_the_dataset(self):
+        templates = {name: dict(TEMPLATE, prompt=[{"role": "user", "content": f"[{name}] Question: Who is Ada?\n"}])
+                     for name in ("nq", "hotpotqa")}
+        self.assertIn("[hotpotqa] Question: Who is Bob?", kd.prompt_for(templates, "hotpotqa", "Who is Bob?", ["x"])[0][
+            "content"])
+        self.assertIn("[nq] Question: Who is Bob?", kd.prompt_for(templates, "searchR1_nq", "Who is Bob?", ["x"])[0][
+            "content"])
+        self.assertIn("[nq] Question", kd.prompt_for(templates, "bamboogle", "Who is Bob?", ["x"])[0]["content"])
+        with self.assertRaises(kd.DataError):
+            kd.prompt_for({}, "nq", "q", ["x"])
+
+    def test_no_code_path_looks_a_template_up_by_the_bare_name(self):
+        """Static guard: the places that pick a template row or test a data source go through the prefix-free helpers."""
+        banned = (r'templates\["', r"templates\.get\(", r'"nq" (not )?in (sources|templates)',
+                  r'data_source"\) in')
+        for name in ("kr_data.py", "kr_eval.py", "kr_stages.py", "kr_g1.py", "kr_tool.py", "kr_run.py"):
+            text = (Path(__file__).resolve().parents[1] / "work3" / name).read_text(encoding="utf-8")
+            for pattern in banned:
+                self.assertIsNone(re.search(pattern, text), (name, pattern))
 
 
 SCRIPT = """#!/usr/bin/env bash

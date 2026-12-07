@@ -1,3 +1,4 @@
+import math
 import sys
 import unittest
 from pathlib import Path
@@ -7,8 +8,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kr_fixtures import NAMES, make_vocab  # noqa: E402
 
 from work3 import kr_g1  # noqa: E402
-from work3.kr_lens import (Lens, Vocab, check_bijection, key_hash, length_bin, make_lens, roundtrip_ok,  # noqa: E402
-                           shape_of, void_word, world_seed)
+from work3 import kr_vocab  # noqa: E402
+from work3.kr_lens import (PROTOCOL, SALT, Lens, Vocab, check_bijection, key_hash, make_lens,  # noqa: E402
+                           roundtrip_ok, sha256_hex, shape_of, void_word, world_seed)
 from work3.rspo_text import em_check, information_block, user_message  # noqa: E402
 
 VOCAB = make_vocab()[0]
@@ -26,7 +28,7 @@ class LensTest(unittest.TestCase):
         for key in VOCAB.canon:
             target, _ = lens.forward(key)
             self.assertNotIn(target, VOCAB.canon)
-            self.assertEqual(length_bin(len(target)), length_bin(len(key)))
+            self.assertEqual(len(target), 7)
             self.assertEqual(lens.backward(target), key)
 
     def test_shuf_targets_stay_in_the_bucket_and_move(self):
@@ -92,8 +94,8 @@ class LensTest(unittest.TestCase):
         c = Lens(VOCAB, "shuf", "0000000000000002")
         self.assertEqual(a.rename(TEXT), b.rename(TEXT))
         self.assertNotEqual(a.rename(TEXT), c.rename(TEXT))
-        self.assertNotEqual(Lens(VOCAB, "fic", "0000000000000001").params("f3", 13),
-                            Lens(VOCAB, "shuf", "0000000000000001").params("f3", 13))
+        self.assertNotEqual(Lens(VOCAB, "fic", "0000000000000001").params("all", 13),
+                            Lens(VOCAB, "shuf", "0000000000000001").params("all", 13))
         self.assertEqual(world_seed("g1", "nq:abc", 0), key_hash("seed", "g1", "nq:abc", 0)[:16])
         self.assertEqual(len(world_seed("g1", "nq:abc", 0)), 16)
         self.assertNotEqual(world_seed("g1", "nq:abc", 0), world_seed("train", "nq:abc", 0))
@@ -110,13 +112,56 @@ class LensTest(unittest.TestCase):
                 shown = [lens.rename(passages[i]) for i in real_hits]
                 self.assertTrue(all(lens.rename(NAMES[number + 2]).casefold() in text.casefold() for text in shown))
 
+    def test_the_fictional_map_is_an_affine_permutation_of_the_global_name_order(self):
+        for seed in ("0123456789abcdef", "ffffffffffffffff", "0000000000000000", "1111222233334444"):
+            lens = Lens(VOCAB, "fic", seed)
+            n = len(VOCAB)
+            a, b = lens.params("all", n)
+            self.assertEqual(math.gcd(a, n), 1)
+            digest = sha256_hex(f"kr_h1_v1|world|fic|{seed}|all")
+            self.assertEqual(b, int(digest[16:32], 16) % n)
+            for position, key in enumerate(VOCAB.fic_order):
+                self.assertEqual(lens.forward(key)[0], VOCAB.fic_words[(a * position + b) % n])
+
+    def test_every_size_of_vocabulary_gives_a_bijection_without_fixed_points_and_an_exact_inverse(self):
+        for n in list(range(2, 40)) + [97, 100, 128, 210]:
+            rows = [(f"{chr(97 + i // 26)}{chr(97 + i % 26)}nm", f"{chr(65 + i // 26)}{chr(97 + i % 26)}nm", 5 + i)
+                    for i in range(n)]
+            fic = kr_vocab.make_fictional(n, {row[0] for row in rows})
+            vocab = Vocab(rows, fic, void_prefix="zzz", min_bucket=2)
+            for index in range(4):
+                for kind in ("fic", "shuf"):
+                    self.assertEqual(check_bijection(vocab, kind, world_seed("t", kind, index)), [], (n, kind, index))
+            lens = Lens(vocab, "fic", "00ff00ff00ff00ff")
+            images = {lens.forward(key)[0] for key in vocab.canon}
+            self.assertEqual((len(images), images & set(vocab.canon)), (n, set()))
+
+    def test_unrenaming_is_unambiguous_between_pool_names_and_void_words(self):
+        lens = Lens(VOCAB, "fic", "5555666677778888")
+        for key in VOCAB.canon:
+            target = lens.forward(key)[0]
+            self.assertEqual(lens.unrename_query(target), key)  # a pool word goes back to its name
+            sanitised = lens.unrename_query(key)  # a real name does not exist in the world
+            self.assertTrue(sanitised.startswith(VOCAB.void_prefix))
+            self.assertNotIn(sanitised, VOCAB.canon)
+            self.assertNotIn(sanitised, VOCAB.fic_index)
+            self.assertFalse(VOCAB.fic_index.keys() & {word for word in VOCAB.canon})
+        self.assertEqual(lens.unrename_query("born in 1999"), "born in 1999")
+
+    def test_protocol_name_changes_but_every_salt_keeps_its_v1_literal(self):
+        self.assertEqual((PROTOCOL, SALT), ("kr_h1_v2", "kr_h1_v1"))
+        self.assertEqual(key_hash("g1", "nq", "abc"), sha256_hex("kr_h1_v1|g1|nq|abc"))
+        self.assertEqual(world_seed("train", "x", 2), sha256_hex("kr_h1_v1|seed|train|x|2")[:16])
+        self.assertEqual(void_word("zzz", "ab", "smith"),
+                         "zzz" + "".join(chr(97 + int(c, 16)) for c in sha256_hex("kr_h1_v1|void|ab|smith")[:10]))
+
     def test_vocabulary_rejects_duplicates_and_singleton_shuffle_buckets(self):
         with self.assertRaises(ValueError):
             Vocab([("ab", "Ab", 5), ("ab", "Ab", 5)], {})
         with self.assertRaises(ValueError):
-            Vocab([("smith", "Smith", 9)], {1: ["dowil"]})
+            Vocab([("smith", "Smith", 9)], ["dowilak", "bakolum"])
         rows = [(f"name{chr(97 + i)}", f"Name{chr(97 + i)}", 10 + 3 * i) for i in range(8)]
-        fic = {1: [f"zz{chr(97 + i)}q" for i in range(8)]}
+        fic = [f"zz{chr(97 + i)}q" for i in range(8)]
         small = Vocab(rows, fic, min_bucket=3)
         self.assertGreaterEqual(min(small.shuffle_sizes().values()), 3)
         self.assertEqual(sum(small.shuffle_sizes().values()), 8)

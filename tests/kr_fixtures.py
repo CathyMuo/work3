@@ -1,4 +1,4 @@
-"""Shared stand-ins of the kr_h1_v1 tests: a small corpus, the vocabulary built from it and a toy retriever."""
+"""Shared stand-ins of the kr_h1_v2 tests: a small corpus, the vocabulary built from it and a toy retriever."""
 
 import sys
 from pathlib import Path

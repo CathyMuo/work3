@@ -21,6 +21,7 @@
 #   RET_PORT (8100) retriever port      REWARD_PORT (8101) proposer-reward SGLang port
 #   GEN_MEM   (unset = upstream 0.8; memory fraction for data generation, only if it OOMs)
 #   ALLOW_BUSY_GPU (0; 1 = let `check` pass while other GPU processes are running)
+#   ALLOW_BUSY_PORTS (0; 1 = let `check` pass while RET_PORT / REWARD_PORT are in use, e.g. a resident retrieval service)
 #   P0_REWARD_ARM (unset = upstream Dr. Zero reward; beta | ncp = P2 arm, set by scripts/p2/run_p2.sh)
 #   CHAL_ROLLOUT_MEM (0.25 = upstream; proposer in-trainer SGLang memory fraction. 0.45 (r2-r5) caused
 #                     an OOM at proposer step 16 on GPU 0 and gave no speed-up -- do not raise it)
@@ -308,7 +309,12 @@ stage_check() {
   [ "$(basename "$MODEL_3B")" = "Qwen2.5-3B-Instruct" ] || { log "MODEL_3B basename must be Qwen2.5-3B-Instruct"; bad=1; }
   [ -f "$MODEL_3B/config.json" ] || { log "missing $MODEL_3B/config.json"; bad=1; }
   for p in "$RET_PORT" "$REWARD_PORT"; do
-    port_free "$p" || { log "port $p is in use; set RET_PORT / REWARD_PORT to free ports"; bad=1; }
+    port_free "$p" && continue
+    if [ "${ALLOW_BUSY_PORTS:-0}" = "1" ]; then
+      log "port $p is in use (allowed by ALLOW_BUSY_PORTS=1)"
+    else
+      log "port $p is in use; set RET_PORT / REWARD_PORT to free ports"; bad=1
+    fi
   done
   log "GPU compute processes (should be empty: stop the keep-alive job and its ray workers first):"
   local apps; apps=$(nvidia-smi --query-compute-apps=pid,used_memory,process_name --format=csv,noheader || true)

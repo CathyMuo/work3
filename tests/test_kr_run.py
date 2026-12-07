@@ -299,7 +299,7 @@ class BundleTest(unittest.TestCase):
             self.assertEqual(names[0], "inputs.json")
             self.assertEqual(len(names), len(kr_run.BUNDLE_SECTIONS))
             self.assertTrue(all(section["ok"] for section in sections))
-            self.assertEqual(header["protocol"], "kr_h1_v1")
+            self.assertEqual(header["protocol"], "kr_h1_v2")
 
     def test_a_small_bundle_is_one_file_and_a_missing_file_gives_a_placeholder(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -309,6 +309,29 @@ class BundleTest(unittest.TestCase):
             header, sections = parse((ctx.root / "return_bundle.txt").read_text())
             by_name = {section["path"]: section["content"] for section in sections}
             self.assertEqual(by_name["g2_verdict.json"].strip(), b"{}")
+
+
+class PreflightBundleTest(unittest.TestCase):
+    def test_a_failed_vocab_stage_still_puts_its_inventory_into_the_bundle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ctx = make_ctx(Path(directory) / "kr-h1-t")
+            kr_run.write_atomic(ctx.path("vocab", "vocab.json"), json.dumps(
+                {"ok": False, "code": "FIC_SPACE_SHORT", "n_keys": 123, "w7": 4, "distinct_words": 99}))
+            kr_run.write_bundle(ctx)
+            _, sections = parse((ctx.root / "return_bundle.txt").read_text())
+            by_name = {section["path"]: section["content"] for section in sections}
+            self.assertEqual(json.loads(by_name["vocab.json"])["n_keys"], 123)
+
+    def test_the_preflight_stops_after_lenscheck_and_a_resume_continues_with_g1_smoke(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ctx = make_ctx(Path(directory) / "kr-h1-t")
+            impl = Impl()
+            code, stopped = kr_run.execute(ctx, impl, "LENSCHECK")
+            self.assertEqual((code, stopped), (kr_run.EXIT_OK, "LENSCHECK"))
+            self.assertEqual(impl.calls, ["S0", "VOCAB", "LENSCHECK", "BUNDLE"])
+            impl = Impl()
+            kr_run.execute(make_ctx(ctx.root), impl)
+            self.assertEqual(impl.calls[0], "G1_SMOKE")
 
 
 class StartTest(unittest.TestCase):
@@ -352,6 +375,44 @@ class StartTest(unittest.TestCase):
             raise AssertionError("the S0 command must not query the GPUs")
 
         self.assertEqual(self.refusals(self.args(command="s0"), gpus=broken), [])
+
+    def test_preflight_is_cpu_only_but_still_needs_the_checkpoint_root_and_a_clean_tree(self):
+        def broken():
+            raise AssertionError("preflight must not query the GPUs")
+
+        args = self.args(command="preflight")
+        self.assertEqual(self.refusals(args, gpus=broken), [])
+        with mock.patch.object(kr_stages, "port_free", return_value=False):  # busy ports do not matter either
+            self.assertEqual(self.refusals(args, gpus=broken), [])
+        self.assertTrue(any("KR_CKPT_ROOT" in r for r in self.refusals(args, gpus=broken,
+                                                                       environment={"KR_CKPT_ROOT": ""})))
+        self.assertTrue(any("run name" in r for r in self.refusals(self.args(command="preflight", id="x"), gpus=broken)))
+        self.assertTrue(kr_run.build_parser().parse_args(["preflight", "--id", "kr-h1-v2-run1"]).command == "preflight")
+
+    def test_gpu_refusals_are_the_ones_of_a_full_run(self):
+        self.assertEqual(kr_stages.gpu_refusals(self.args(), self.gpus()), [])
+        self.assertTrue(any("GPU_BUSY" in r for r in kr_stages.gpu_refusals(self.args(), self.gpus(used=3000))))
+
+    def test_resume_after_a_preflight_refuses_busy_gpus_but_not_a_cpu_only_resume(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"KR_ROOT": directory}):
+            ctx = make_ctx(Path(directory) / "kr-h1-t")
+            for name in ("S0", "VOCAB", "LENSCHECK"):
+                marker = kr_run.read_marker(ctx, name)
+                marker.update(status="DONE")
+                kr_run.write_marker(ctx, marker)
+            busy = mock.patch.object(kr_stages, "gpu_refusals", return_value=["GPU_BUSY: stand-in"])
+            out = io.StringIO()
+            with busy, redirect_stdout(out):
+                code = kr_run.main(["resume", "--id", "kr-h1-t"])
+            self.assertEqual(code, kr_run.EXIT_REFUSED)
+            self.assertIn("GPU_BUSY", out.getvalue())
+            [stream.close() for stream in kr_stages._LOCKS]; kr_stages._LOCKS.clear()  # release the run lock
+            with busy as patched, mock.patch.object(kr_run, "execute", return_value=(0, "LENSCHECK")), \
+                    redirect_stdout(io.StringIO()):
+                code = kr_run.main(["resume", "--id", "kr-h1-t", "--stop-after", "LENSCHECK"])
+            self.assertEqual(code, 0)
+            patched.assert_not_called()
+            [stream.close() for stream in kr_stages._LOCKS]; kr_stages._LOCKS.clear()
 
     def test_the_run_lock_admits_one_orchestrator(self):
         with tempfile.TemporaryDirectory() as directory:

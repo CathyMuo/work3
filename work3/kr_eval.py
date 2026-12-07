@@ -1,11 +1,11 @@
-"""G-H1-2 evaluation of one checkpoint (kr_h1_v1, section 3.6): greedy episodes of the Dr. Zero solver on the development
+"""G-H1-2 evaluation of one checkpoint (kr_h1_v2, section 3.6): greedy episodes of the Dr. Zero solver on the development
 set against a running SGLang server and the real retrieval service, with the renaming lens wrapped around the search
 callback. Chunks of 250 questions per world are written atomically and skipped on resume.
 
     python -m work3.kr_eval run --run-dir DIR --arm KR --step 50 --gen-url URL --search-url URL --tokenizer DIR ...
 
 Third-party libraries (httpx, transformers) are imported inside functions; the episode logic is `work3.p1_agent`.
-Frozen protocol: research/protocols/kr_h1_v1.md (section 3.6).
+Frozen protocol: research/protocols/kr_h1_v2.md (section 3.6).
 """
 
 import argparse
@@ -162,7 +162,7 @@ def main(argv=None):
     one.add_argument("--tool-config")
     one.add_argument("--concurrency", type=int, default=256)
     args = parser.parse_args(argv)
-    from work3.kr_data import build_row, read_items
+    from work3.kr_data import prompt_for, read_items
     from work3.kr_vocab import load_vocab
 
     items = read_items(args.items)
@@ -170,8 +170,7 @@ def main(argv=None):
     templates = json.loads(Path(args.templates).read_text(encoding="utf-8"))
 
     def build_messages(entry, question, golden):
-        template = templates.get(entry["dataset"]) or templates["nq"]
-        prompt = build_row(template, question, golden)["prompt"]
+        prompt = prompt_for(templates, entry["dataset"], question, golden)
         return [agent.message(str(m["role"]), str(m["content"])) for m in prompt]
 
     asyncio.run(run_all(args, items, vocab, build_messages))

@@ -98,12 +98,12 @@ class LensCheckTest(unittest.TestCase):
 
     def test_a_broken_bijection_is_reported(self):
         vocab = make_vocab()[0]
-        vocab.fic_words[3][0] = vocab.fic_words[3][1]
+        vocab.fic_words[0] = vocab.fic_words[1]
         problems = kr_stages.lenscheck(vocab, [], [])
         self.assertTrue(problems["bijection"])
 
     def test_a_question_that_contains_a_fictional_word_breaks_the_round_trip(self):
-        word = VOCAB.fic_words[1][0]  # a pseudo-word is in no corpus text, but a question could contain it
+        word = VOCAB.fic_words[0]  # a pseudo-word is in no corpus text, but a question could contain it
         items = [{"item": "nq:1", "question": f"is {word.capitalize()} a name?", "golden": ["x"]}]
         self.assertTrue(kr_stages.lenscheck(VOCAB, items, [])["roundtrip"])
 

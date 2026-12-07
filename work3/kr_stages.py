@@ -1,8 +1,8 @@
-"""Stage implementations of the knowledge-randomisation experiment (kr_h1_v1): what each row of the stage table of
+"""Stage implementations of the knowledge-randomisation experiment (kr_h1_v2): what each row of the stage table of
 `work3.kr_run` actually does. Standard library only; GPU, vLLM, SGLang and verl work happens in subprocesses started
 through `ctx.exec`, so the orchestrator never imports torch.
 
-Frozen protocol: research/protocols/kr_h1_v1.md; stage table: section 5.3 of the implementation specification.
+Frozen protocol: research/protocols/kr_h1_v2.md; stage table: section 5.3 of the implementation specification.
 """
 
 import fcntl
@@ -80,7 +80,8 @@ def pre_start_refusals(args, root, gpu_query=None):
             parse_deadline(args.soft_deadline)
     except ValueError as error:
         reasons.append(f"soft deadline: {error}")
-    for name in ("AP_PYTHON", "DRZERO_PY", "DRZERO_DIR") + (("KR_CKPT_ROOT",) if args.command == "run" else ()):
+    for name in ("AP_PYTHON", "DRZERO_PY", "DRZERO_DIR") + (("KR_CKPT_ROOT",) if args.command in (
+            "run", "preflight") else ()):
         if not os.environ.get(name):
             reasons.append(f"environment variable {name} is not set")
     try:
@@ -88,8 +89,14 @@ def pre_start_refusals(args, root, gpu_query=None):
             reasons.append("git status --porcelain is not empty")
     except (OSError, subprocess.SubprocessError) as error:
         reasons.append(f"git status failed: {type(error).__name__}")
-    if args.command == "s0":
+    if args.command in ("s0", "preflight"):  # CPU only: the GPUs may stay busy
         return reasons
+    return reasons + gpu_refusals(args, gpu_query)
+
+
+def gpu_refusals(args, gpu_query=None):
+    """Reasons why the four GPUs or the two ports are not free."""
+    reasons = []
     try:
         gpus = visible_gpu_state(gpu_query)
     except (OSError, subprocess.SubprocessError) as error:
@@ -140,7 +147,7 @@ def initialise(args, root):
     paths = {name: getattr(args, name, None) for name in ("data_root", "corpus", "index_root", "faiss_index", "e5",
                                                            "base", "a1", "a2", "teacher", "qwen3_4b", "a4",
                                                            "train_parquet")}
-    inputs = {"protocol": "kr_h1_v1", "run": args.id, "head": head_revision(), "fingerprint": fingerprint,
+    inputs = {"protocol": "kr_h1_v2", "run": args.id, "head": head_revision(), "fingerprint": fingerprint,
               "code_files": digests, "created_utc": utc(), "env": env, "paths": paths,
               "soft_deadline": args.soft_deadline, "soft_deadline_ts": parse_deadline(args.soft_deadline),
               "ports": {"retriever": args.retriever_port, "sglang": args.retriever_port_2},
@@ -306,6 +313,8 @@ def stage_s0(ctx, spec):
         ctx.path("p0")), "RET_PORT": str(inputs["ports"]["retriever"]), "REWARD_PORT": str(inputs["ports"]["sglang"]),
         "CORPUS_JSONL": paths["corpus"] or "", "INDEX_PATH": paths["faiss_index"] or "",
         "E5_MODEL": models["e5"] or "intfloat/e5-base-v2"}
+    if getattr(args, "command", None) in ("s0", "preflight"):  # CPU only: a busy GPU or port does not matter here
+        patch_env = {**patch_env, "ALLOW_BUSY_GPU": "1", "ALLOW_BUSY_PORTS": "1"}
     code = ctx.exec("S0", ["bash", "scripts/p0/run_p0.sh", "check"], env=patch_env, hang=None, timeout=900,
                     tag="S0-check")
     record("env_drzero", code == 0, f"run_p0.sh check exit {code}", "ENV_DRZERO_PY")
@@ -393,7 +402,7 @@ def stage_vocab(ctx, spec):
     ctx.inputs["g1_sample"] = {"keys_sha256": kr_data.keys_sha256(items), "n": len(items),
                                "name_answer": sum(entry["name_answer"] for entry in items)}
     ctx.save_inputs()
-    return {"outputs": ["vocab/V.tsv", "vocab/F.tsv", "vocab/manifest.json", "g1/items.jsonl"]}
+    return {"outputs": ["vocab/V.tsv", "vocab/F.tsv", "vocab/manifest.json", "vocab/vocab.json", "g1/items.jsonl"]}
 
 
 def lenscheck(vocab, items, passages, seeds=3, roundtrip_passages=10000):
@@ -469,7 +478,7 @@ def worker_plan(ctx, stage, agent, rank, units, root, items_path, claims, model,
     manifest = shards[0]["data"]
     expected = {key: manifest[key] for key in ("protocol", "model_sha256", "corpus_range_sha256", "encoder_version")}
     vllm, search = inference_settings(ctx, stage)
-    plan = {"protocol": "kr_h1_v1", "rank": rank, "agent": agent, "units": [list(unit) for unit in units],
+    plan = {"protocol": "kr_h1_v2", "rank": rank, "agent": agent, "units": [list(unit) for unit in units],
             "items": str(items_path), "vocab": str(ctx.path("vocab")), "root": str(root), "claims": str(claims),
             "policy": model, "chat_kwargs": kwargs, "e5": ctx.inputs["models"]["e5"],
             "shards": [{k: shard[k] for k in ("manifest", "vectors")} for shard in shards],
@@ -1116,7 +1125,8 @@ class Implementations:
         return self.functions[name]
 
     def outputs(self, ctx, name):
-        fixed = {"S0": ["s0.json"], "VOCAB": ["vocab/V.tsv", "vocab/F.tsv", "vocab/manifest.json", "g1/items.jsonl"],
+        fixed = {"S0": ["s0.json"], "VOCAB": ["vocab/V.tsv", "vocab/F.tsv", "vocab/manifest.json", "vocab/vocab.json",
+                           "g1/items.jsonl"],
                  "LENSCHECK": ["lenscheck.json"], "G1_SMOKE": ["smoke/smoke.json"], "J1A": ["g1/lens.json"],
                  "J1": ["g1/readouts.json", "g1/verdict.json"], "PREP": ["g2/checks.json", "g2/data/tables.json"],
                  "G2_SMOKE": ["g2/smoke.json"], "J2_INTERIM": ["g2/interim.json"],

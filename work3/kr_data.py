@@ -1,11 +1,11 @@
-"""Questions, training tables and the training-script template of the knowledge-randomisation experiment (kr_h1_v1).
+"""Questions, training tables and the training-script template of the knowledge-randomisation experiment (kr_h1_v2).
 The sampling and the template rules use the standard library only; pyarrow is imported inside the table readers and
 writers (run under the training environment).
 
     python3 -m work3.kr_data tables --run-dir DIR --data-root DIR ...   (training environment)
     python3 -m work3.kr_data ra-filter --run-dir DIR ...                (inference environment, GPU)
 
-Frozen protocol: research/protocols/kr_h1_v1.md (sections 2.2 and 3.2 to 3.4, 3.8).
+Frozen protocol: research/protocols/kr_h1_v2.md (sections 2.2 and 3.2 to 3.4, 3.8).
 """
 
 import copy
@@ -27,6 +27,7 @@ TRAIN_EXTRA = 2000
 STEPS_PER_ARM = 100
 VAL_ROWS = 256
 KR_FIELDS = ("kr_lens", "kr_seed")
+SOURCE_PREFIX = "searchR1_"  # the data_source names of the upstream test.parquet carry this prefix
 
 
 class DataError(ValueError):
@@ -234,7 +235,7 @@ def template_parity(upstream_rows, templates):
     data source with its own question and answers and compare. Returns the list of mismatching row numbers."""
     bad = []
     for number, row in enumerate(upstream_rows):
-        template = templates.get(row.get("data_source"))
+        template = template_for(templates, str(row.get("data_source")), fallback=None)
         if template is None:
             bad.append(number)
             continue
@@ -259,23 +260,44 @@ def write_parquet_rows(path, rows):
     parquet.write_table(pa.Table.from_pylist(rows), str(path))
 
 
+def dataset_name(source):
+    """The dataset of an upstream data_source: "searchR1_nq" and "nq" both give "nq"."""
+    return str(source).removeprefix(SOURCE_PREFIX)
+
+
 def first_rows_by_source(rows):
+    """{dataset name: first upstream row of that dataset}. The row keeps its own data_source string (the upstream
+    reward function dispatches on it); only the lookup key is prefix-free."""
     found = {}
     for row in rows:
-        found.setdefault(row.get("data_source"), row)
+        if isinstance(row.get("data_source"), str):
+            found.setdefault(dataset_name(row["data_source"]), row)
     return found
+
+
+def prompt_for(templates, dataset, question, golden):
+    """The chat messages of one evaluation episode: the template row of the dataset with the question and answers."""
+    template = template_for(templates, dataset)
+    if template is None:
+        raise DataError("TEMPLATE_PARITY_FAIL", f"no template row for data source {dataset!r}")
+    return build_row(template, question, golden)["prompt"]
+
+
+def template_for(templates, dataset, fallback="nq"):
+    """The template row of `dataset` (prefix-free lookup, either spelling), else of the fallback dataset, else None."""
+    by_name = {dataset_name(key): row for key, row in templates.items()}
+    return by_name.get(dataset_name(dataset)) or by_name.get(fallback)
 
 
 def make_table(entries, templates, fallback_source="nq"):
     """Data rows for table entries ({"dataset", "question", "golden", "kr_lens", "kr_seed"}) in order."""
     rows = []
     for index, entry in enumerate(entries):
-        template = templates.get(entry["dataset"]) or templates.get(fallback_source)
+        template = template_for(templates, entry["dataset"], fallback_source)
         if template is None:
             raise DataError("TEMPLATE_PARITY_FAIL", f"no template row for data source {entry['dataset']!r}")
         row = build_row(template, entry["question"], entry["golden"], entry["kr_lens"], entry["kr_seed"], index)
-        row["data_source"] = entry["dataset"] if entry["dataset"] in templates else row.get("data_source")
-        rows.append(row)
+        rows.append(row)  # data_source stays the template row's own string, whatever its prefix
     return rows
 
 
@@ -341,6 +363,11 @@ def _inputs(run_dir):
     return json.loads((Path(run_dir) / "inputs.json").read_text(encoding="utf-8"))
 
 
+def has_test_sources(sources):
+    """test.parquet holds rows of nq and hotpotqa, whether its data_source names carry the upstream prefix or not."""
+    return {"nq", "hotpotqa"} <= {dataset_name(source) for source in sources}
+
+
 def inventory(run_dir):
     """S0 data items that need pyarrow (training environment): unique training rows and the sources of test.parquet.
     Writes s0_data.json and returns it."""
@@ -353,7 +380,7 @@ def inventory(run_dir):
     test_rows = read_parquet_rows(Path(inputs["env"]["DRZERO_DIR"]) / "data" / "test.parquet")
     sources = sorted({row.get("data_source") for row in test_rows if isinstance(row.get("data_source"), str)})
     result = {"train_source": train["source"], "train_unique": unique, "test_sources": sources,
-              "test_sources_ok": "nq" in sources and "hotpotqa" in sources}
+              "test_sources_ok": has_test_sources(sources)}
     (run_dir / "s0_data.json").write_text(json.dumps(result) + "\n", encoding="utf-8")
     return result
 
@@ -379,7 +406,7 @@ def command_tables(run_dir):
     grpo, kr = grpo_assignment(chosen), kr_assignment(chosen, lens_kind, vocab)
     test_rows = read_parquet_rows(Path(inputs["env"]["DRZERO_DIR"]) / "data" / "test.parquet")
     templates = first_rows_by_source(test_rows)
-    if "nq" not in templates or "hotpotqa" not in templates:
+    if not {"nq", "hotpotqa"} <= set(templates):
         raise DataError("MISSING_TEST_PARQUET", "data/test.parquet has no nq or hotpotqa row")
     (out / "templates.json").write_text(json.dumps(templates, default=str), encoding="utf-8")
     dev_sets = [(name, read_set(paths["data_root"], name, split)[0]) for name, split in G1_SETS]
@@ -393,7 +420,7 @@ def command_tables(run_dir):
     write_parquet_rows(out / "kr.parquet", make_table(kr, templates))
     write_parquet_rows(out / "val.parquet", make_table(to_entries, templates))
     candidates = [{"item": row["item"], "golden": row["golden"],
-                   "messages": build_row(templates.get(row["dataset"]) or templates["nq"], row["question"],
+                   "messages": build_row(template_for(templates, row["dataset"]), row["question"],
                                          row["golden"])["prompt"]} for row in grpo]
     (out / "ra_candidates.jsonl").write_text("".join(json.dumps(c, default=str) + "\n" for c in candidates),
                                               encoding="utf-8")
@@ -442,7 +469,7 @@ def command_finish(run_dir):
     checks = {}
     inputs = _inputs(run_dir)
     test_rows = read_parquet_rows(Path(inputs["env"]["DRZERO_DIR"]) / "data" / "test.parquet")
-    wanted = [row for row in test_rows if row.get("data_source") in ("nq", "hotpotqa")]
+    wanted = [row for row in test_rows if dataset_name(row.get("data_source")) in ("nq", "hotpotqa")]
     sample = sorted(wanted, key=lambda row: key_hash("parity", json.dumps(row.get("prompt"), default=str)))[:200]
     bad = template_parity(sample, templates)
     checks["template_parity"] = {"ok": not bad and len(sample) == 200, "rows": len(sample), "mismatch": bad[:10]}

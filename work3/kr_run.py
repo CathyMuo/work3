@@ -1,15 +1,16 @@
-"""Orchestrator of the knowledge-randomisation experiment (kr_h1_v1): fixed stage table, resumable stage markers,
+"""Orchestrator of the knowledge-randomisation experiment (kr_h1_v2): fixed stage table, resumable stage markers,
 retries, hang and out-of-memory handling, the soft deadline, STATUS.txt and the ASCII return bundle. Standard
 library only; every GPU or training step runs as a subprocess of the stage code in `work3.kr_stages`.
 
     run       a new run: every stage in order        resume    continue an existing run, skipping finished stages
     s0        the CPU inventory only                 status    print STATUS.txt
+    preflight S0, VOCAB and LENSCHECK on the real corpus (CPU only, the GPUs may be busy); `resume` the same run next
     selftest  every verdict branch on stand-in stages (CPU only)
 
 Exit codes: 0 the whole flow ended, 1 a validity condition failed (INCOMPLETE or PENDING), 2 refused before the start,
 3 a critical stage still failed after its retries (the run stopped and was bundled), 4 S0 failed (no GPU used);
 >= 70 only for an abnormal end of the orchestrator itself. The last line printed is one JSON object.
-Guide: docs/factory/kr_h1.md; frozen protocol: research/protocols/kr_h1_v1.md.
+Guide: docs/factory/kr_h1.md; frozen protocol: research/protocols/kr_h1_v2.md.
 """
 
 import argparse
@@ -27,7 +28,7 @@ from pathlib import Path
 from work3 import kr_analysis
 from work3.rspo_bundle import PART_MAX, build, part_names, split
 
-PROTOCOL = "kr_h1_v1"
+PROTOCOL = "kr_h1_v2"
 REPO = Path(__file__).resolve().parents[1]
 RUN_ID = re.compile(r"kr-h1-[a-z0-9][a-z0-9-]{0,40}")
 EXIT_OK, EXIT_INVALID, EXIT_REFUSED, EXIT_STOPPED, EXIT_S0 = 0, 1, 2, 3, 4
@@ -39,6 +40,7 @@ RETRYABLE_CODE, SELFCHECK_CODE = 3, 5
 HANG_INFERENCE, HANG_TRAIN = 45 * 60, 60 * 60
 DEFAULT_SOFT_DEADLINE = "2026-12-07T08:00+08:00"
 OOM_PATTERN = re.compile(r"CUDA out of memory|OutOfMemoryError")
+CPU_STAGES = ("S0", "VOCAB", "LENSCHECK")
 STAGE_SKIPPED = ("SKIPPED_PROTOCOL", "SKIPPED_DEADLINE")
 STAGE_FILE_LIMIT = 64 << 20
 INFERENCE_MEMORY = (0.72, 0.65, 0.60)
@@ -455,7 +457,7 @@ def execute(ctx, implementations, stop_after=None):
 
 BUNDLE_SECTIONS = ("inputs", "s0", "vocab", "lenscheck", "g1_readouts", "g1_verdict", "g2_checks", "g2_interim",
                    "g2_readouts", "g2_verdict", "decision", "timings", "failures", "examples")
-SECTION_FILES = {"inputs": "inputs.json", "s0": "s0.json", "vocab": "vocab/manifest.json",
+SECTION_FILES = {"inputs": "inputs.json", "s0": "s0.json", "vocab": "vocab/vocab.json",
                  "lenscheck": "lenscheck.json", "g1_readouts": "g1/readouts.json", "g1_verdict": "g1/verdict.json",
                  "g2_checks": "g2/checks.json", "g2_interim": "g2/interim.json", "g2_readouts": "g2/readouts.json",
                  "g2_verdict": "g2/verdict.json", "decision": "decision.json", "examples": "examples.json"}
@@ -525,7 +527,7 @@ def final_line(ctx, code, stopped, bundle):
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("run", "resume", "s0"):
+    for name in ("run", "resume", "s0", "preflight"):
         one = sub.add_parser(name)
         one.add_argument("--id", required=True)
         if name != "resume":
@@ -567,7 +569,7 @@ def main(argv=None):
               else "no STATUS.txt yet")
         return EXIT_OK
     install_signals()
-    if args.command in ("run", "s0"):
+    if args.command in ("run", "s0", "preflight"):
         reasons = kr_stages.pre_start_refusals(args, root)
         if reasons:
             print(json.dumps({"exit": EXIT_REFUSED, "refused": reasons}))
@@ -578,15 +580,21 @@ def main(argv=None):
     if not kr_stages.acquire_lock(root):
         print(json.dumps({"exit": EXIT_REFUSED, "refused": ["another orchestrator holds the lock of this run"]}))
         return EXIT_REFUSED
-    if args.command in ("run", "s0"):
+    if args.command in ("run", "s0", "preflight"):
         kr_stages.initialise(args, root)
     ctx = Ctx(root, args)
+    if args.command == "resume" and read_marker(ctx, "G1_SMOKE")["status"] == "PENDING" \
+            and args.stop_after not in CPU_STAGES:  # the GPU stages are about to start: the cards must be free
+        reasons = kr_stages.gpu_refusals(args)
+        if reasons:
+            print(json.dumps({"exit": EXIT_REFUSED, "refused": reasons}))
+            return EXIT_REFUSED
     if args.command == "resume":
         ctx.inputs["resumed_at"] = utc()
         if args.soft_deadline:
             ctx.inputs["soft_deadline_ts"] = parse_deadline(args.soft_deadline)
         ctx.save_inputs()
-    stop_after = "S0" if args.command == "s0" else args.stop_after
+    stop_after = {"s0": "S0", "preflight": "LENSCHECK"}.get(args.command, args.stop_after)
     if stop_after:
         ctx.inputs["stop_after"] = stop_after
         ctx.save_inputs()
