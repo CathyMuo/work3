@@ -1,9 +1,9 @@
-"""G-H1-1 episodes of the knowledge-randomisation experiment (kr_h1_v2.1): conditions R, F, S, C, CF, CS and the reading
+"""G-H1-1 episodes of the knowledge-randomisation experiment (kr_h1_v2.2): conditions R, F, S, C, CF, CS and the reading
 probes PR, PF, PS, run in chunks of 250 questions that are written atomically and skipped on resume. The loop is
 backend-injected (generate, retrieve, contents_of, encode) so that it runs on stand-ins; the GPU worker imports
 vLLM inside functions only.
 
-Frozen protocol: research/protocols/kr_h1_v2.1.md (sections 2.3 to 2.5).
+Frozen protocol: research/protocols/kr_h1_v2.2.md (sections 2.3 to 2.5).
 """
 
 import argparse

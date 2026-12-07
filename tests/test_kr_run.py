@@ -309,7 +309,7 @@ class BundleTest(unittest.TestCase):
             self.assertEqual(names[0], "inputs.json")
             self.assertEqual(len(names), len(kr_run.BUNDLE_SECTIONS))
             self.assertTrue(all(section["ok"] for section in sections))
-            self.assertEqual(header["protocol"], "kr_h1_v2.1")
+            self.assertEqual(header["protocol"], "kr_h1_v2.2")
 
     def test_a_small_bundle_is_one_file_and_a_missing_file_gives_a_placeholder(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -444,7 +444,7 @@ class StartTest(unittest.TestCase):
                                       retriever_port=8200, retriever_port_2=8201)
             kr_stages.initialise(args, root)
             inputs = json.loads((root / "inputs.json").read_text())
-        self.assertEqual(inputs["protocol"], "kr_h1_v2.1")
+        self.assertEqual(inputs["protocol"], "kr_h1_v2.2")
         self.assertFalse([key for key in inputs if "deadline" in key.lower()])
 
     def test_resume_refuses_other_code_than_the_one_that_started_the_run(self):

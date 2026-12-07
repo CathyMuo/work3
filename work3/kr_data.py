@@ -1,4 +1,4 @@
-"""Questions, training tables and the training-script template of the knowledge-randomisation experiment (kr_h1_v2.1).
+"""Questions, training tables and the training-script template of the knowledge-randomisation experiment (kr_h1_v2.2).
 The sampling and the template rules use the standard library only; pyarrow is imported inside the table readers and
 writers (run under the training environment).
 
@@ -6,7 +6,7 @@ writers (run under the training environment).
     python3 -m work3.kr_data ra-filter --run-dir DIR ...                (inference environment, GPU)
     python3 -m work3.kr_data lens-texts --run-dir DIR                   (training environment; before the vocabulary)
 
-Frozen protocol: research/protocols/kr_h1_v2.1.md (sections 2.2 and 3.2 to 3.4, 3.8).
+Frozen protocol: research/protocols/kr_h1_v2.2.md (sections 2.2 and 3.2 to 3.4, 3.8).
 """
 
 import copy

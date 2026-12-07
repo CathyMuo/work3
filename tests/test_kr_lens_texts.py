@@ -56,7 +56,7 @@ class ExclusionTest(unittest.TestCase):
         self.assertEqual(len(fic2), len(rows2))
         self.assertFalse(set(fic2) & (set(stats) | extra))
         self.assertEqual(kr_stages.lenscheck(vocab2, items, [], lens_items=lens_items),
-                         {"bijection": [], "roundtrip": [], "identity": []})
+                         {"bijection": [], "render": [], "roundtrip": [], "identity": []})
 
     def test_the_two_words_of_the_failed_preflight_sit_in_the_pool(self):
         self.assertEqual(kr_vocab.unrank_fic(18_336_138), "marocko")
@@ -205,7 +205,9 @@ class LensCheckTest(unittest.TestCase):
 
         for problems, wanted in (({"bijection": [], "roundtrip": ["a"], "identity": []}, "LENS_ROUNDTRIP_FAIL"),
                                  ({"bijection": ["a"], "roundtrip": [], "identity": []}, "LENS_BIJECTION_FAIL"),
-                                 ({"bijection": [], "roundtrip": [], "identity": ["a"]}, "IDENTITY_PARITY_FAIL")):
+                                 ({"bijection": [], "roundtrip": [], "identity": ["a"]}, "IDENTITY_PARITY_FAIL"),
+                                 ({"bijection": [], "render": ["a"], "roundtrip": ["b"], "identity": []},
+                                  "LENS_RENDER_FAIL")):
             with tempfile.TemporaryDirectory() as directory:
                 ctx = make_ctx(directory, Exit5())
                 kr_run.write_atomic(ctx.path("lenscheck.json"), json.dumps({"ok": False, "problems": problems}))
@@ -331,7 +333,7 @@ class VocabStageTest(unittest.TestCase):
         items = kr_data.read_items(ctx.path("g1", "items.jsonl"))
         self.assertEqual(kr_stages.lenscheck(vocab, items, [], lens_items=[
             row for row in rows if row["stage"] in kr_stages.LENS_WORLDS]),
-            {"bijection": [], "roundtrip": [], "identity": []})
+            {"bijection": [], "render": [], "roundtrip": [], "identity": []})
 
     def test_a_training_source_other_than_the_one_of_s0_fails_the_stage(self):
         ctx, executor = self.context(source="parquet")

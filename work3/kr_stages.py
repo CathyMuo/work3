@@ -1,8 +1,8 @@
-"""Stage implementations of the knowledge-randomisation experiment (kr_h1_v2.1): what each row of the stage table of
+"""Stage implementations of the knowledge-randomisation experiment (kr_h1_v2.2): what each row of the stage table of
 `work3.kr_run` actually does. Standard library only; GPU, vLLM, SGLang and verl work happens in subprocesses started
 through `ctx.exec`, so the orchestrator never imports torch.
 
-Frozen protocol: research/protocols/kr_h1_v2.1.md; stage table: section 5.3 of the implementation specification.
+Frozen protocol: research/protocols/kr_h1_v2.2.md; stage table: section 5.3 of the implementation specification.
 """
 
 import fcntl
@@ -18,7 +18,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from work3 import kr_analysis, kr_data, kr_g1
-from work3.kr_lens import Lens, check_bijection, roundtrip_ok, world_seed
+from work3.kr_lens import WORD, Lens, check_bijection, render, render_ok, roundtrip_ok, shape_of, world_seed
 from work3.kr_run import (INFERENCE_MEMORY, INFERENCE_QUERY_BLOCK, PROTOCOL, REPO, STAGES, Ctx, StageError,
                           ascii_json, execute, load_json, read_marker, sha256_bytes, sha256_file, utc,
                           write_atomic, write_bundle)
@@ -438,13 +438,55 @@ def stage_vocab(ctx, spec):
 
 
 LENS_WORLDS = {"g2eval": kr_data.EVAL_WORLDS, "train": 1}  # worlds per stage of the lens_items file
+RENDER_SHAPES = ("lower", "upper", "title")
+
+
+def check_render(vocab):
+    """Section 2.8, item 2 (v2.2): every key of V and every word of F is written validly in each of the three case
+    shapes, i.e. as one word that folds back to it. Exhaustive, not sampled. Returns a list of problems."""
+    problems = []
+    groups = (vocab.canon.items(), ((word, word.capitalize()) for word in vocab.fic_words))
+    for group in groups:
+        for key, canonical in group:
+            for shape in RENDER_SHAPES:
+                if not render_ok(render(key, canonical, shape), key):
+                    problems.append(f"{key} {shape}")
+    return problems
+
+
+def render_stats(vocab):
+    """Counts of the vocabulary only, not readouts (v2.2): the keys whose written form differs from v2.1, and why.
+    caps: the canonical spelling is all upper case; dotless: the upper case does not fold back to the key (the
+    dotless i); nonword: the key is not one word (a combining mark left by case folding, e.g. of the dotted capital
+    I). The identities hold by the character analysis of the v2.2 revision; they are recorded, not enforced, since
+    only the exhaustive check above decides whether the written forms are valid."""
+    caps = dotless = nonword = caps_nonword = dotless_nonword = 0
+    changed = {"lower": 0, "upper": 0, "title": 0}
+    for key, canonical in vocab.canon.items():
+        is_caps = shape_of(canonical) == "upper"
+        is_dotless = key.upper().casefold() != key
+        is_nonword = WORD.fullmatch(key) is None
+        caps += is_caps
+        dotless += is_dotless
+        nonword += is_nonword
+        caps_nonword += is_caps and is_nonword
+        dotless_nonword += is_dotless and is_nonword
+        changed["lower"] += not render_ok(key, key)
+        changed["upper"] += not render_ok(key.upper(), key)
+        changed["title"] += is_caps and render_ok(key.capitalize(), key)
+    identities = {"lower": changed["lower"] == nonword,
+                  "upper": changed["upper"] == dotless + nonword - dotless_nonword,
+                  "title": changed["title"] == caps - caps_nonword}
+    return {"checked": {"V": len(vocab.canon), "F": len(vocab.fic_words)}, "keys_caps": caps,
+            "keys_dotless": dotless, "keys_nonword": nonword, "keys_caps_nonword": caps_nonword,
+            "keys_dotless_nonword": dotless_nonword, "changed_vs_v21": changed, "identities": identities}
 
 
 def lenscheck(vocab, items, passages, seeds=3, roundtrip_passages=10000, lens_items=()):
-    """Section 2.8, items 2 and 3 on given data: bijections, round trips and the identity parity. Pure.
-    `lens_items` are the rows of the lens_items file: the development questions go through worlds 0 to 2 and the
-    training questions through world 0, as in the evaluation and in the training table."""
-    problems = {"bijection": [], "roundtrip": [], "identity": []}
+    """Section 2.8, items 2 and 3 on given data: bijections, written forms (exhaustive, v2.2), round trips and the
+    identity parity. Pure. `lens_items` are the rows of the lens_items file: the development questions go through
+    worlds 0 to 2 and the training questions through world 0, as in the evaluation and in the training table."""
+    problems = {"bijection": [], "render": check_render(vocab), "roundtrip": [], "identity": []}
     for index in range(seeds):
         for kind in ("fic", "shuf"):
             problems["bijection"] += check_bijection(vocab, kind, world_seed("check", kind, index))
@@ -499,7 +541,7 @@ def command_lenscheck(run_dir):
               "n_problems": {k: len(v) for k, v in problems.items()},
               "n_keys": len(vocab), "bin_sizes": vocab.bin_sizes(), "n_items": len(items), "n_passages": len(passages),
               "n_g2eval_items": counts["g2eval"], "n_train_items": counts["train"],
-              "g2eval_worlds": kr_data.EVAL_WORLDS, "train_worlds": 1}
+              "g2eval_worlds": kr_data.EVAL_WORLDS, "train_worlds": 1, "render": render_stats(vocab)}
     write_atomic(ctx.path("lenscheck.json"), ascii_json(result))
     return 0 if result["ok"] else 5
 
@@ -508,6 +550,8 @@ def lens_failure_code(problems):
     """The reason code of a failed lens self-check, by the kind of problem found first."""
     if problems.get("bijection"):
         return "LENS_BIJECTION_FAIL"
+    if problems.get("render"):
+        return "LENS_RENDER_FAIL"
     if problems.get("roundtrip"):
         return "LENS_ROUNDTRIP_FAIL"
     if problems.get("identity"):

@@ -1,10 +1,12 @@
-# 厂内运行：知识随机化（收窄版）G-H1-1 与 G-H1-2（`kr_h1_v2.1`）
+# 厂内运行：知识随机化（收窄版）G-H1-1 与 G-H1-2（`kr_h1_v2.2`）
 
-单一入口、无人值守、可续跑。入口先只用 CPU 做清点（S0），清点不过就写出失败原因、以退出码 4 结束，**一张显卡都不占**；通过后依次做词表、透镜自检、冒烟、G-H1-1 主回合（只推理）、判定，再按协议自动进入 G-H1-2（短训练，GRPO 对 KR-GRPO，第 50 步中期读数、第 100 步判定），最后无论成败都打包。门槛与读数的定义见[冻结协议](../../research/protocols/kr_h1_v2.1.md)。
+单一入口、无人值守、可续跑。入口先只用 CPU 做清点（S0），清点不过就写出失败原因、以退出码 4 结束，**一张显卡都不占**；通过后依次做词表、透镜自检、冒烟、G-H1-1 主回合（只推理）、判定，再按协议自动进入 G-H1-2（短训练，GRPO 对 KR-GRPO，第 50 步中期读数、第 100 步判定），最后无论成败都打包。门槛与读数的定义见[冻结协议](../../research/protocols/kr_h1_v2.2.md)。
 
 **v2 相对 v1 的变化（v1 没有产生读数）：** v1 的两次运行都在 `VOCAB` 阶段失败（短名字的虚构词不够）。v2 把虚构词池改成一个 7 字母大池、容量先证再用，空词前缀改为可证存在的规则，`searchR1_` 前缀在所有取模板行的地方统一处理；`VOCAB` 无论成败都写出清单（`vocab/vocab.json`，进文本包）；新增只用 CPU 的 `preflight`，可以**在保活训练继续运行时**先在真实语料上验过词表与透镜。门槛、题目、种子与 v1 完全相同。
 
 **v2.1 相对 v2 的变化（v2 没有产生读数）：** v2 的 `preflight` 中 `S0`、`VOCAB` 通过，`LENSCHECK` 的改名往返自检失败：金答案别名里有两个词不在 wiki-18 里，却恰好落在虚构池里，改名时原样保留、反改名时被换成真名；没有进入任何显卡阶段。v2.1 的改动只有三处：（1）`VOCAB` 先抽好 G-H1-1 的 3,000 题、G-H1-2 开发集与训练表，把这些题面与金答案里的词也从虚构池里排除（只删候选，名称词表、双射、仿射置换、容量定义、空词前缀、题目、种子、门槛都不变）；（2）`LENSCHECK` 的往返核对加上开发集与训练表（只加不减），失败原因码按类别给；（3）**取消软截止时间，所有阶段都必须跑完**（含 A3/A4、RA 臂）；另外训练题来源改成与协议一致（先用 Search-R1 的 `train.parquet`，无则 FlashRAG），`resume` 会核对代码指纹。
+
+**v2.2 相对 v2.1 的变化（v2.1 没有产生读数）：** v2.1 的 `preflight` 中 `S0`、`VOCAB` 通过（v2 的两处碰撞已排除），`LENSCHECK` 的改名往返自检在训练表 1 行失败：真名置换透镜把首字母大写的 `Iğdır` 写成目标名字的全大写写法 `PRISA`，反改名按全大写写回 `IĞDIR`，而土耳其字母 `ı` 的大小写映射不可逆；没有进入任何显卡阶段。v2.2 只改改名时的大小写写法：按该次出现的形态写（全小写、全大写、首字母大写；目标名字的规范写法是全大写缩写时，首字母大写写成 `Prisa` 这样）；这样写出的词若不是一个完整的词、或 `casefold` 后回不到原名（含 `ı` 的名字写成全大写、`İzmir` 这类 `casefold` 后带组合符的名字写成全小写或全大写等），就改用该名字的规范写法。`LENSCHECK` 另加一项穷举自检：名称词表与虚构池里每个词在三种大小写形态下的写法都合法（只加不减，失败原因码 `LENS_RENDER_FAIL`）。名称词表、虚构池、空词前缀、双射与仿射置换、题目、种子、门槛都不变，所以 `VOCAB` 清单里的数字与散列应与 v2.1 的运行完全相同（回传后由我们核对，厂内不必比对）。
 
 - **不训练之外不带入任何新资产，不联网。** 用到的全部是厂内已有的模型、数据、索引与 Dr. Zero 仓库。
 - **`preflight`（S0 + VOCAB + LENSCHECK）只用 CPU，可以在保活训练和常驻检索服务继续运行时执行；其后的全部阶段四卡满载，进入这些阶段之前请暂停保活训练和常驻检索服务。**
@@ -20,7 +22,7 @@
 - 入口设了离线环境变量（`HF_HUB_OFFLINE=1`、`TRANSFORMERS_OFFLINE=1`、`HF_DATASETS_OFFLINE=1`、`VLLM_NO_USAGE_STATS=1`、`DO_NOT_TRACK=1`、`WANDB_MODE=disabled`），不下载任何东西。
 - 协议参数（样本量、盐、种子、门槛、透镜规格、回合数、解码参数、步数）全部写死在代码里。命令行只有路径、端口、显存兜底初值，以及只用于 CPU 阶段的 `--stop-after`（可选值只有 `S0`、`VOCAB`、`LENSCHECK`，`preflight` 与 `s0` 用它）；**没有软截止时间，没有改样本量、门槛、种子或跳过任何阶段的参数；命令行里已没有软截止时间的选项，传入旧的软截止选项会被当作未知参数拒绝启动（退出码 2）。**
 - 工作区干净（`git status --porcelain` 无输出）；运行名须形如 `kr-h1-<小写字母、数字、连字符>`，目录已存在即拒绝启动；同一运行目录同时只允许一个编排器（`flock`）。
-- 正式运行名固定为 `kr-h1-v21-run1`（`preflight` 与之后的 `resume` 用同一个名字；名字里不能带点号）；v1 与 v2 留下的运行目录（含 `kr-h1-v2-run1`）原样保留，不要删，**也不要在其上续跑**（v2 的 `F.tsv` 是旧的，续跑会再次在 `LENSCHECK` 失败）。**一旦得到研究判定，不得重跑**；技术原因的 `INCOMPLETE` 或中途停下，可 `resume` 续跑同一运行，或换新运行名、用同一份代码与参数重跑。
+- 正式运行名固定为 `kr-h1-v22-run1`（`preflight` 与之后的 `resume` 用同一个名字；名字里不能带点号）；v1、v2 与 v2.1 留下的运行目录（含 `kr-h1-v2-run1`、`kr-h1-v21-run1`）原样保留，不要删，**也不要在其上续跑**（v2 的 `F.tsv` 是旧的，续跑会再次在 `LENSCHECK` 失败；`kr-h1-v21-run1` 是用旧代码开的，`resume` 会以 `RESUME_CODE_MISMATCH` 拒绝）。**一旦得到研究判定，不得重跑**；技术原因的 `INCOMPLETE` 或中途停下，可 `resume` 续跑同一运行，或换新运行名、用同一份代码与参数重跑。
 - 运行目录与检查点目录放在厂内可写的 overlay 盘上，路径由厂内用环境变量 `KR_ROOT`（运行目录的父目录）与 `KR_CKPT_ROOT`（检查点目录）指定，下文一律用占位符 `/path/to/...`，具体路径不写进仓库；检查点目录所在盘须在整个运行期间都保留（容器重建或节点重启后不得清空），要能连续跑一两天。
 
 ## 二、需要在厂内已有的东西
@@ -61,7 +63,7 @@ $AP_PYTHON -m unittest discover -s tests -p "test_kr_*.py"
 $DRZERO_PY -m unittest discover -s tests -p "test_kr_*.py"
 
 # 2. preflight：S0 + VOCAB + LENSCHECK，只用 CPU，保活训练与检索服务可以继续运行（约 6–10 分钟，估计）；命令行不带软截止选项，也不带 --stop-after
-bash scripts/run_kr_h1.sh preflight --id kr-h1-v21-run1 \
+bash scripts/run_kr_h1.sh preflight --id kr-h1-v22-run1 \
   --data-root /path/to/FlashRAG_datasets --corpus "$DRZERO_DIR/corpus/wiki-18.jsonl" \
   --index-root /path/to/answer-prior-index --faiss-index /path/to/wiki-18/e5_Flat.index \
   --e5 /path/to/models/e5-base-v2 --base /path/to/models/Qwen2.5-3B-Instruct \
@@ -76,13 +78,13 @@ echo "exit=$?"
 - 退出码 `0`、`STATUS.txt` 里 `S0`、`VOCAB`、`LENSCHECK` 都是 `DONE`：把 `STATUS.txt` 与文本包（里面有 `vocab` 节，即词表清单）回传；然后暂停保活训练、停掉检索服务，用**同一运行名** `resume` 跑完其余阶段，不带 `--stop-after`（`resume` 在进入 `G1_SMOKE` 之前会再检查一次四卡与端口是否空闲；它还会核对当前代码指纹与 `inputs.json` 里记的是否相同，不同即拒绝启动，原因码 `RESUME_CODE_MISMATCH`）：
 
   ```bash
-  CUDA_VISIBLE_DEVICES=0,1,2,3 bash scripts/run_kr_h1.sh resume --id kr-h1-v21-run1
+  CUDA_VISIBLE_DEVICES=0,1,2,3 bash scripts/run_kr_h1.sh resume --id kr-h1-v22-run1
   echo "exit=$?"
   ```
 
   所有阶段（含 RA 臂与 A3/A4）都会跑完，全程约 28–53 小时（估计）；并报阶段若技术失败，记 `FAILED` 并写 `FAILED_<阶段>.txt`，运行继续到打包，回传时一并带上。结束后先拉起检索服务，再拉起保活。
 - 退出码 `4` 或 `3`（`S0` 或 `VOCAB`、`LENSCHECK` 失败）：不要改代码、不要删运行目录；把 `STATUS.txt`、文本包与每个 `FAILED_*.txt` 回传即可（词表清单无论成败都在 `vocab` 节里）。
-- 不做 `preflight`、直接一次跑完时，把 `preflight` 换成 `run`（需要四卡与端口空闲），其余参数相同：`CUDA_VISIBLE_DEVICES=0,1,2,3 bash scripts/run_kr_h1.sh run --id kr-h1-v21-run1 …`。
+- 不做 `preflight`、直接一次跑完时，把 `preflight` 换成 `run`（需要四卡与端口空闲），其余参数相同：`CUDA_VISIBLE_DEVICES=0,1,2,3 bash scripts/run_kr_h1.sh run --id kr-h1-v22-run1 …`。
 
 补充说明：
 
@@ -96,7 +98,7 @@ echo "exit=$?"
 | --- | --- | --- | --- |
 | 1 | `S0` | CPU 清点：提交与代码指纹、两个环境的版本与导入、两个环境里的单测、数据与索引、模型、训练模板、磁盘与内存 | 5–10 分钟 |
 | 2 | `VOCAB` | **先抽好三份要过透镜的样本（G-H1-1 的 3,000 题、G-H1-2 开发集、训练表）并存盘，排除其题面与金答案的词**（只用题面与金答案，不用任何模型输出）；再扫 wiki-18 建名称词表与 7 字母虚构词池，检查容量不等式，选空词前缀。无论成败都写 `vocab/vocab.json`（扫描行数、词形数 $\lvert W\rvert$、$\lvert W_7\rvert$、被排除文本词在池内的个数 $\lvert E_7\rvert$ 及清单、$\lvert V\rvert$、长度直方图、容量不等式两边的数、空词前缀） | 约 4–10 分钟（估计） |
-| 3 | `LENSCHECK` | 透镜自检：双射、无不动点、改名往返（G-H1-1 的 3,000 题、开发集 3,125 题在评测世界 0–2、训练表全部行在训练世界、随机 10,000 个段落）、恒等透镜与原函数逐字节一致 | ≤ 10 分钟 |
+| 3 | `LENSCHECK` | 透镜自检：双射、无不动点、写法穷举（名称词表与虚构池每个词在三种大小写形态下的写法都是一个完整的词、`casefold` 后回到原词）、改名往返（G-H1-1 的 3,000 题、开发集 3,125 题在评测世界 0–2、训练表全部行在训练世界、随机 10,000 个段落）、恒等透镜与原函数逐字节一致；`lenscheck.json` 另记写法的诊断计数（只依赖词表，不是读数） | ≤ 10 分钟 |
 | 4 | `G1_SMOKE` | A1、A2 各 20 题 × 每个条件 1 回合 | 10–15 分钟 |
 | 5 | `G1_MAIN` | 主回合：R / F / S / C / CF / CS 与阅读探针，分块写盘、可续 | 2–4 小时 |
 | 6 | `J1A` | 选主透镜（透镜税与再识别率） | ≤ 5 分钟 |
@@ -129,13 +131,13 @@ echo "exit=$?"
 
 - 退出码：`0` 全流程结束（含研究判定）；`1` 有效性不满足（`INCOMPLETE` 或 `PENDING`）；`2` 启动前拒绝（参数不合法、运行名不合规或目录已存在、工作区不干净；`run` 与进入 GPU 阶段前的 `resume` 另外检查：可见显卡不足 4 张、任一卡被占用、端口被占；`preflight` 与 `s0` 不检查显卡与端口）；`3` 关键阶段在重试后仍失败、已停止并打包（原因见 `FAILED_*.txt`）；`4` S0 清点不过（未占卡，`S0_FAILED.txt` 列出每一项）。
 - 阶段完成标记在 `stages/<阶段>.json`（状态、起止时间、尝试次数、退出码、输出文件的 SHA-256）；`resume` 只跳过状态为 `DONE` 且输出散列一致的阶段，`RUNNING` 视为被中断、重做。
-- 失败原因写在 `FAILED_<阶段>.txt`：第一行是原因代码（如 `GPU_BUSY`、`DISK_LOW`、`MISSING_<项>`、`ENV_<项>`、`UNITTEST_FAIL`、`LENS_BIJECTION_FAIL`、`LENS_ROUNDTRIP_FAIL`、`IDENTITY_PARITY_FAIL`、`TOOL_PARITY_FAIL`、`TEMPLATE_PARITY_FAIL`、`REWARD_PARITY_FAIL`、`CONFIG_DIFF_FAIL`、`SMOKE_FAIL`、`OOM_AFTER_FALLBACK`、`HANG_TIMEOUT`、`NAN_LOSS`、`CKPT_MISSING`、`CONVERT_FAIL`、`SGLANG_START_FAIL`、`RETRIEVER_START_FAIL`、`RA_TOOLCOUNT_UNAVAILABLE`、`RA_TABLE_FAIL`、`LENS_TEXTS_SOURCE`、`LENS_TEXTS_MISMATCH`、`FIC_SAMPLE_SHORT`、`FIC_SPACE_SHORT`、`RESUME_CODE_MISMATCH`；其中 `LENS_BIJECTION_FAIL`、`LENS_ROUNDTRIP_FAIL`、`IDENTITY_PARITY_FAIL` 按自检失败的类别给），随后是一句话说明、尝试次数、每次的退出码与对应日志最后 200 行。
+- 失败原因写在 `FAILED_<阶段>.txt`：第一行是原因代码（如 `GPU_BUSY`、`DISK_LOW`、`MISSING_<项>`、`ENV_<项>`、`UNITTEST_FAIL`、`LENS_BIJECTION_FAIL`、`LENS_RENDER_FAIL`、`LENS_ROUNDTRIP_FAIL`、`IDENTITY_PARITY_FAIL`、`TOOL_PARITY_FAIL`、`TEMPLATE_PARITY_FAIL`、`REWARD_PARITY_FAIL`、`CONFIG_DIFF_FAIL`、`SMOKE_FAIL`、`OOM_AFTER_FALLBACK`、`HANG_TIMEOUT`、`NAN_LOSS`、`CKPT_MISSING`、`CONVERT_FAIL`、`SGLANG_START_FAIL`、`RETRIEVER_START_FAIL`、`RA_TOOLCOUNT_UNAVAILABLE`、`RA_TABLE_FAIL`、`LENS_TEXTS_SOURCE`、`LENS_TEXTS_MISMATCH`、`FIC_SAMPLE_SHORT`、`FIC_SPACE_SHORT`、`RESUME_CODE_MISMATCH`；其中 `LENS_BIJECTION_FAIL`、`LENS_RENDER_FAIL`、`LENS_ROUNDTRIP_FAIL`、`IDENTITY_PARITY_FAIL` 按自检失败的类别给，同时有几类时按此顺序取第一个），随后是一句话说明、尝试次数、每次的退出码与对应日志最后 200 行。
 - 研究判定以 `decision.json` 与 `STATUS.txt` 为准，判定规则只在冻结协议里，不在本指南里复述。
 
 ### 周一怎么看
 
-- `cat $KR_ROOT/kr-h1-v21-run1/STATUS.txt`：最上面三行是总判定、G-H1-1 判定、G-H1-2 判定与关键数字；下面是每个阶段的状态、起止、耗时、进度（如 `step 73/100`、`chunks 41/48`）与最近一次日志时间；最后是失败清单与下一步。
-- 有失败：`ls $KR_ROOT/kr-h1-v21-run1/FAILED_*.txt`。
+- `cat $KR_ROOT/kr-h1-v22-run1/STATUS.txt`：最上面三行是总判定、G-H1-1 判定、G-H1-2 判定与关键数字；下面是每个阶段的状态、起止、耗时、进度（如 `step 73/100`、`chunks 41/48`）与最近一次日志时间；最后是失败清单与下一步。
+- 有失败：`ls $KR_ROOT/kr-h1-v22-run1/FAILED_*.txt`。
 - 运行目录里还有 `progress.json`（同内容的机器可读版）、`g1/verdict.json`、`g2/verdict.json`、`decision.json`。
 
 ## 七、回传清单（纯 ASCII，粘进 Word，单块 ≤ 90 KB）
@@ -157,4 +159,4 @@ echo "exit=$?"
 ## 九、不要做
 
 - 不改任何协议参数；不只跑其中一部分（正式运行不用 `--stop-after`，也没有任何按时间中途停下的办法）；已得到研究判定的运行不重跑。
-- 不要在运行中拉起保活训练或检索服务；不要在同一 `DRZERO_DIR` 下并行跑 P0；不要在 `kr-h1-v2-run1` 或 v1 的运行目录上续跑。
+- 不要在运行中拉起保活训练或检索服务；不要在同一 `DRZERO_DIR` 下并行跑 P0；不要在 `kr-h1-v21-run1`、`kr-h1-v2-run1` 或 v1 的运行目录上续跑。

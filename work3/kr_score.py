@@ -1,9 +1,9 @@
-"""Teacher-side scoring of the knowledge-randomisation experiment (kr_h1_v2.1, sections 2.3 and 2.6): per-token log
+"""Teacher-side scoring of the knowledge-randomisation experiment (kr_h1_v2.2, sections 2.3 and 2.6): per-token log
 probabilities of a stored trajectory under a model (prompt_logprobs of one forward pass), the mean over each query
 span and over the generated text, the centring of query log-ratios and the AUROC. The pure part is standard library;
 vLLM is imported inside the worker only.
 
-Frozen protocol: research/protocols/kr_h1_v2.1.md (sections 2.3 and 2.6).
+Frozen protocol: research/protocols/kr_h1_v2.2.md (sections 2.3 and 2.6).
 """
 
 import argparse

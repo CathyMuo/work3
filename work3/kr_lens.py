@@ -1,4 +1,4 @@
-"""Consistent renaming lens of the knowledge-randomisation experiment (kr_h1_v2.1). Standard library only.
+"""Consistent renaming lens of the knowledge-randomisation experiment (kr_h1_v2.2). Standard library only.
 
 A lens renames every word of the name vocabulary V that occurs in a text (question, gold answers, shown passages)
 by a bijection chosen per world, and renames queries back before the real retriever sees them, so retrieval is
@@ -6,7 +6,7 @@ equivariant by construction. Two lenses: "fic" (every name of V maps one-to-one 
 fictional words, by an affine permutation of the global name order) and "shuf" (a fixed-point-free permutation
 inside buckets of real names). "none" is the identity lens.
 
-Frozen protocol: research/protocols/kr_h1_v2.1.md (section 2.4).
+Frozen protocol: research/protocols/kr_h1_v2.2.md (section 2.4).
 """
 
 import hashlib
@@ -14,8 +14,8 @@ import math
 import re
 import unicodedata
 
-PROTOCOL = "kr_h1_v2.1"
-SALT = "kr_h1_v1"  # literal prefix of every key and seed, kept from v1 so that v2.1 draws the same questions
+PROTOCOL = "kr_h1_v2.2"
+SALT = "kr_h1_v1"  # literal prefix of every key and seed, kept from v1 so that later versions draw the same questions
 WORD = re.compile(r"[^\W\d_]+")
 LENGTH_EDGES = (2, 4, 6, 8, 10, 13)  # bins 2-3, 4-5, 6-7, 8-9, 10-12, >=13 (shuffle buckets only)
 N_BINS = len(LENGTH_EDGES)
@@ -69,13 +69,24 @@ def shape_of(word):
     return "title"
 
 
+def render_ok(rendered, key):
+    """Section 2.4 (v2.2): a written form is valid when it is exactly one word of WORD and folds back to its key, so
+    that the reverse renaming takes it as one word and finds the key again."""
+    return WORD.fullmatch(rendered) is not None and rendered.casefold() == key
+
+
 def render(key, canonical, shape):
-    """The word `key` (casefolded) with the case shape of the occurrence it replaces."""
+    """The word `key` (casefolded) in the case shape of the occurrence it replaces (section 2.4, v2.2): the candidate
+    of that shape when it is valid, otherwise the canonical spelling, a corpus word that folds back to the key. The
+    candidates are the key itself (lower), its upper case (upper) and, for title, the canonical spelling, or the
+    capitalised key when the canonical spelling is all upper case."""
     if shape == "lower":
-        return key
-    if shape == "upper":
-        return key.upper()
-    return canonical
+        candidate = key
+    elif shape == "upper":
+        candidate = key.upper()
+    else:
+        candidate = canonical if shape_of(canonical) == "title" else key.capitalize()
+    return candidate if render_ok(candidate, key) else canonical
 
 
 def _coprime_multiplier(h, n):

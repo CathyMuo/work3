@@ -1,11 +1,11 @@
 """Readings, integer gates, bootstrap intervals and the verdicts of the knowledge-randomisation experiment
-(kr_h1_v2.1). Standard library only.
+(kr_h1_v2.2). Standard library only.
 
 Every gate is decided on integer sums and exact fractions: an item's EM is a multiple of 20 points (five rollouts), so
 the sums of rollout differences stay integers; the stratified bootstrap keeps every stratum size fixed, so a replicate
 is an integer sum with a constant denominator and the percentiles are taken on those integers.
 
-Frozen protocol: research/protocols/kr_h1_v2.1.md (sections 2.6 to 2.9, 3.6 to 3.9 and 4).
+Frozen protocol: research/protocols/kr_h1_v2.2.md (sections 2.6 to 2.9, 3.6 to 3.9 and 4).
 """
 
 import random

@@ -1,4 +1,4 @@
-"""Orchestrator of the knowledge-randomisation experiment (kr_h1_v2.1): fixed stage table, resumable stage markers,
+"""Orchestrator of the knowledge-randomisation experiment (kr_h1_v2.2): fixed stage table, resumable stage markers,
 retries, hang and out-of-memory handling, STATUS.txt and the ASCII return bundle. Standard
 library only; every GPU or training step runs as a subprocess of the stage code in `work3.kr_stages`.
 
@@ -10,7 +10,7 @@ library only; every GPU or training step runs as a subprocess of the stage code 
 Exit codes: 0 the whole flow ended, 1 a validity condition failed (INCOMPLETE or PENDING), 2 refused before the start,
 3 a critical stage still failed after its retries (the run stopped and was bundled), 4 S0 failed (no GPU used);
 >= 70 only for an abnormal end of the orchestrator itself. The last line printed is one JSON object.
-Guide: docs/factory/kr_h1.md; frozen protocol: research/protocols/kr_h1_v2.1.md.
+Guide: docs/factory/kr_h1.md; frozen protocol: research/protocols/kr_h1_v2.2.md.
 """
 
 import argparse
@@ -28,7 +28,7 @@ from pathlib import Path
 from work3 import kr_analysis
 from work3.rspo_bundle import PART_MAX, build, part_names, split
 
-PROTOCOL = "kr_h1_v2.1"
+PROTOCOL = "kr_h1_v2.2"
 REPO = Path(__file__).resolve().parents[1]
 RUN_ID = re.compile(r"kr-h1-[a-z0-9][a-z0-9-]{0,40}")
 EXIT_OK, EXIT_INVALID, EXIT_REFUSED, EXIT_STOPPED, EXIT_S0 = 0, 1, 2, 3, 4

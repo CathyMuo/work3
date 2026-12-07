@@ -1,4 +1,4 @@
-"""Name vocabulary V, the fictional pool F and their manifest (kr_h1_v2.1, section 2.4). Standard library with
+"""Name vocabulary V, the fictional pool F and their manifest (kr_h1_v2.2, section 2.4). Standard library with
 multiprocessing; scans the wiki-18 jsonl once. Pass or fail, the build writes `vocab.json` (the inventory of the
 scan, the capacity inequality and the void prefix) next to the tables.
 
@@ -7,7 +7,7 @@ scan, the capacity inequality and the void prefix) next to the tables.
 The fictional pool F avoids every word form of the corpus (W) and every word of the question and gold-answer texts
 that go through the lens (E, read from the --lens-items file), so X = W u E is excluded.
 
-Frozen protocol: research/protocols/kr_h1_v2.1.md (section 2.4).
+Frozen protocol: research/protocols/kr_h1_v2.2.md (section 2.4).
 """
 
 import argparse

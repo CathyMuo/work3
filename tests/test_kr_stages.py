@@ -94,7 +94,7 @@ class LensCheckTest(unittest.TestCase):
                  for i in range(10)]
         passages = [f'"{name}"\n{name} met {NAMES[(i + 3) % len(NAMES)]} in 1999.' for i, name in enumerate(NAMES)]
         problems = kr_stages.lenscheck(VOCAB, items, passages)
-        self.assertEqual(problems, {"bijection": [], "roundtrip": [], "identity": []})
+        self.assertEqual(problems, {"bijection": [], "render": [], "roundtrip": [], "identity": []})
 
     def test_a_broken_bijection_is_reported(self):
         vocab = make_vocab()[0]
