@@ -140,6 +140,12 @@ def write_chunk(path, rows):
     write_bytes(path, body + footer.encode("ascii"))
 
 
+def json_lines(text):
+    """The JSON values of a JSON Lines text. Lines end only at "\n": str.splitlines() also cuts at U+0085, U+2028 and
+    U+2029, which json.dumps(ensure_ascii=False) leaves unescaped inside strings (write_chunk writes that way)."""
+    return [json.loads(line) for line in text.split("\n") if line]
+
+
 def read_chunk(path):
     """The rows of a complete chunk, or None when the file is missing, cut short or altered."""
     path = Path(path)
@@ -156,7 +162,7 @@ def read_chunk(path):
     body = data[:cut]
     if not isinstance(footer, dict) or not footer.get("chunk_done") or footer.get("body_sha256") != sha256_bytes(body):
         return None
-    rows = [json.loads(line) for line in body.decode("utf-8").splitlines() if line]
+    rows = json_lines(body.decode("utf-8"))
     return rows if len(rows) == footer.get("rows") else None
 
 

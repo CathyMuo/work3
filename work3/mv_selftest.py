@@ -8,7 +8,7 @@ import shutil
 from pathlib import Path
 
 from work3 import mv_t0, mv_t1, mv_t3
-from work3.mv_core import EXIT_INVALID, EXIT_OK, EXIT_STOPPED, Infeasible, read_chunk, write_chunk
+from work3.mv_core import EXIT_INVALID, EXIT_OK, EXIT_STOPPED, Infeasible, json_lines, read_chunk, write_chunk
 from work3.mv_votes import mv_seed
 from work3.rspo_text import em_check
 
@@ -156,10 +156,8 @@ class FakeEnv:
                                                                    "qwen3": ["synthetic", {}]}}
 
     def t3_run(self, ctx, agent, units):
-        sample = {}
-        for line in (ctx.directory / "t3" / "sample.jsonl").read_text(encoding="utf-8").splitlines():
-            entry = json.loads(line)
-            sample[entry["item"]] = entry
+        sample = {entry["item"]: entry for entry in
+                  json_lines((ctx.directory / "t3" / "sample.jsonl").read_text(encoding="utf-8"))}
         for unit in units:
             if read_chunk(unit["path"]) is not None:
                 continue

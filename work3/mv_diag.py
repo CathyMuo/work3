@@ -30,7 +30,8 @@ from pathlib import Path
 from work3 import mv_t0, mv_t1, mv_t3
 from work3.mv_core import (EXIT_INPUTS, EXIT_INVALID, EXIT_OK, EXIT_REFUSED, EXIT_STOPPED, LIMITS, MIN_FREE_BYTES,
                            RUN_ID, Infeasible, InputsFailed, Refused, StageFailed, Stages, ascii_json, ascii_lines,
-                           code_fingerprint, disk_free, git_head, gpu_devices, gpu_refusals, read_chunk, read_json,
+                           code_fingerprint, disk_free, git_head, gpu_devices, gpu_refusals, json_lines, read_chunk,
+                           read_json,
                            reset_claims, run_root, sha256_file, spawn, utc_now, wait_processes, write_bundle,
                            write_failure, write_json, write_progress)
 from work3.mv_votes import PROTOCOL
@@ -378,7 +379,7 @@ STAGE_FUNCTIONS = {"t0": stage_t0, "t1": stage_t1, "t3": stage_t3}
 
 
 def load_lines(path):
-    return [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line]
+    return json_lines(Path(path).read_text(encoding="utf-8"))
 
 
 def adapter_files(path):
@@ -525,7 +526,7 @@ def finish(ctx, verdict, reason, code, started):
                 if name.endswith(".json"):
                     data = ascii_json(json.loads(data.decode("utf-8")))
                 elif not data.isascii():
-                    data = ascii_lines([json.loads(line) for line in data.decode("utf-8").splitlines() if line])
+                    data = ascii_lines(json_lines(data.decode("utf-8")))
                 sections.append((name, data))
         failures = sorted(directory.glob("FAILED_*.txt"))
         if failures:

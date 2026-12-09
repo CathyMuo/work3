@@ -19,7 +19,7 @@ from pathlib import Path
 
 from work3.continual_rlvr_data import (PARQUET_SHA, PROMPT_BOUND, SIZES, digest, last_box, normalize, prompt_ids,
                                        rational, score)
-from work3.mv_core import Infeasible, claim, read_chunk, write_chunk, write_json
+from work3.mv_core import Infeasible, claim, json_lines, read_chunk, write_chunk, write_json
 from work3.mv_votes import (bootstrap_interval, bootstrap_mean_interval, kappa, maj_monte_carlo, mc_seed, median,
                             mv_seed, number, pairwise_auc, pass_at_k, top_wrong)
 
@@ -489,8 +489,7 @@ def worker(args):
     plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
     if plan["rank"] != args.rank:
         raise ValueError(f"--rank {args.rank} differs from the plan's rank {plan['rank']}")
-    cases_by_id = {case["id"]: case for case in
-                   (json.loads(line) for line in Path(plan["cases"]).read_text(encoding="utf-8").splitlines() if line)}
+    cases_by_id = {case["id"]: case for case in json_lines(Path(plan["cases"]).read_text(encoding="utf-8"))}
     status = Path(plan["status"])
     done = 0
     write_json(status, {"rank": plan["rank"], "units_done": 0, "updated_at": int(time.time())})

@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
 
-from work3.mv_core import claim, read_chunk, write_chunk, write_json
+from work3.mv_core import claim, json_lines, read_chunk, write_chunk, write_json
 from work3.mv_t3_corrupt import (alias_patterns, foil_candidates, observation, pick_foil, replace, still_hits,
                                  user_content)
 from work3.mv_votes import mv_key, mv_seed, number
@@ -498,8 +498,7 @@ def worker(args):
     plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
     if plan["rank"] != args.rank:
         raise ValueError(f"--rank {args.rank} differs from the plan's rank {plan['rank']}")
-    sample = {entry["item"]: entry for entry in
-              (json.loads(line) for line in Path(plan["sample"]).read_text(encoding="utf-8").splitlines() if line)}
+    sample = {entry["item"]: entry for entry in json_lines(Path(plan["sample"]).read_text(encoding="utf-8"))}
     status = Path(plan["status"])
     done = 0
 
