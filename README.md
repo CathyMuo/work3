@@ -14,8 +14,9 @@
 
 - 历史方向为零数据自博弈搜索智能体。 [P1 诊断协议](research/protocols/P1_noise_diagnosis.md)
 - 基线：Dr. Zero（facebookresearch/drzero @ `98c4a6d`，verl 0.5 + SGLang）。
-- 历史多跳证据诊断见 [决策记录](research/DECISION_LOG.md)和[厂内回复 #15](docs/factory/REPLY_20261116_fb15.md)。
-- 家服实验：[Wikipedia 输入审计与冻结回放](docs/RSI_wikipedia_home.md)
+- 历史多跳证据诊断见[决策记录](research/DECISION_LOG.md)。
+- 家服实验 Wikipedia 输入审计与冻结回放已收束。
+- 2026-12-09 清理：已收束方向的运行入口、厂内指南、模块与单测从 main 删除（RSI / Wikipedia；Dr. Zero P0–P2 的指南、厂内回复与单测；放大差距；预算 RLVR；可验证反馈组合；决策检验；持续 RLVR 的入口），删除前的完整版本见提交 `3c1b1d0`；冻结协议与决策日志都保留。
 - 看板：`bash scripts/run_board.sh` → http://127.0.0.1:8766/（只读服务：研究说明 + 实时进度）
 - 目标：ICML 2027（纯方法论文）。
 
