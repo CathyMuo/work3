@@ -12,11 +12,35 @@ import unittest
 from pathlib import Path
 
 from work3 import stage_check
-from work3.board import parse_teardown, parse_timings
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "p0" / "run_p0.sh"
 NGPU = 4
+
+
+def parse_timings(path: Path) -> dict:
+    """Last entry per stage of timings.txt: `name seconds [exit_code end_epoch]`."""
+    out = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if len(parts) < 2 or not parts[1].isdigit():
+            continue
+        rc = int(parts[2]) if len(parts) >= 3 and parts[2].lstrip("-").isdigit() else None
+        end = float(parts[3]) if len(parts) >= 4 and parts[3].isdigit() else None
+        out[parts[0]] = {"seconds": int(parts[1]), "rc": rc, "end": end}
+    return out
+
+
+def parse_teardown(path: Path) -> dict:
+    """teardown_warnings.txt: `name exit_code what epoch`."""
+    out = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1].lstrip("-").isdigit():
+            out[parts[0]] = {"rc": int(parts[1]), "what": parts[2] if len(parts) >= 4 else ""}
+    return out
+
+
 try:
     import pandas as pd  # noqa: F401
     HAVE_PANDAS = True
@@ -172,20 +196,6 @@ class StageWrapperTest(unittest.TestCase):
 
     def timings(self):
         return parse_timings(self.out / "timings.txt")
-
-
-class EffectiveSecondsTest(unittest.TestCase):
-    def test_hung_stage_time_is_replaced_by_log_evidence(self):
-        from work3.board import effective_seconds
-        with tempfile.TemporaryDirectory() as d:
-            run = Path(d)
-            (run / "logs").mkdir()
-            (run / "logs/iter1_challenger.log").write_text(
-                "".join(f"step:{i} - critic/score/mean:0.5 - timing_s/step:500.0\n" for i in range(21, 51)))
-            row = {"name": "iter1_challenger", "state": "done", "seconds": 66706, "default_hours": 8.0}
-            self.assertEqual(effective_seconds(row, run), 50 * 500 + 600)
-            row["seconds"] = 30000                       # plausible: kept as recorded
-            self.assertEqual(effective_seconds(row, run), 30000)
 
 
 @unittest.skipUnless(HAVE_PANDAS, "pandas not installed")

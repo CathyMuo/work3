@@ -142,48 +142,28 @@
   ],
   "repository": "https://github.com/CathyMuo/work3 (public; renamed from work3_byd on 2026-11-06; method code public)",
   "frozen_gates": {
-    "FEEDBACK_PAIR": {
-      "file": "research/protocols/feedback_pair.md",
-      "rule": "384 eligible train and 384 eligible sealed tasks; >=5pp over strongest registered control, positive simultaneous clustered intervals and all-failure gain, and <=103% actual generation token cost."
+    "JIA_TEST_V1": {
+      "file": "research/protocols/jia_test_v1.md",
+      "G0": {
+        "G0-i": "可翻转集 ≥ 6%，且自助下界 ≥ 4%：50·n_F ≥ 3N；下标 250 的重抽计数 × 25 ≥ N（N = 2,000）",
+        "G0-ii": "SG ≥ 8 个点：Pass@16 − Maj@16 ≥ 8/100",
+        "G0-iii": "信号密度 ≥ 10%：n_nz ≥ 200（2,000 组）",
+        "feasibility": "计划轨迹全部完成；在上限内结束的轨迹中含非空 <answer> 的比例 ≥ 98%；输入齐全、散列正确",
+        "verdicts": "PASS_G0（三项全过，自动进入 G1）；FAIL_G0（甲收束）；UNTESTABLE_G0；INFEASIBLE_G0"
+      },
+      "G1": {
+        "G1-i": "Maj@5 提升 ≥ 1.5 个点，且配对自助下界 > 0：Σ_q d_q ≥ 0.015N（精确分数）；下标 250 的重抽均值 > 0（N = 2,000）",
+        "G1-ii": "贪心 EM 不劣于 1 个点：100·(e_B − e_A) ≥ −N",
+        "feasibility": "训练器清点与两臂冒烟通过；两臂跑满 100 步、无 NaN；评测中含非空 <answer> 的比例 ≥ 98%",
+        "verdicts": "PASS_G1；WEAK_G1（G1-ii 过且提升在 0.5–1.5 个点之间）；FAIL_G1；INVALID_G1；INFEASIBLE_G1"
+      }
     },
-    "BUDGET_RLVR_PAIRED_PILOT": {
-      "file": "research/protocols/budget_rlvr_paired_pilot.md",
-      "rule": "2048 complete rows, late rescue >= 5%, expected rollout token ratio <= 1.03, and RMSE at least 20% lower than the strongest comparator."
-    },
-    "DECISION_CHECK_B0": {
-      "file": "research/protocols/decision_check_b0.md",
-      "rule": "At least 100 qualified replayable training games, at least 3 types with 10 each, and 200 isolated heldout games."
-    },
-    "CONTINUAL_RLVR": {
-      "file": "research/protocols/continual_rlvr.md",
-      "rule": "C1 A +5pp, B initial pass@16 >= 20%, B loses 5pp with repeat agreement. C2 equal-budget stage-B +3pp, both seeds positive, A loss <= 1.5pp, cost and proxy gates."
-    },
-    "P0": {
-      "file": "research/protocols/P0_drzero_reproduction.md",
-      "rule": "iter-3 7-dataset average EM >= 0.306"
-    },
-    "P1": {
-      "file": "research/protocols/P1_noise_diagnosis.md",
-      "sha256": "4727861905cb818eb5b39eb2874c22e350fc89a4ffb7751e5b33e57c4e7b6322"
-    },
-    "P2": {
-      "file": "research/protocols/P2_ncp_pilot.md",
-      "rule": "A3(NCP)-A3(DrZero) >= 0.020 and A3(NCP)-A3(Beta) >= 0.010 and A3(NCP) >= A2(NCP); needs P0 PASS and P1 GO",
-      "status": "cancelled 2026-11-16 (P1 NO-GO)"
-    },
-    "P0_RETRIEVAL_DIAG": {
-      "file": "research/protocols/P0_retrieval_diagnosis.md",
-      "sha256": "13be447d4afcd7ce355ba3d63a539025d88e04758e9a0b9efcc26a77dfc9a80d"
-    },
-    "AMP_GAP_P0A": {
-      "file": "research/protocols/amp_gap_p0a.md",
-      "sha256": "1df3bd1e42f886482b5c6c2c014fd10a5119f0c99db75af04bc4ee2085da3461",
-      "rule": "1,000 MATH train problems (200/level), 8 samples per arm; GO if some high-budget arm and tau in {0.75,0.875} has >=100 confident problems at >=0.90 modal accuracy, a gap set (A_short<=0.5, A_high>=tau) of >=30 problems and >=10% share with >=0.85 accuracy and >=10pp over the R-Zero band (0.25<=A_short<=0.75), and infra<=1%."
-    },
-    "RSPO_DIAG_V1": {
-      "file": "research/protocols/rspo_diag_v1.md",
-      "sha256": "19f35b442fe91145c18e0e4852ed6e81a1f80e257eec2d22971bd449e863ea92",
-      "rule": "Search-R1 setting (NQ + HotpotQA train, E5 over wiki-18, top-3; no results read at freezing). PASS_TO_A4 iff all-wrong group share >= 0.30, near-miss share among matchable all-wrong groups >= 0.25 (at least 30 of them), and, against the seed-paired sigma=0 world, the share of all-wrong groups turned mixed rises by >= 0.05 while the mean reward of the other groups drops by <= 0.10. A4 (150-step GRPO): annealed arm >= +0.010 mean EM over 7 sets and not worse on at least 5. Final decision by 2026-12-12 (Beijing)."
+    "MV_DIAG_V1": {
+      "file": "research/protocols/mv_diag_v1.md",
+      "status": "已完成：T0 PASS_T0；T1 FAIL_T1；T3 FAIL_T3（读数见 experiment_results）",
+      "T0": "SG5 = pass@5 − Maj@5 ≥ 6/100：两臂中至少一个 100·(P − M) ≥ 6 × 2000（P：pass@5 的题数，M：Maj@5 得分和）",
+      "T1": "(i) 50·n_F ≥ 3 × 1000 且自助下界计数 × 25 ≥ 1000，并且 (ii) SG ≥ 8/100；否则 FAIL_T1",
+      "T3": "PASS_T3：5a ≥ 2n，且 20·a_L·n_H − 20·a_H·n_L ≤ 3·n_L·n_H（n 为 P1 分母，a 为采信数，L/H 为低/高把握三分位）；否则 FAIL_T3"
     }
   },
   "upstreams": {

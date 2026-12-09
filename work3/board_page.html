@@ -49,36 +49,9 @@ details { border-top:1px solid var(--line); padding:8px 0 2px; margin-top:10px; 
 .pt { font-weight:650; } .pw { font-size:12.5px; color:var(--mute); margin-top:4px; }
 .pr { font-size:13px; font-weight:650; margin-top:4px; } .pg { font-size:11.5px; color:var(--mute); margin-top:4px; border-top:1px dashed var(--line); padding-top:4px; }
 .pb { display:flex; align-items:center; gap:6px; margin:4px 0; font-size:12px; } .pb > span { width:64px; text-align:left; color:var(--mute); } .pb > em { font-style:normal; min-width:40px; text-align:right; }
-/* run card */
-.rh { display:flex; align-items:center; gap:12px; } .rh h2 { margin:0; }
 .overall { margin:12px 0 14px; } .ov { display:flex; gap:16px; align-items:baseline; flex-wrap:wrap; margin-top:6px; } .ov > b { font-size:22px; }
-.now { border-radius:10px; padding:12px 14px; margin-bottom:14px; background:var(--soft); border-left:4px solid var(--pend); }
-.now.running { background:var(--runbg); border-left-color:var(--run); } .now.stalled { background:var(--warnbg); border-left-color:var(--warn); }
-.now.failed { background:var(--badbg); border-left-color:var(--bad); } .now.done { background:var(--okbg); border-left-color:var(--ok); }
-.nt { font-size:15px; } .nx { color:var(--mute); margin:4px 0 8px; font-size:13px; }
-.nb { display:flex; align-items:center; gap:10px; margin:6px 0; } .nb > span { width:84px; color:var(--mute); font-size:12.5px; } .nb > em { font-style:normal; font-size:12.5px; min-width:150px; }
-.lanes { display:flex; flex-direction:column; gap:8px; }
-.lane { display:grid; grid-template-columns:64px 1fr 210px; align-items:center; gap:10px; }
-.lsum { font-size:12px; color:var(--mute); } .lsum b { color:var(--ink); }
-.segd { position:relative; padding:0 8px; font-size:11px; color:var(--mute); line-height:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.neta { font-size:14.5px; margin:2px 0 8px 94px; } .neta b { color:var(--run); }
-.nb.main em b { font-size:15px; }
-@media (max-width: 760px) { .neta { margin-left:0; } }
 .ptime { font-size:12.5px; margin-top:3px; color:var(--mute); }
 .gpu.hot { outline:2px solid var(--bad); }
-.ll { font-weight:650; font-size:13px; color:var(--mute); text-align:right; }
-.lbar { display:flex; gap:4px; }
-.seg { position:relative; height:50px; border-radius:8px; background:var(--pendbg); overflow:hidden; min-width:0; border:1px solid transparent; }
-.seg.running { border-color:var(--run); } .seg.stalled { border-color:var(--warn); } .seg.failed { border-color:var(--bad); background:var(--badbg); }
-.segfill { position:absolute; inset:0 auto 0 0; background:var(--okbg); }
-.seg.running .segfill, .seg.stalled .segfill { background:repeating-linear-gradient(45deg, var(--runbg), var(--runbg) 8px, rgba(36,89,214,.18) 8px, rgba(36,89,214,.18) 16px); }
-.segl { position:relative; padding:0 8px; line-height:30px; font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.seg.done .segl { color:var(--ok); } .seg.running .segl { color:var(--run); font-weight:600; } .seg.pending .segl { color:var(--mute); }
-.em { margin-left:6px; color:var(--ink); } .em.good { color:var(--ok); }
-.emrow { display:flex; gap:10px; flex-wrap:wrap; margin-top:14px; }
-.emc { flex:1; min-width:120px; background:var(--soft); border-radius:10px; padding:8px 12px; display:flex; flex-direction:column; }
-.emc span { font-size:12px; color:var(--mute); } .emc b { font-size:20px; } .emc em { font-style:normal; font-size:11.5px; color:var(--mute); }
-.emc.gate { background:var(--warnbg); }
 .gpus { display:grid; grid-template-columns:repeat(auto-fill, minmax(250px, 1fr)); gap:12px; }
 .gpu { background:var(--soft); border-radius:10px; padding:10px 12px; }
 .gl { display:grid; grid-template-columns:42px 1fr 108px; align-items:center; gap:8px; font-size:12px; margin-top:5px; }
@@ -86,22 +59,7 @@ details { border-top:1px solid var(--line); padding:8px 0 2px; margin-top:10px; 
 .meter { height:7px; background:var(--pendbg); border-radius:4px; overflow:hidden; } .meter i { display:block; height:100%; }
 .meter.u i { background:var(--run); } .meter.p i { background:var(--warn); } .meter.m i { background:var(--acc); }
 @media (max-width: 760px) { .road { grid-template-columns:1fr; gap:10px; } .ph { text-align:left; padding-left:44px; } .ph .dot { position:absolute; left:0; top:0; }
-  .ph::before { display:none; } .lane { grid-template-columns:1fr; } .ll { text-align:left; } .seg { height:auto; } .segl { line-height:1.4; padding:6px 8px; white-space:normal; } .lbar { flex-direction:column; } }
-/* curves */
-.ctl { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center; }
-.ctl select, .ctl button { border:1px solid var(--line); background:var(--card); color:var(--ink); padding:4px 8px; border-radius:6px; }
-.chips { display:flex; flex-wrap:wrap; gap:5px; margin:6px 0; }
-.chip { border:1px solid var(--line); border-radius:999px; padding:1px 9px; font-size:12px; cursor:pointer; background:var(--card); color:var(--ink); }
-.chip.on { border-color:var(--run); color:var(--run); background:var(--runbg); }
-.charts { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(420px,100%),1fr)); gap:12px; }
-.chart { position:relative; background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px 10px 6px; }
-.chart h3 { font-size:13px; margin:0 0 2px; font-weight:600; word-break:break-all; }
-.chart svg { width:100%; height:200px; display:block; }
-.chart .legend { font-size:11.5px; color:var(--mute); display:flex; flex-wrap:wrap; gap:4px 12px; }
-.chart .legend i { display:inline-block; width:10px; height:3px; margin-right:4px; vertical-align:middle; }
-.tip { position:absolute; pointer-events:none; background:var(--card); border:1px solid var(--line); border-radius:6px; padding:4px 7px; font-size:11.5px; box-shadow:0 2px 8px rgba(0,0,0,.12); white-space:nowrap; z-index:2; }
-.axis { fill:var(--mute); font-size:10px; } .gridl { stroke:var(--line); stroke-width:1; }
-.lnk { text-decoration:underline dotted; }
+  .ph::before { display:none; } }
 /* briefing */
 .brief { max-width:960px; margin:0 auto; }
 .brief .hero { background:linear-gradient(135deg, var(--runbg), var(--card)); border:1px solid var(--line); border-radius:16px; padding:28px 30px; margin-bottom:18px; }
@@ -142,71 +100,26 @@ details { border-top:1px solid var(--line); padding:8px 0 2px; margin-top:10px; 
 .brief .st small { color:var(--mute); font-size:12px; line-height:1.6; }
 .brief table.tl td:first-child { white-space:nowrap; color:var(--mute); width:120px; }
 @media (max-width: 760px) { .brief .cols, .brief .cols.eq, .brief .stepper { grid-template-columns:1fr; } .brief .hero h1 { font-size:21px; } main { padding:14px; } }
-/* stage timeline (answer-prior runs) */
-.apov { margin:4px 0 12px; } .apovt { display:flex; gap:6px 14px; flex-wrap:wrap; align-items:baseline; margin-bottom:6px; font-size:13px; }
-.apovt b { font-size:16px; } .apovt em { font-style:normal; color:var(--mute); }
-.apst { display:flex; flex-direction:column; gap:8px; }
-.aps { display:grid; grid-template-columns:minmax(230px, 1.25fr) 2fr 52px minmax(210px, 1.25fr); gap:10px; align-items:center; font-size:12.5px; }
-.aps .bar > i { background:var(--run); } .aps.done .bar > i { background:var(--ok); } .aps.failed .bar > i { background:var(--bad); }
-.aps.pending .apl { color:var(--mute); } .aps.running .apl { color:var(--run); font-weight:600; } .aps.failed .apl { color:var(--bad); } .aps.done .apl { color:var(--ok); }
-.apl em { font-style:normal; font-size:11px; border:1px solid var(--line); border-radius:999px; padding:0 6px; margin-left:4px; color:var(--mute); }
-.apn { text-align:right; font-variant-numeric:tabular-nums; } .apt { line-height:1.45; font-variant-numeric:tabular-nums; }
-@media (max-width: 760px) { .aps { grid-template-columns:1fr; } .apn { text-align:left; } }
 </style>
 </head>
 <body>
 <header>
-  <h1>Work 3 · 检索中的答案先验</h1>
-  <nav><button id="t-live">训练运行</button> <button id="t-wiki">实验运行</button> <button id="t-cur">训练曲线</button> <button id="t-brief" class="on">研究说明</button> <button id="t-res">项目记录</button></nav>
+  <h1>Work 3 · ICML 2027 方法论文</h1>
+  <nav><button id="t-live">研究路线</button> <button id="t-brief" class="on">研究说明</button> <button id="t-res">项目记录</button></nav>
   <span class="mute" id="upd"></span>
 </header>
 <main>
   <section id="live" hidden></section>
-  <section id="wiki" hidden><div id="wiki-history" aria-live="polite">正在读取实验运行…</div></section>
-  <section id="cur" hidden>
-    <div class="card">
-      <div class="ctl">
-        <label>运行 <select id="c-run"></select></label>
-        <label>阶段 <select id="c-stage"></select></label>
-        <label><input type="checkbox" id="c-cmp"> <span id="c-cmp-l">叠加三轮对比</span></label>
-        <label>平滑 <select id="c-smooth"><option value="0">无</option><option value="0.6">0.6</option><option value="0.8">0.8</option><option value="0.9">0.9</option></select></label>
-        <button id="c-def">常用指标</button> <button id="c-val">验证 EM</button> <button id="c-time">耗时 / 吞吐</button> <button id="c-none">清空</button>
-        <span class="mute" id="c-info"></span>
-      </div>
-      <div id="c-groups"></div>
-    </div>
-    <div class="charts" id="c-charts"></div>
-    <div class="card" id="c-eval" hidden><h2>评测 EM（各轮、各数据集；完整 51,713 题）</h2><div class="charts" id="c-eval-charts"></div></div>
-    <div class="card" id="c-reward" hidden><h2>P2 出题奖励日志（每步一次）</h2><div class="charts" id="c-reward-charts"></div></div>
-    <div class="card"><h2>GPU 与检索服务历史（看板启动后每 10 秒采样，保留 6 小时）</h2><div class="charts" id="c-hist"></div></div>
-  </section>
   <section id="brief">
     <article class="brief" id="brief-body">加载中…</article>
-    <div id="wiki-progress" aria-live="polite"></div>
   </section>
   <section id="res" hidden></section>
 </main>
 <script>
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const STATE = {done:"✓ 完成", running:"⟳ 进行中", failed:"✗ 失败", stalled:"⚠ 长时间无输出", pending:"○ 待运行"};
-const hms = s => { if (s == null) return "—"; s = Math.round(s); const h = Math.floor(s/3600), m = Math.floor(s%3600/60);
-  return h ? `${h} 小时 ${m} 分` : `${m} 分 ${s%60} 秒`; };
-const pct = x => x == null ? "—" : (x*100).toFixed(1) + "%";
-let openLog = null;
-
-// tqdm info "01:48:53<4:23:56, 452.46s/it" -> remaining seconds (also "1 day, 2:03:04")
-function tqdmLeft(info) {
-  const m = /<\s*([^,\]]+)/.exec(info || ""); if (!m) return null;
-  let s = m[1].trim(), days = 0; const d = /^(\d+)\s+days?,\s*(.*)$/.exec(s); if (d) { days = +d[1]; s = d[2]; }
-  if (!/^\d+(:\d+){0,2}$/.test(s)) return null;
-  return days * 86400 + s.split(":").reduce((a, p) => a * 60 + +p, 0);
-}
-const hshort = s => { if (s == null) return "—"; s = Math.max(0, Math.round(s)); if (s < 30) return "0"; return s >= 3600 ? (s / 3600).toFixed(1) + " 小时" : Math.max(1, Math.round(s / 60)) + " 分"; };
-const clock = t => { const d = new Date(t * 1000); return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 const ICON = {done: "✓", running: "⟳", failed: "✗", stalled: "⚠", pending: "○"};
 
-const days = s => s >= 86400 ? `（约 ${(s / 86400).toFixed(1)} 天）` : "";
 // Every number and text of the roadmap comes from research/STATE.json (phases, timeline); missing fields read 待定.
 const pbar = (label, value, text, thin) => `<div class="pb">${label ? `<span>${esc(label)}</span>` : ""}<div class="bar${thin ? " thin" : ""}"><i style="width:${value ?? 0}%"></i></div><em>${esc(text)}</em></div>`;
 function roadmapCard(rm) {
@@ -237,7 +150,7 @@ function gpuStrip(g) {
   if (!g) return `<div class="card"><h2>GPU</h2><p class="mute">nvidia-smi 不可用</p></div>`;
   const meter = (v, max, cls) => `<div class="meter ${cls}"><i style="width:${Math.min(100, (v ?? 0) / (max || 1) * 100).toFixed(1)}%"></i></div>`;
   const hot = g.filter(x => x.mem_used != null && x.mem_total && x.mem_used / x.mem_total > 0.93);
-  return `<div class="card"><h2>GPU <span class="mute">（每 8 秒刷新；历史曲线见“训练曲线”页）</span></h2>` +
+  return `<div class="card"><h2>GPU <span class="mute">（每 8 秒刷新）</span></h2>` +
     (hot.length ? `<p class="failed small">⚠ GPU ${hot.map(x => x.index).join("、")} 显存超过 93%，接近上限（训练有 OOM 风险）。</p>` : "") +
     `<div class="gpus">` + g.map(x => `
     <div class="gpu${x.mem_used != null && x.mem_total && x.mem_used / x.mem_total > 0.93 ? " hot" : ""}"><b>GPU ${esc(x.index)}</b> <span class="mute">${esc(x.name)}</span>
@@ -248,129 +161,14 @@ function gpuStrip(g) {
     <p class="mute small">怎么看：反向传播时 450–560 W、利用率 90% 以上属正常；rollout 尾段只剩少数长轨迹在“生成→检索”间等待，功率 100–150 W、利用率接近 0 也属正常。如果 rollout 前段利用率也长期低于 30%，请反馈。</p></div>`;
 }
 
-function lanesHtml(r) {
-  return `<div class="lanes">` + r.lanes.map(l => {
-    const total = l.segments.reduce((a, s) => a + Math.max(s.est_seconds, 1), 0);
-    return `<div class="lane"><div class="ll">${esc(l.label)}</div><div class="lbar">` + l.segments.map(s => {
-      const w = Math.max(14, s.est_seconds / total * 100);
-      const fill = s.state === "done" ? 100 : (s.state === "pending" ? 0 : Math.max(3, s.fraction * 100));
-      const em = s.em != null ? `<b class="em ${s.em >= r.threshold ? "good" : ""}">EM ${s.em.toFixed(3)}</b>` : "";
-      const tip = `${s.label}：${({done: "已完成", running: "进行中", stalled: "长时间无输出", failed: "失败", pending: "待运行"})[s.state]}` +
-        (s.seconds ? `，用时 ${hms(s.seconds)}` : `，预计 ${hms(s.est_seconds)}`);
-      const dur = s.state === "done" && s.seconds ? `用时 ${hshort(s.seconds)}`
-        : s.state === "pending" ? `约 ${hshort(s.est_seconds)}` : `剩 ${hshort(s.est_seconds * (1 - s.fraction))}`;
-      return `<div class="seg ${s.state}" style="flex:${w}" title="${esc(tip)}"><div class="segfill" style="width:${fill.toFixed(1)}%"></div>
-        <div class="segl">${ICON[s.state]} ${esc(s.label)}${s.state === "running" ? " " + Math.round(s.fraction * 100) + "%" : ""} ${em}</div>
-        <div class="segd">${esc(dur)}</div></div>`;
-    }).join("") + `</div><div class="lsum">${l.remaining_seconds > 0
-        ? `共约 ${hshort(l.est_seconds)} · 已完成 ${hshort(l.done_seconds)} · <b>剩 ${hshort(l.remaining_seconds)}</b>`
-        : `<span class="done">✓ 本段完成</span>`}</div></div>`;
-  }).join("") + `</div>`;
-}
-
-// P1 pool: questions done, lucky re-runs, and the k histogram so far (k = successes out of 5)
-function p1Stats(p) {
-  const k = p.k_hist || {}, n = Object.values(k).reduce((a, b) => a + b, 0) || 1;
-  return `<div class="small">题目 ${p.questions} / ${p.drawn || "—"}，运气重测 ${p.lucky} / ${p.lucky_total}。` +
-    `解题成功次数 k 的分布：` + Object.entries(k).map(([kk, c]) => `k=${kk} <b>${c}</b>（${Math.round(c / n * 100)}%）`).join("，") +
-    `<span class="mute">；判定需要 k=1 和 k=3–4 各至少 60 题</span></div>`;
-}
-
-function nowBox(r) {
-  const c = r.current;
-  if (!c) {
-    if (r.stages.every(s => s.state === "done")) return `<div class="now done"><b>全部完成。</b></div>`;
-    return `<div class="now idle">当前没有正在运行的步骤${r.started ? "（可能在两个命令之间，或已手动停止）" : "，尚未开始"}。</div>`;
-  }
-  let h = `<div class="now ${c.state}"><div class="nt">${ICON[c.state]} 正在进行：<b>${esc(c.label)}</b>` +
-    (c.state === "stalled" ? ` <span class="ps stalled">日志 ${hms(c.idle_seconds)} 没有更新，请检查</span>` :
-     c.idle_seconds != null ? ` <span class="mute">日志 ${hms(c.idle_seconds)} 前更新</span>` : "") + `</div>`;
-  // Remaining time of this step: from the board backend, or (older backend) from tqdm's own
-  // "elapsed<remaining" text of the training / progress bar.
-  const tp = (c.bars || {})["Training Progress"];
-  const anyBar = tp || Object.entries(c.bars || {}).filter(([k]) => !/Rollout/.test(k)).map(([, b]) => b)[0];
-  let left = c.stage_remaining_seconds, basis = c.eta_basis;
-  if (left == null && anyBar) { const s = anyBar.remaining_s ?? tqdmLeft(anyBar.info); if (s != null) { left = s; basis = "按进度条的当前速度估计"; } }
-  const finish = c.stage_finish_at ?? (left != null ? Date.now() / 1000 + left : null);
-  if (c.explain) h += `<div class="nx">${esc(c.explain)}</div>`;
-  if (c.fraction != null || left != null) {
-    const pctv = c.fraction != null ? c.fraction : (anyBar ? anyBar.n / anyBar.total : 0);
-    const steps = c.progress_text || (c.steps_total ? `训练第 ${c.steps_done} / ${c.steps_total} 步` : (anyBar ? `${anyBar.n} / ${anyBar.total}` : ""));
-    h += `<div class="nb main"><span>本步骤进度</span><div class="bar"><i style="width:${(pctv * 100).toFixed(1)}%"></i></div>
-      <em><b>${Math.round(pctv * 100)}%</b>${steps ? `（${steps}）` : ""}</em></div>`;
-    h += `<div class="neta">${left != null ? `⏱ 本步骤预计还需 <b>${hms(left)}</b>，约 <b>${clock(finish)}</b> 完成` : "⏱ 本步骤剩余时间暂时无法估计"}` +
-         (c.elapsed_seconds != null ? `<span class="mute small">（已用 ${hms(c.elapsed_seconds)}）</span>` : "") +
-         (basis ? ` <span class="mute small">${esc(basis)}${/challenger/.test(c.stage) ? "；出题者后期每步会越来越慢" : ""}</span>` : "") + `</div>`;
-  }
-  if (c.p1) h += p1Stats(c.p1);
-  if (c.kind === "train") h += `<div class="mute small">训练指标曲线：见“训练曲线”页（选择本运行和本阶段）。</div>`;
-  const ro = Object.entries(c.bars || {}).find(([k]) => /Rollout/.test(k));
-  if (ro) {
-    const rl = ro[1].remaining_s ?? tqdmLeft(ro[1].info);
-    h += `<div class="nb"><span>本步内采样</span><div class="bar thin"><i style="width:${ro[1].pct}%"></i></div><em>${ro[1].n} / ${ro[1].total}${rl != null ? `，这一批还需约 ${hms(rl)}` : ""}</em></div>`;
-  }
-  const ls = c.last_step;
-  if (ls && ls["critic/score/mean"] != null) h += `<div class="mute small">最近一步：平均得分 ${fmt(ls["critic/score/mean"])}${ls["timing_s/step"] != null ? `，每步 ${hms(ls["timing_s/step"])}` : ""}${ls["response_length/mean"] != null ? `，平均回答长度 ${Math.round(ls["response_length/mean"])} token` : ""}</div>`;
-  return h + `</div>`;
-}
-
-function runCard(r) {
-  if (!r.exists) return "";
-  const pctAll = Math.round(r.overall_fraction * 100);
-  let h = `<div class="card run"><div class="rh"><h2>${esc(r.title)}</h2>`;
-  if (r.summary) { const v = r.summary.verdict; h += `<span class="ps ${v === "PASS" || v === "GO" ? "done" : v === "INVALID" ? "stalled" : "failed"}">判定：${esc(v)}</span>`; }
-  h += `</div><div class="overall"><div class="bar big"><i style="width:${pctAll}%"></i></div><div class="ov"><b>${pctAll}%</b>` +
-       (r.started && r.eta_seconds > 0 ? `<span>整个${r.kind === "ablate" ? "消融" : esc(r.title.split(" ")[0])}还需约 <b>${hms(r.eta_seconds)}</b>${days(r.eta_seconds)}，预计 <b>${clock(r.finish_at)}</b> 完成</span>`
-        : r.started ? `<span>已完成</span>` : `<span>尚未开始，预计需 ${hms(r.est_total_seconds)}</span>`) +
-       `<span class="mute small">按已完成步骤的实测耗时估计</span></div></div>`;
-  h += nowBox(r) + lanesHtml(r);
-  if (r.teardown_warnings && r.teardown_warnings.length) {
-    h += `<p class="small stalled">⚠ ${r.teardown_warnings.length} 个步骤在产物完整写完之后、进程退出时报错（` +
-         r.teardown_warnings.map(w => `${esc(w.label)}：退出码 ${w.rc}${w.at ? "，" + clock(w.at) : ""}`).join("；") +
-         `）。产物已逐项检查完整，流程已自动继续，不影响结果。</p>`;
-  }
-  if (r.kind === "p1") for (const [name, p] of Object.entries(r.p1_pools || {}))
-    if (!(r.current && r.current.stage === name)) h += `<div class="small"><b>${esc(name)}</b>：` + p1Stats(p) + `</div>`;
-  if (r.kind === "ablate" && r.evals && Object.keys(r.evals).length) {
-    h += `<div class="emrow">` + Object.entries(r.evals).map(([m, e]) => `<div class="emc"><span>${m.replace("micro", "微批次 ")}</span><b>${e && e.average != null ? e.average.toFixed(3) : "—"}</b><em>P0 第 3 轮 0.307（微批次 1）</em></div>`).join("") + `</div>` +
-         (r.ablate_done ? `<p class="small">对比结果：<code>work3_p0/p0_diag_ablate.json</code>（判定规则见 DECISION_LOG 2026-11-13 (b)）。</p>` : "");
-  }
-  if (r.kind === "p0" && r.evals && Object.keys(r.evals).length) {
-    h += `<div class="emrow">` + Object.entries(r.evals).map(([t, e]) => `<div class="emc"><span>${t === "0" ? "基座模型" : "第 " + t + " 轮"}</span><b>${e && e.average != null ? e.average.toFixed(3) : "—"}</b><em>论文 ${({"0": "—", "1": "0.304", "2": "0.319", "3": "0.326"})[t]}</em></div>`).join("") +
-         `<div class="emc gate"><span>P0 门槛（第 3 轮）</span><b>≥ ${r.threshold}</b><em>论文 0.326 − 2 pp</em></div></div>`;
-  }
-  const e = r.errors, uf = Object.entries(e.undefined_function_names || {}).map(([k, v]) => `${esc(k)}×${v}`).join("，");
-  const warn = e.traceback + e.failed + e.oom;
-  h += `<details><summary>详情：全部子步骤、检索服务、告警（${warn ? `<span class="failed">${warn} 条</span>` : "无"}）、最新日志</summary>`;
-  h += `<table class="small"><tr><th>子步骤</th><th>状态</th><th>用时 / 预计</th></tr>` + r.stages.map(s => `<tr><td>${esc(s.label)} <span class="mute">${esc(s.name)}</span></td><td class="${s.state}">${ICON[s.state]} ${({done: "完成", running: "进行中", stalled: "无输出", failed: "失败", pending: "待运行"})[s.state]}${s.warning ? ` <span class="stalled" title="退出码 ${s.warning.rc}，产物完整">⚠ 收尾报错</span>` : ""}</td><td>${s.seconds ? hms(s.seconds) : "预计 " + hms(s.est_seconds)}</td></tr>`).join("") + `</table>`;
-  if (r.retriever) { const q = r.retriever; h += `<p class="small">检索服务（近 ${q.window_seconds}s）：${q.requests_per_second} 次/秒；含排队 p50 ${q.p50_ms ?? "—"} / p95 ${q.p95_ms ?? "—"} ms；` +
-    (q.p50_ms_low_load != null ? `低负载处理时间 p50 ${q.p50_ms_low_load} / p95 ${q.p95_ms_low_load} ms；` : "") + `进行中 ${q.in_flight}，错误 ${q.errors_in_window}</p>`; }
-  const pc = Object.entries(r.pool_checks || {}); if (pc.length) h += `<p class="small">题池检查：` + pc.map(([k, ok]) => `${esc(k)} ${ok ? "✓" : "✗"}`).join("，") + `</p>`;
-  h += `<p class="small">告警：Traceback ${e.traceback}，FAILED ${e.failed}，显存不足 ${e.oom}，工具名写错 ${e.undefined_function}${uf ? "（" + uf + "）" : ""}</p>`;
-  if (e.last_lines && e.last_lines.length) h += `<pre>${esc(e.last_lines.join("\n"))}</pre>`;
-  h += `<details ${openLog === r.id ? "open" : ""} data-log="${esc(r.id)}"><summary>最新日志（最后 80 行）</summary><pre id="log-${esc(r.id)}">点开后加载…</pre></details>`;
-  return h + `</details></div>`;
-}
-
-async function refreshLog(id) {
-  try { const t = await (await fetch("/api/log?run=" + encodeURIComponent(id))).json();
-    const el = document.getElementById("log-" + id); if (el) el.textContent = (t.file ? "[" + t.file + "]\n" : "") + t.lines.join("\n"); } catch (e) {}
-}
-
+// There are no run cards: the live tab shows the roadmap, 当前无运行卡 and the GPU strip.
 async function tick() {
   try {
     const s = await (await fetch("/api/state")).json();
-    const keepOpen = [...document.querySelectorAll("#live details[open]")].map(d => d.querySelector("summary").textContent);
     let h = roadmapCard(s.roadmap);
-    const shown = s.runs.filter(r => r.exists && (r.started || r.id === "p0"));
-    h += shown.length ? shown.map(runCard).join("") : `<div class="card mute">还没有找到运行目录。请设置 DRZERO_DIR（以及 P2 的 ARM_ROOT）后重启看板。</div>`;
+    h += (s.runs || []).length ? "" : `<div class="card mute">当前无运行卡。</div>`;
     h += gpuStrip(s.gpus);
     $("#live").innerHTML = h;
-    document.querySelectorAll("#live details").forEach(d => { if (keepOpen.includes(d.querySelector("summary").textContent)) d.open = true; });
-    document.querySelectorAll("details[data-log]").forEach(d => {
-      d.addEventListener("toggle", () => { if (d.open) { openLog = d.dataset.log; refreshLog(openLog); } else if (openLog === d.dataset.log) openLog = null; });
-    });
-    if (openLog) refreshLog(openLog);
     $("#upd").textContent = "更新于 " + new Date(s.now * 1000).toLocaleTimeString();
   } catch (e) { $("#upd").textContent = "读取失败：" + e; }
 }
@@ -396,308 +194,6 @@ async function loadBriefing() {
   }
 }
 
-const wikiPhases = {audit:"W0 输入审计", prepare:"W1 历史重建", preflight:"W1 启动检查",
-  smoke:"GPU 冒烟", replay:"W1 完整回放", w2a_prepare:"W2a 准备", w2a:"W2a 单查询取证",
-  w2_contract_prepare:"查询归因准备", w2_contract:"查询格式与取证诊断",
-  w2_budget_prepare:"预算与线索准备", w2_budget:"预算与线索对照",
-  w2_answer_prepare:"实际检索返回准备", w2_answer:"真实返回冻结作答",
-  w3_candidates_prepare:"独立页面样本与候选准备", w3_candidates:"候选单查询筛查",
-  w3_candidate_audit_prepare:"W3b 语料缺句与标题排名", w3_candidate_audit:"W3b 同标题查询归因",
-  w3_coverage_audit_prepare:"W3c 跨段与异标题证据核查", w3_coverage_audit:"W3c 逐缺失页检索探针",
-  w4_repair_pool_prepare:"W4a 构造可修复状态", w4_repair_pool:"W4a 验证真实检索动作",
-  w4_repair_audit:"W4b 人物证据与筛选条件审计",
-  w4_repair_answer_prepare:"W4c 冻结作答准备", w4_repair_answer:"W4c 五臂同题作答回放",
-  w5_natural_prepare:"W5a 冻结独立支持页的自然题", w5_natural:"W5a 自然题单查询检验",
-  w5_natural_query_prepare:"W5b 冻结查询提示准备", w5_natural_query:"W5b 单次自由查询与取证",
-  w6_action_pilot_prepare:"W6a 隔离训练与评估页", w6_action_pilot:"W6a 验证训练动作和自然题基线",
-  w6_action_train_prepare:"W6b 短训输入复核", w6_action_train:"W6b 正例与配对短训",
-  w6_overnight_prepare:"W6b 四卡 扩充真实动作对", w6_overnight:"W6b 四卡 两种子同预算对照",
-  w6_query_diagnosis:"W6c 离线复核取证失败", w7_two_query:"W7a 两次查询同预算复核",
-  w7_live_prepare:"W7b 锁定新支持页", w7_live:"W7b 实时取证与作答",
-  switch_prepare:"正式方法 真实索引构造配对", switch:"正式方法 四卡训练对照",
-  switch_transfer_prepare:"复用已核验的取证配对", switch_transfer:"四卡训练与自然题查询重排",
-  w7_gap:"缺失事实补查 同预算对照", w7_reader:"固定检索后的证据呈现对照",
-  w7_bridge:"同预算跨页证据选择", feedback_lock:"1. 冻结输入与留出题",
-  feedback_prepare:"2. 生成双监督样本", feedback_mechanism:"3. 检查点 × 监督四臂",
-  feedback_pilot:"4. 动态分配与静态对照", feedback_confirm:"5. 独立自然题确认",
-  continual_smoke:"四卡冒烟", continual_necessity:"C1 · 后续任务成功覆盖", continual_method:"C2 · 方法对照",
-  decision_check:"B0 · 检查动作可重放性预检", budget_rlvr:"预算受限 RLVR · 同前缀两分支试点",
-  pair_repair:"可验证反馈组合 · 四格修复", amp_gap:"放大差距 P0a · 高低预算一致性校准",
-  answer_prior_prepare:"答案先验检验 · 扫描 wiki-18 与 PopQA", answer_prior:"答案先验检验 · 三项去留读数",
-  claim_cert:"方案 B · 补检索发证首个实验"};
-const wikiDetails = {checking_inputs:"核对原 P0 输入", hashing_checkpoint:"核对模型文件",
-  scanning_caches:"检查各轮缓存中的真实检索段落",
-  scanning_title_catalog:"核对原 Wikipedia 语料的可见标题",
-  scanning_candidate_evidence:"核对原语料中的标题和缺失支持句",
-  scanning_coverage_alternatives:"扫描原语料中的跨段和异标题句子",
-  scanning_repair_sources:"扫描索引原语料中的关系页",
-  verifying_repair_actions:"核对正负动作的真实返回",
-  scanning_repair_people:"核对已查人物在原语料中的标题与出生证据",
-  preparing_repair_answers:"核验页面拆分并冻结五组提示",
-  preparing_natural_query:"核验 W5a 结果并准备可见历史提示",
-  preparing_action_training:"核验 W6a 隔离与真实检索见证",
-  scoring_action_reference:"计算同一冻结参考模型的动作分数",
-  training_action_pilot:"按固定预算更新查询适配器",
-  evaluating_action_pilot:"在独立自然题上执行单查评估",
-  waiting_overnight_workers:"等待四张卡达到同一评估检查点",
-  diagnosing_cached_queries:"复核已保存的查询和真实检索返回",
-  evaluating_live_follow_up:"执行首查与补查并比较最终作答",
-  evaluating_missing_fact_queries:"比较直接生成和面向缺失事实的补查",
-  comparing_reader_evidence:"比较整段、片段和已取得的参考证据",
-  comparing_linked_evidence:"比较独立片段与成对片段的证据保留和作答",
-  mining_two_fact_questions:"从固定语料挖掘双事实问题",
-  verifying_two_fact_queries:"用实际 top-3 核验配对收益",
-  gating_on_frozen_reader:"核验新增证据能否使同一读者答对",
-  training_evidence_switch:"等待两种训练目标各两个种子完成",
-  checking_history:"检查对话边界和证据对照", checking_checkpoint:"校验权重散列",
-  loading_solver:"加载第三轮解题器", generating:"生成并评分",
-  checking_retriever:"复查原 P0 检索服务", querying_wikipedia:"查询固定 Wikipedia 索引",
-  generating_queries:"生成历史查询对照", waiting_native_workers:"等待原生查询副本",
-  waiting_answer_workers:"等待作答副本", scoring_answers:"按冻结规则评估答案",
-  retriever_parity:"检索服务未复现原轨迹的返回",
-  smoke_required:"等待相同运行配置的四题冒烟",
-  insufficient_candidates:"W0 候选数未达到门槛",
-  insufficient_pairs:"有效准备对数未达到完整回放门槛", FileNotFoundError:"缺少输入文件，请看启动终端",
-  ValueError:"输入校验失败，请看启动终端", RuntimeError:"运行失败，请看启动终端",
-  feedback_setup:"读取冻结协议与输入", feedback_split:"冻结互斥的支持页分组",
-  feedback_import_v1:"核验并复用 v1 的锁定输入",
-  feedback_prepare_screen:"512 源页短筛", feedback_prepare_tail:"处理剩余冻结源页",
-  feedback_screen_no_go:"短筛未达标，结束数据准备",
-  feedback_scan:"扫描原 Wikipedia 快照并采样源页", feedback_models:"核对模型与检索版本",
-  feedback_cache_schedule:"缓存调度题的真实首查", feedback_cache_development:"缓存开发题首查",
-  feedback_cache_confirmation:"缓存封存确认题首查", feedback_workers:"四卡任务",
-  feedback_loading:"加载检查点", feedback_generating:"生成题目并核验证据",
-  feedback_probe_search:"短更新 · 搜索监督", feedback_probe_read:"短更新 · 阅读监督",
-  feedback_score_search:"评估搜索更新", feedback_score_read:"评估阅读更新",
-  feedback_fixed_probe_budget:"固定对照训练", feedback_score_fixed:"匹配对照验证预算",
-  feedback_continuation:"继续训练", feedback_development:"开发集真实检索及作答",
-  feedback_confirm:"独立确认 · 真实检索及作答",
-  feedback_go:"通过冻结门槛", feedback_no_go:"未达标，终止后续阶段",
-  feedback_deadline:"达到阶段时间上限，结束实验", feedback_infra:"执行错误，检查本地 worker 日志",
-  continual_loading:"核对数据并加载四卡模型", continual_train_a:"训练数学任务 A",
-  continual_train_b:"训练指令任务 B", continual_eval_a:"自由采样评估数学题（第 1 卡）",
-  continual_eval_b:"自由采样评估指令题（第 1 卡）", continual_anchor_bank:"校验成功前缀与续写（第 1 卡）",
-  continual_incomplete:"运行未完成，查看终端和 incomplete.json",
-  continual_go:"达到当前阶段门槛", continual_no_go:"未达到当前阶段门槛",
-  decision_check_inputs:"核对离线训练任务和封存切分", decision_check_replay:"逐游戏重放并测两个分支",
-  decision_check_go:"可重放状态达到门槛", decision_check_no_go:"可重放状态未达到门槛",
-  decision_check_incomplete:"预检未完成，查看终端和 incomplete.json",
-  decision_check_archived:"中断运行已归档，保留已完成的游戏结果",
-  budget_rlvr_preflight:"核对冻结模型、题目与依赖", budget_rlvr_sampling:"四卡采样并比对短答和长续写",
-  budget_rlvr_comparing:"按题交叉拟合并核对同成本误差", budget_rlvr_pass:"四卡分叉冒烟通过",
-  budget_rlvr_go:"达到试点冻结门槛", budget_rlvr_no_go:"试点未达到冻结门槛",
-  budget_rlvr_incomplete:"试点未完成，查看分卡日志和 incomplete.json",
-  pair_source:"读取固定数据分片", pair_references:"执行参考程序并核对反馈与评分用例",
-  pair_preflight:"校验离线数据、模型和执行器", pair_initial:"四卡采集真实首答和反馈结果",
-  pair_repair:"四卡生成并独立判分", pair_analyze:"拟合选择器并比较封存结果",
-  pair_ready:"数据准备完成", pair_pass:"四格冒烟通过", pair_go:"达到首筛门槛",
-  pair_data_no_go:"真实失败配对或数据量未达门槛", pair_no_go:"未达到方法门槛",
-  pair_incomparable:"预算读数失配", pair_incomplete:"运行中断，查看分卡日志",
-  amp_preflight:"沙箱预检、核对数据与模型", amp_generating:"四卡生成五组预算并执行程序",
-  amp_analyze:"计算一致率、校准与放大差距", amp_pass:"冒烟通过", amp_fail:"冒烟未通过",
-  amp_go:"达到 P0a 冻结门槛", amp_no_go:"未达到 P0a 冻结门槛", amp_incomplete:"运行中断，查看 worker 日志",
-  answer_prior_scanning:"扫描语料：行偏移、BM25 倒排与主题页段落", answer_prior_ready:"语料准备完成",
-  answer_prior_fail:"未通过检查，查看汇总", answer_prior_preflight:"核对准备产物、模型与冒烟",
-  answer_prior_knownness:"四卡闭卷作答，划分知道 / 记错 / 不知道", answer_prior_encode_e5:"四卡编码语料并检索（E5）",
-  answer_prior_encode_qwen3:"四卡编码语料并检索（Qwen3-Embedding）", answer_prior_bm25:"等待 BM25 检索",
-  answer_prior_probes:"构造答案替换与事实更新段落", answer_prior_scoring:"fp32 重新打分改写段落",
-  answer_prior_analyze:"计算三项读数与判定", answer_prior_pass:"冒烟通过", answer_prior_go:"达到去留门槛",
-  answer_prior_no_go:"未达到去留门槛", answer_prior_incomplete:"运行中断，查看 worker 日志与 incomplete.json",
-  claim_cert_preflight:"核对方案 A 产物、已存向量与模型", claim_cert_search:"四卡检索：问题与问题+答案两种查询",
-  claim_cert_verify:"四卡核验：8 种检索配置", claim_cert_judge:"较强判官核验", claim_cert_analyze:"保留率、判官误差与判定",
-  claim_cert_pass:"冒烟通过", claim_cert_fail:"冒烟未通过", claim_cert_go:"达到首个实验门槛",
-  claim_cert_pivot:"保留率未达标，判官误差成立：转判官校准", claim_cert_no_go:"未达到门槛",
-  claim_cert_incomplete:"运行中断，查看 worker 日志与 incomplete.json"};
-const wikiMetrics = {hotpotqa:"HotpotQA 候选 / 可回放",
-  "2wikimultihopqa":"2Wiki 候选 / 可回放", hotpotqa_added:"HotpotQA 缓存新增候选",
-  "2wikimultihopqa_added":"2Wiki 缓存新增候选", valid_triplets:"三臂格式均有效",
-  completion_jobs:"生成请求", queries:"已执行检索查询", inference_gpus:"推理用卡",
-  legacy_proposals:"已生成旧提示查询",
-  corpus_rows:"已扫描语料行数",
-  generated_tokens:"生成 token", prompt_tokens:"输入 token", wall_seconds:"运行秒数",
-  verified_pairs:"已核验双监督", train_steps:"训练步数", validation_cases:"评估题量",
-  active_gpus:"活动 GPU", seed_index:"种子序号", arm_index:"当轮对照序号", eligible_games:"合格状态",
-  rollout_tokens:"已计费采样 token", long_branches:"完成的长短对照"};
-
-// ------------------------------------------------------------------ stage timeline with elapsed / remaining time
-const AP_STAGES = {
-  preflight: ["核对准备产物、模型散列与冒烟", ""], knownness: ["闭卷作答与认知分层（Qwen3-4B · 四卡）", "题"],
-  encode_e5: ["E5 编码全量语料并检索（四卡）", "段"], encode_qwen3: ["Qwen3-Embedding 编码全量语料并检索（四卡）", "段"],
-  bm25: ["BM25 检索（CPU）", "题"], probes: ["读取段落，构造答案替换与事实更新", "段"],
-  scoring: ["fp32 重新打分改写段落", "段"], analysis: ["三项读数与判定", ""],
-  scan: ["扫描 wiki-18：行偏移、BM25 倒排、主语页段落", "块"], facts: ["定位每题的主语页事实段落", "题"]};
-const CC_STAGES = {
-  preflight: ["核对方案 A 产物、已存 E5 向量与模型散列", ""], search: ["E5 检索：问题与问题+答案两种查询（复用已存向量）", "分片"],
-  verify: ["Qwen3-4B 核验 8 种检索配置（四卡，最大批量）", "论断"], judge: ["较强判官核验（可选）", "论断"],
-  analysis: ["保形阈值、保留率对比、判官误差与判定", ""]};
-
-// Remaining time of each stage: measured rate once 1% is done, otherwise the prior scaled by how finished stages
-// compared with their priors. Overall: serial stages add up; a parallel stage only adds time if it outlasts the
-// serial stages before the stage that waits for it.
-function stageTimes(stages, now, live) {
-  let actual = 0, prior = 0;
-  for (const s of stages) if (s.state === "done" && s.started_at && s.finished_at && s.expected) {
-    actual += s.finished_at - s.started_at; prior += s.expected; }
-  const scale = prior > 0 ? Math.min(3, Math.max(0.33, actual / prior)) : 1;
-  return stages.map(s => {
-    let elapsed = 0, remaining = null, frac = 0, basis = "";
-    if (s.state === "done" || s.state === "skipped") {
-      elapsed = Math.max(0, (s.finished_at || now) - (s.started_at || s.finished_at || now)); remaining = 0; frac = 1;
-    } else if (s.state === "running") {
-      elapsed = Math.max(0, now - (s.started_at || now));
-      const f = s.total > 0 ? Math.min(1, s.done / s.total) : 0;
-      if (f >= 0.01 && f < 1) { remaining = elapsed * (1 - f) / f; frac = f; basis = "按实测速度"; }
-      else if (f >= 1) { remaining = 30; frac = 0.99; basis = "收尾中"; }
-      else { remaining = Math.max(s.expected * scale - elapsed, 30); frac = elapsed / (elapsed + remaining); basis = "按先验估计"; }
-      if (!live) { remaining = null; basis = ""; }
-    } else if (s.state === "failed") {
-      elapsed = Math.max(0, (s.finished_at || now) - (s.started_at || now)); frac = s.total ? s.done / s.total : 0;
-    } else { remaining = s.expected * scale; basis = "按先验估计"; }
-    return {...s, elapsed, remaining, frac, basis};
-  });
-}
-
-function overallTimes(times, now) {
-  const starts = times.map(t => t.started_at).filter(Boolean);
-  const first = starts.length ? Math.min(...starts) : null;
-  const finished = times.every(t => t.state === "done" || t.state === "skipped");
-  const stopped = times.some(t => t.state === "failed");
-  const last = Math.max(0, ...times.map(t => t.finished_at || 0));
-  const elapsed = first == null ? 0 : (finished || stopped) ? Math.max(0, last - first) : Math.max(0, now - first);
-  if (finished) return {elapsed, remaining: 0, frac: 1};
-  if (stopped || times.some(t => t.remaining == null)) return {elapsed, remaining: null, frac: null, stopped};
-  let before = 0, after = 0, parallel = 0, joined = false;
-  for (const t of times) {
-    if (t.parallel) { parallel = Math.max(parallel, t.remaining); continue; }
-    if (t.join) joined = true;
-    if (joined) after += t.remaining; else before += t.remaining;
-  }
-  const remaining = Math.max(before, parallel) + after;
-  return {elapsed, remaining, frac: elapsed + remaining > 0 ? elapsed / (elapsed + remaining) : 0};
-}
-
-function renderStages(row, labels = AP_STAGES) {
-  const now = Date.now() / 1000;
-  const live = row.state === "running";
-  const times = stageTimes(row.stages, now, live);
-  const all = overallTimes(times, now);
-  const bar = f => '<div class="bar big"><i style="width:' + (Math.max(0, Math.min(1, f || 0)) * 100).toFixed(1) + '%"></i></div>';
-  const left = r => r == null ? "—" : r < 1 ? "0 秒" : hms(r);
-  const state = all.frac === 1 ? "已完成" : all.stopped ? "已中断" : row.state === "stalled" ? "心跳中断" :
-    row.state === "running" ? "进行中" : "已停止";
-  let h = '<div class="apov"><div class="apovt"><b>总进度 ' + (all.frac == null ? "—" : pct(all.frac)) + "</b>" +
-    "<span>" + state + "</span><span>已用 " + hms(all.elapsed) + "</span>" +
-    (all.frac === 1 ? "" : "<span>预计剩余 " + left(all.remaining) + "</span>") +
-    (all.remaining ? "<span>预计完成 " + clock(now + all.remaining) + "</span>" : "") +
-    "<em>剩余时间先按各阶段的先验估计，阶段开始报告处理量后改用实测速度</em></div>" + bar(all.frac) + "</div>";
-  h += '<div class="apst">' + times.map(t => {
-    const [label, unit] = labels[t.key] || AP_STAGES[t.key] || [t.key, ""];
-    const count = t.total ? t.done.toLocaleString() + " / " + t.total.toLocaleString() + (unit ? " " + unit : "") : "";
-    const time = t.state === "pending" ? "预计 " + left(t.remaining) :
-      t.state === "done" || t.state === "skipped" ? "用时 " + hms(t.elapsed) :
-      t.state === "failed" ? "中断，已用 " + hms(t.elapsed) : "已用 " + hms(t.elapsed) + " · 剩余 " + left(t.remaining);
-    const sub = [count, t.note, t.state === "done" ? "" : t.basis].filter(Boolean).join(" · ");
-    return '<div class="aps ' + esc(t.state) + '"><span class="apl">' + (ICON[t.state] || "○") + " " + esc(label) +
-      (t.parallel ? "<em>与 GPU 阶段并行</em>" : "") + "</span>" + bar(t.frac) +
-      '<span class="apn">' + (t.frac == null ? "" : pct(t.frac)) + '</span><span class="apt">' + esc(time) +
-      (sub ? '<br><span class="mute">' + esc(sub) + "</span>" : "") + "</span></div>";
-  }).join("") + "</div>";
-  return h;
-}
-
-function renderWikiWorkers(workers = []) {
-  return workers.map(worker => {
-    const count = worker.total ? " " + worker.done + " / " + worker.total : "";
-    const age = worker.updated_at ? " · 上次更新 " +
-      hms(Math.max(0, Date.now() / 1000 - worker.updated_at)) + " 前" : "";
-    const metrics = Object.entries(worker.metrics).map(([name, value]) =>
-      (wikiMetrics[name] || name) + " " + value).join(" · ");
-    return '<div class="small mute">' + esc("GPU " + worker.device + " · " + worker.name + " · " +
-      (wikiDetails[worker.detail] || worker.detail) + count + (metrics ? " · " + metrics : "") + age) + "</div>";
-  }).join("");
-}
-
-function renderWiki(target, runs, title) {
-  const opened = new Map([...target.querySelectorAll("details[data-wiki-run]")]
-    .map(detail => [detail.dataset.wikiRun, detail.open]));
-  target.innerHTML = '<div class="card"><h2>' + title + "</h2>" +
-    (runs.length ? runs.map((run, index) => {
-      const feedback = run.id.startsWith("feedback-");
-      const continual = run.id.startsWith("continual-");
-      const decision = run.id.startsWith("decision-check-");
-      const budget = run.id.startsWith("budget-rlvr-");
-      const pair = run.id.startsWith("pair-repair-");
-      const amp = run.id.startsWith("amp-gap-");
-      const apPrep = run.id === "answer-prior-prepare";
-      const ap = run.id.startsWith("answer-prior-") && !apPrep;
-      const cc = run.id.startsWith("claim-cert-");
-      const rows = Object.entries(wikiPhases).filter(([key]) =>
-        key.startsWith("feedback_") === feedback && key.startsWith("continual_") === continual &&
-        (key === "decision_check") === decision && (key === "budget_rlvr") === budget &&
-        (key === "pair_repair") === pair && (key === "amp_gap") === amp &&
-        (key === "answer_prior_prepare") === apPrep && (key === "answer_prior") === ap && (key === "claim_cert") === cc)
-        .map(([key, label]) => {
-        const row = run.phases[key] || {state:"pending", metrics:{}};
-        const gated = feedback || continual || decision || budget || pair || amp || ap || apPrep || cc;
-        const status = (decision || budget || pair || amp || ap || apPrep || cc) && row.state === "failed" ? "INCOMPLETE" :
-          (row.detail === "budget_rlvr_pass" || row.detail === "pair_pass" || row.detail === "amp_pass" ||
-           row.detail === "answer_prior_pass" || row.detail === "claim_cert_pass") ? "PASS" :
-          row.detail === "claim_cert_pivot" ? "PIVOT" :
-          (row.detail === "pair_ready" || row.detail === "answer_prior_ready") ? "READY" :
-          (row.detail === "answer_prior_fail" || row.detail === "claim_cert_fail") ? "FAIL" : row.detail === "pair_data_no_go" ? "DATA-NO-GO" :
-          row.detail === "pair_incomparable" ? "INCOMPARABLE" :
-          gated && row.state === "blocked" ? "NO-GO" :
-          gated && row.state === "done" ? "GO" : row.state === "blocked" ? "等待输入条件" :
-          row.state === "stalled" ? "⚠ 可能卡住" : STATE[row.state];
-        const units = row.total ? row.done + " / " + row.total : "—";
-        const progress = row.total ? '<br><progress aria-label="' + esc(label) + '" value="' +
-          row.done + '" max="' + row.total + '"></progress>' : "";
-        const details = Object.entries(row.metrics).map(([name, value]) =>
-          esc(wikiMetrics[name]) + " " + esc(value)).join(" · ");
-        const age = row.state === "running" && row.action_started_at ?
-          " · " + hms(Math.max(0, Date.now() / 1000 - row.action_started_at)) : "";
-        const dataset = row.dataset ? " · " +
-          (row.dataset === "hotpotqa" ? "HotpotQA" : "2WikiMultiHopQA") : "";
-        const timeline = row.stages && row.stages.length ?
-          '<tr><td colspan="4">' + renderStages(row, key === "claim_cert" ? CC_STAGES : AP_STAGES) + "</td></tr>" : "";
-        return "<tr><td>" + esc(label) + '</td><td class="' + esc(row.state) + '">' + esc(status) +
-          "</td><td>" + (timeline ? row.done + " / " + row.total + " 阶段" : units + progress) + "</td><td>" +
-          esc((wikiDetails[row.detail] || "") + dataset + age) +
-          (details ? '<div class="mute">' + details + "</div>" : "") +
-          renderWikiWorkers(row.workers) + "</td></tr>" + timeline;
-      }).join("");
-      const open = opened.has(run.id) ? opened.get(run.id) : index === 0;
-      const started = run.started_at ? clock(run.started_at) : "—";
-      const ended = run.finished_at ? clock(run.finished_at) : "进行中";
-      const commit = run.commit ? " · " + run.commit.slice(0, 7) : "";
-      return '<details data-wiki-run="' + esc(run.id) + '"' + (open ? " open" : "") + "><summary>" +
-        esc(run.id) + ' <span class="mute small">' + esc(started + " → " + ended + commit) + "</span></summary>" +
-        '<table class="small"><thead><tr><th>阶段</th><th>状态</th><th>处理量</th><th>说明</th></tr></thead>' +
-        "<tbody>" + rows + "</tbody></table></details>";
-    }).join("") : '<p class="mute">此看板还没有可读的实验运行记录。</p>') + "</div>";
-}
-
-let wikiSignature = "";
-async function pollWiki() {
-  let next = 8000;
-  try {
-    const response = await fetch("/api/wiki-rsi", {cache: "no-store"});
-    if (!response.ok) throw new Error(response.status);
-    const {runs} = await response.json();
-    const signature = JSON.stringify(runs);
-    if (signature !== wikiSignature) {
-      renderWiki($("#wiki-history"), runs, "实验运行记录");
-      renderWiki($("#wiki-progress"), runs.slice(0, 1), "最近一次实验");
-      wikiSignature = signature;
-    }
-    if (runs.some(run => Object.values(run.phases).some(row => row.state === "running"))) next = 2000;
-  } catch (error) {
-    if (!wikiSignature) $("#wiki-history").textContent = "实验进度暂时无法读取。";
-  } finally {
-    setTimeout(pollWiki, next);
-  }
-}
-
 async function loadResearch() {
   const r = await (await fetch("/api/research")).json();
   const st = r.state || {};
@@ -710,234 +206,18 @@ async function loadResearch() {
     r.decisions.map(d => `<details><summary>${esc(d.title)}</summary>${d.html}</details>`).join("") + `</div>`;
 }
 
-// ------------------------------------------------------------------ training curves
-const PALETTE = ["#2563eb", "#d97706", "#16a34a", "#dc2626", "#7c3aed", "#0891b2", "#db2777", "#65a30d"];
-const DEFAULT_KEYS = ["critic/score/mean", "critic/rewards/mean", "response_length/mean", "actor/entropy", "actor/pg_loss",
-  "actor/grad_norm", "actor/pg_clipfrac", "actor/ppo_kl", "num_turns/mean", "timing_s/step"];
-const CHARTS = {};
-let cur = {run: null, stage: null, data: null, keys: new Set(), loaded: false};
-const store = { get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } },
-                set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
-
-function niceTicks(lo, hi, n = 4) {
-  if (!(isFinite(lo) && isFinite(hi))) return [];
-  if (lo === hi) { lo -= Math.abs(lo) * 0.1 || 1; hi += Math.abs(hi) * 0.1 || 1; }
-  const raw = (hi - lo) / n, mag = Math.pow(10, Math.floor(Math.log10(raw))), step = [1, 2, 2.5, 5, 10].map(s => s * mag).find(s => raw <= s);
-  const out = []; for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-9; v += step) out.push(+v.toPrecision(12));
-  return out;
-}
-const fmt = v => v == null ? "—" : v === 0 ? "0" : (Math.abs(v) >= 1000 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(2) : Math.abs(v) >= 0.01 ? v.toFixed(4) : v.toExponential(2));
-function ema(ys, a) { if (!a) return ys; let p = null; return ys.map(y => y == null ? null : (p = p == null ? y : a * p + (1 - a) * y)); }
-
-function lineChart(id, title, series, opt = {}) {
-  // series: [{name, xs, ys}]; returns HTML; data kept in CHARTS[id] for hover
-  const W = 640, H = 200, L = 52, R = 10, T = 8, B = 24;
-  const all = series.flatMap(s => s.xs.map((x, i) => [x, s.ys[i]])).filter(p => p[1] != null && isFinite(p[1]));
-  if (all.length < 1) return `<div class="chart"><h3>${esc(title)}</h3><p class="mute">暂无数据</p></div>`;
-  const xs = all.map(p => p[0]), ys = all.map(p => p[1]);
-  let x0 = Math.min(...xs), x1 = Math.max(...xs); if (x0 === x1) { x0 -= 1; x1 += 1; }
-  const yt = niceTicks(Math.min(...ys), Math.max(...ys)); const y0 = Math.min(yt[0], ...ys), y1 = Math.max(yt[yt.length - 1], ...ys);
-  const sx = x => L + (x - x0) / (x1 - x0) * (W - L - R), sy = y => T + (1 - (y - y0) / ((y1 - y0) || 1)) * (H - T - B);
-  const xt = niceTicks(x0, x1, 5);
-  let g = yt.map(v => `<line class="gridl" x1="${L}" x2="${W - R}" y1="${sy(v)}" y2="${sy(v)}"/><text class="axis" x="${L - 4}" y="${sy(v) + 3}" text-anchor="end">${esc(fmt(v))}</text>`).join("");
-  g += xt.map(v => `<text class="axis" x="${sx(v)}" y="${H - 6}" text-anchor="middle">${esc(opt.xfmt ? opt.xfmt(v) : v)}</text>`).join("");
-  const lines = series.map((s, k) => {
-    let d = "", pen = false;
-    s.xs.forEach((x, i) => { const y = s.ys[i]; if (y == null || !isFinite(y)) { pen = false; return; }
-      d += (pen ? "L" : "M") + sx(x).toFixed(1) + "," + sy(y).toFixed(1); pen = true; });
-    const dots = s.xs.length <= 60 ? s.xs.map((x, i) => s.ys[i] == null ? "" : `<circle cx="${sx(x).toFixed(1)}" cy="${sy(s.ys[i]).toFixed(1)}" r="2" fill="${PALETTE[k % 8]}"/>`).join("") : "";
-    return `<path d="${d}" fill="none" stroke="${PALETTE[k % 8]}" stroke-width="1.8"/>` + dots;
-  }).join("");
-  const ref = opt.ref != null && opt.ref >= y0 && opt.ref <= y1 ? `<line x1="${L}" x2="${W - R}" y1="${sy(opt.ref)}" y2="${sy(opt.ref)}" stroke="var(--bad)" stroke-dasharray="4 3"/>` : "";
-  CHARTS[id] = {series, sx, x0, x1, L, R, W, xfmt: opt.xfmt, xlabel: opt.xlabel || "步"};
-  const legend = series.length > 1 || opt.legend ? `<div class="legend">` + series.map((s, k) => `<span><i style="background:${PALETTE[k % 8]}"></i>${esc(s.name)}</span>`).join("") + `</div>` : "";
-  const last = series.map(s => { for (let i = s.ys.length - 1; i >= 0; i--) if (s.ys[i] != null) return s.ys[i]; return null; });
-  return `<div class="chart" data-chart="${id}"><h3>${esc(title)} <span class="mute">最新 ${last.map(fmt).join(" / ")}</span></h3>
-    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${g}${ref}${lines}<line class="hover" x1="0" x2="0" y1="${T}" y2="${H - B}" stroke="var(--mute)" stroke-dasharray="2 2" visibility="hidden"/></svg>${legend}</div>`;
-}
-
-document.addEventListener("mousemove", ev => {
-  const box = ev.target.closest && ev.target.closest(".chart[data-chart]");
-  document.querySelectorAll(".tip").forEach(t => { if (!box || t.parentNode !== box) t.remove(); });
-  document.querySelectorAll(".chart svg .hover").forEach(l => { if (!box || !box.contains(l)) l.setAttribute("visibility", "hidden"); });
-  if (!box) return;
-  const c = CHARTS[box.dataset.chart]; if (!c) return;
-  const svg = box.querySelector("svg"), r = svg.getBoundingClientRect();
-  const px = (ev.clientX - r.left) / r.width * c.W; if (px < c.L || px > c.W - c.R) return;
-  const xv = c.x0 + (px - c.L) / (c.W - c.L - c.R) * (c.x1 - c.x0);
-  let best = null;
-  c.series.forEach(s => s.xs.forEach(x => { if (best == null || Math.abs(x - xv) < Math.abs(best - xv)) best = x; }));
-  const rows = c.series.map((s, k) => { const i = s.xs.indexOf(best); return i < 0 || s.ys[i] == null ? "" : `<div><span style="color:${PALETTE[k % 8]}">■</span> ${esc(s.name)}：${fmt(s.ys[i])}</div>`; }).join("");
-  const line = svg.querySelector(".hover"); line.setAttribute("x1", c.sx(best)); line.setAttribute("x2", c.sx(best)); line.setAttribute("visibility", "visible");
-  let tip = box.querySelector(".tip"); if (!tip) { tip = document.createElement("div"); tip.className = "tip"; box.appendChild(tip); }
-  tip.innerHTML = `<b>${esc(c.xlabel)} ${esc(c.xfmt ? c.xfmt(best) : best)}</b>${rows}`;
-  const bx = box.getBoundingClientRect(); let left = ev.clientX - bx.left + 12; if (left > bx.width - 200) left = ev.clientX - bx.left - 200;
-  tip.style.left = left + "px"; tip.style.top = (ev.clientY - bx.top + 10) + "px";
-});
-
-async function curInit() {
-  const s = await (await fetch("/api/state")).json();
-  const runs = s.runs.filter(r => r.exists);
-  $("#c-run").innerHTML = runs.map(r => `<option value="${esc(r.id)}">${esc(r.title)}</option>`).join("") || `<option value="">（没有运行目录）</option>`;
-  if (cur.run && runs.some(r => r.id === cur.run)) $("#c-run").value = cur.run;
-  cur.run = $("#c-run").value; cur.loaded = true;
-  await curStages();
-}
-
-async function curStages() {
-  if (!cur.run) return;
-  const st = await (await fetch("/api/stages?run=" + encodeURIComponent(cur.run))).json();
-  cur.meta = st;
-  const opts = st.stages.map(x => `<option value="${esc(x.name)}">${esc(x.label)}（${x.steps ? x.steps + " 步有记录" : "暂无 step 记录"}）</option>`).join("");
-  $("#c-stage").innerHTML = opts || `<option value="">${st.has_training ? "（训练还没开始）" : "（这个运行没有训练阶段）"}</option>`;
-  $("#c-cmp-l").textContent = st.kind === "ablate" ? "叠加对比（P0 第 3 轮 / 微批次 2 / 微批次 1）" : "叠加三轮对比";
-  const running = [...st.stages].reverse().find(x => x.steps > 0) || [...st.stages].reverse()[0];
-  if (cur.stage && st.stages.some(x => x.name === cur.stage)) $("#c-stage").value = cur.stage;
-  else if (running) $("#c-stage").value = running.name;
-  cur.stage = $("#c-stage").value;
-  $("#c-reward").hidden = !st.reward_log;
-  await curLoad();
-}
-
-function stageType(stage) { return (stage || "").replace(/^iter\d_/, "").replace(/\d$/, ""); }
-
-const DS = ["nq", "triviaqa", "popqa", "hotpotqa", "2wikimultihopqa", "musique", "bamboogle"];
-const PAPER_AVG = {1: 0.304, 2: 0.319, 3: 0.326};
-async function renderEval() {
-  let s; try { s = await (await fetch("/api/state")).json(); } catch (e) { return; }
-  const r = (s.runs || []).find(x => x.id === cur.run);
-  const box = $("#c-eval"), evs = (r && r.evals) || {};
-  if (!r || !Object.keys(evs).length) { box.hidden = true; return; }
-  box.hidden = false;
-  if (r.kind === "ablate") {
-    const p0 = (s.runs.find(x => x.id === "p0") || {}).evals || {};
-    const cols = [["P0 第 3 轮（微批次 1）", p0["3"]], ...Object.entries(evs).map(([m, e]) => [m.replace("micro", "重训 · 微批次 "), e])];
-    $("#c-eval-charts").innerHTML = `<table class="small"><tr><th>数据集</th>${cols.map(c => `<th>${esc(c[0])}</th>`).join("")}</tr>` +
-      [...DS, "average"].map(d => `<tr><td>${d === "average" ? "<b>平均</b>" : d}</td>${cols.map(c => { const e = c[1] || {}; const v = d === "average" ? e.average : (e.em || {})[d]; return `<td>${v != null ? v.toFixed(3) : "—"}</td>`; }).join("")}</tr>`).join("") + `</table>`;
-    return;
-  }
-  const its = Object.keys(evs).map(Number).sort();
-  const xfmt = v => (Number.isInteger(v) ? (v === 0 ? "基座" : "第" + v + "轮") : "");
-  const line = (name, f) => ({name, xs: its, ys: its.map(t => { const e = evs[String(t)]; return e ? f(e) : null; })});
-  $("#c-eval-charts").innerHTML =
-    lineChart("ev-avg", "7 数据集平均 EM：本次 vs 论文", [line("本次", e => e.average), {name: "论文", xs: [1, 2, 3], ys: [PAPER_AVG[1], PAPER_AVG[2], PAPER_AVG[3]]}], {legend: true, xfmt, xlabel: "轮次"}) +
-    lineChart("ev-ds", "各数据集 EM", DS.map(d => line(d, e => (e.em || {})[d] ?? null)), {legend: true, xfmt, xlabel: "轮次"});
-}
-
-async function curLoad() {
-  renderEval();
-  if (!cur.run || !cur.stage) {
-    $("#c-groups").innerHTML = cur.meta && !cur.meta.has_training
-      ? `<p class="mute">这个运行没有训练阶段（P1 只做采样诊断），进度、k 分布和预计时间见“实验进度”页。</p>` : "";
-    $("#c-charts").innerHTML = ""; return;
-  }
-  const cmp = $("#c-cmp").checked ? 1 : 0;
-  const d = await (await fetch(`/api/metrics?run=${encodeURIComponent(cur.run)}&stage=${encodeURIComponent(cur.stage)}&compare=${cmp}`)).json();
-  cur.data = d;
-  const keys = new Set(); Object.values(d.series).forEach(s => s.keys.forEach(k => keys.add(k)));
-  const saved = store.get("w3keys:" + stageType(cur.stage), null);
-  cur.keys = new Set((saved || DEFAULT_KEYS.concat([...keys].filter(k => /^val-core\/.*mean@1$/.test(k)))).filter(k => keys.has(k)));
-  renderGroups([...keys].sort());
-  renderCharts();
-  if (!$("#c-reward").hidden) loadRewardLog();
-}
-
-function renderGroups(keys) {
-  const groups = {};
-  keys.forEach(k => { const g = k.includes("/") ? k.split("/")[0] : "其他"; (groups[g] = groups[g] || []).push(k); });
-  $("#c-groups").innerHTML = Object.entries(groups).map(([g, ks]) => `<details ${ks.some(k => cur.keys.has(k)) ? "open" : ""}><summary>${esc(g)}（${ks.length}）</summary><div class="chips">` +
-    ks.map(k => `<span class="chip ${cur.keys.has(k) ? "on" : ""}" data-key="${esc(k)}">${esc(k.slice(g.length + 1) || k)}</span>`).join("") + `</div></details>`).join("")
-    || `<p class="mute">这个日志里还没有 step 指标（verl 每步结束才打印一行）。</p>`;
-  $("#c-groups").querySelectorAll(".chip").forEach(ch => ch.onclick = () => {
-    const k = ch.dataset.key; cur.keys.has(k) ? cur.keys.delete(k) : cur.keys.add(k);
-    ch.classList.toggle("on"); store.set("w3keys:" + stageType(cur.stage), [...cur.keys]); renderCharts();
-  });
-}
-
-function renderCharts() {
-  const d = cur.data; if (!d) return;
-  const a = +$("#c-smooth").value, names = Object.keys(d.series);
-  const label = n => !d.compare ? "" : /^ablate_micro/.test(n) ? n.replace("ablate_micro", "微批次 ")
-    : (d.stage || "").startsWith("ablate") ? "P0 第3轮（微批次 1）" : n.replace(/_.*/, "").replace("iter", "第") + "轮";
-  let html = "";
-  const rw = names.filter(n => d.series[n].rewards.length);
-  if (rw.length) html += lineChart("rw", "出题者奖励（每步 Final rewards Avg）", rw.map(n => ({name: label(n) || "奖励", xs: d.series[n].rewards.map((_, i) => i + 1), ys: ema(d.series[n].rewards, a)})));
-  for (const k of [...cur.keys]) {
-    const ser = names.map(n => { const s = d.series[n], rows = s.rows.filter(r => r[k] != null);
-      return {name: label(n) || k, xs: rows.map(r => r.step - (d.compare ? s.step_offset : 0)), ys: ema(rows.map(r => r[k]), a)}; }).filter(s => s.xs.length);
-    html += lineChart("m-" + k, k, ser, {legend: d.compare});
-  }
-  const n = names.reduce((m, x) => Math.max(m, d.series[x].rows.length), 0);
-  const unp = names.reduce((m, x) => m + (d.series[x].unparsed_step_lines || 0), 0);
-  $("#c-info").textContent = `${n} 个 step、${cur.keys.size} 项指标已选${d.compare ? "；横轴为本轮内步数" : ""}` +
-    (unp ? `；⚠ 有 ${unp} 行 step 记录无法解析，请把该阶段日志里任意一行 "step:" 发回家服` : "");
-  $("#c-charts").innerHTML = html || `<div class="card mute">请在上方选择指标。</div>`;
-}
-
-async function loadRewardLog() {
-  const d = await (await fetch("/api/rewardlog?run=" + encodeURIComponent(cur.run))).json();
-  const rows = d.rows || [], a = +$("#c-smooth").value, xs = rows.map(r => r.call);
-  const one = (key, title) => lineChart("rl-" + key, title, [{name: key, xs, ys: ema(rows.map(r => r[key] ?? null), a)}]);
-  const kk = Object.keys(rows[rows.length - 1] || {}).filter(k => /^k=\d+ share$/.test(k));
-  $("#c-reward-charts").innerHTML = one("mean_difficulty", "平均难度分") + one("mean_final", "平均最终奖励") +
-    one("mean_w_mixed", "NCP 信号占比 w（0<k<n 的题）") + one("eta_mixed", "噪声占比 η（0<k<n 的题）") +
-    lineChart("rl-k", "解题成功次数 k 的分布", kk.map(k => ({name: k.replace(" share", ""), xs, ys: rows.map(r => r[k] ?? null)})), {legend: true}) +
-    one("completion_tokens", "每步生成 token（出题奖励）") + one("seconds", "每步出题奖励耗时（秒）");
-}
-
-async function loadHistory() {
-  const h = await (await fetch("/api/history")).json();
-  const now = Date.now() / 1000, xm = t => (t - now) / 60, xfmt = v => (v >= -0.5 ? "现在" : Math.round(v) + " 分");
-  const g = h.gpu || [], n = g.length ? g[g.length - 1].gpus.length : 0;
-  const per = (field, f = v => v) => [...Array(n).keys()].map(i => ({name: "GPU " + i, xs: g.map(s => xm(s.t)), ys: g.map(s => s.gpus[i] ? f(s.gpus[i][field]) : null)}));
-  let html = lineChart("h-power", "功率（W）", per("power"), {xfmt, xlabel: "时间", legend: true}) +
-             lineChart("h-util", "GPU 利用率（%）", per("util"), {xfmt, xlabel: "时间", legend: true}) +
-             lineChart("h-mem", "显存（GB）", per("mem", v => v == null ? null : v / 1024), {xfmt, xlabel: "时间", legend: true});
-  const rw = h.reward || [];
-  if (rw.length) {
-    const rx = rw.map(r => xm(r.t));
-    html += lineChart("h-rw-req", "奖励服务请求数（运行中 / 排队）", [{name: "运行中", xs: rx, ys: rw.map(r => r.running)}, {name: "排队", xs: rx, ys: rw.map(r => r.queued)}], {xfmt, xlabel: "时间", legend: true}) +
-            lineChart("h-rw-kv", "奖励服务 KV 缓存占用（最高的那个 rank）", [{name: "KV 占用", xs: rx, ys: rw.map(r => r.token_usage_max)}], {xfmt, xlabel: "时间"}) +
-            lineChart("h-rw-tp", "奖励服务生成吞吐（token/秒）", [{name: "吞吐", xs: rx, ys: rw.map(r => r.gen_throughput)}], {xfmt, xlabel: "时间"});
-  }
-  for (const [run, rs] of Object.entries(h.retriever || {})) {
-    html += lineChart("h-ret-" + run, `检索延迟（ms）· ${run}：含高峰排队 vs 低负载时的处理时间`, [{name: "p50（含排队）", xs: rs.map(r => xm(r.t)), ys: rs.map(r => r.p50)}, {name: "p95（含排队）", xs: rs.map(r => xm(r.t)), ys: rs.map(r => r.p95)},
-              {name: "p50（低负载）", xs: rs.map(r => xm(r.t)), ys: rs.map(r => r.p50_low ?? null)}, {name: "p95（低负载）", xs: rs.map(r => xm(r.t)), ys: rs.map(r => r.p95_low ?? null)}], {xfmt, xlabel: "时间", legend: true}) +
-            lineChart("h-rps-" + run, `检索请求（次/秒）与进行中请求数 · ${run}`, [{name: "次/秒", xs: rs.map(r => xm(r.t)), ys: rs.map(r => r.rps)}, {name: "进行中", xs: rs.map(r => xm(r.t)), ys: rs.map(r => r.in_flight)}], {xfmt, xlabel: "时间", legend: true});
-  }
-  $("#c-hist").innerHTML = html;
-}
-
-function setKeys(pred) {
-  const keys = new Set(); Object.values((cur.data || {}).series || {}).forEach(s => s.keys.forEach(k => keys.add(k)));
-  cur.keys = new Set([...keys].filter(pred)); store.set("w3keys:" + stageType(cur.stage), [...cur.keys]);
-  renderGroups([...keys].sort()); renderCharts();
-}
-$("#c-run").onchange = () => { cur.run = $("#c-run").value; cur.stage = null; curStages(); };
-$("#c-stage").onchange = () => { cur.stage = $("#c-stage").value; curLoad(); };
-$("#c-cmp").onchange = curLoad;
-$("#c-smooth").onchange = () => { renderCharts(); if (!$("#c-reward").hidden) loadRewardLog(); };
-$("#c-def").onclick = () => setKeys(k => DEFAULT_KEYS.includes(k) || /^val-core\/.*mean@1$/.test(k));
-$("#c-val").onclick = () => setKeys(k => /^val-(core|aux)\/.*(reward|acc)\/mean@1$/.test(k));
-$("#c-time").onclick = () => setKeys(k => /^(timing_s|perf)\//.test(k));
-$("#c-none").onclick = () => setKeys(() => false);
-
+const TABS = ["live", "brief", "res"];
 function show(which) {
-  for (const w of ["live", "wiki", "cur", "brief", "res"]) { $("#" + w).hidden = w !== which; $("#t-" + w).classList.toggle("on", w === which); }
+  for (const w of TABS) { $("#" + w).hidden = w !== which; $("#t-" + w).classList.toggle("on", w === which); }
   if (which === "res") loadResearch();
   if (which === "brief") loadBriefing();
   if (which === "live") tick();
-  if (which === "cur") { (cur.loaded ? curLoad() : curInit()); loadHistory(); }
   try { history.replaceState(null, "", "#" + which); } catch (e) {}
 }
-for (const w of ["live", "wiki", "cur", "brief", "res"]) $("#t-" + w).onclick = () => show(w);
-setInterval(() => {
-  if (!$("#live").hidden) tick();
-}, 8000);
+for (const w of TABS) $("#t-" + w).onclick = () => show(w);
+setInterval(() => { if (!$("#live").hidden) tick(); }, 8000);
 const tab = location.hash.slice(1);
-show(["live", "wiki", "cur", "brief", "res"].includes(tab) ? tab : "brief");
-pollWiki();
-setInterval(() => { if (!$("#cur").hidden) { curLoad(); loadHistory(); } }, 15000);
+show(TABS.includes(tab) ? tab : "brief");
 </script>
 </body>
 </html>
