@@ -1,13 +1,96 @@
 {
   "schema_version": 1,
   "project": "work3",
-  "updated_at": "2026-12-09T15:00+08:00",
+  "updated_at": "2026-12-09T15:40+08:00",
   "current_stage": "当前试验：甲 jia_test_v1（多数票目标，G0 只推理 → G1 短训对照）；协议 2026-12-09 批准，代码已公开（提交 a34a6f3），厂内未开跑",
-  "status": "研究目标 ICML 2027 纯方法论文（摘要 2027-01-15、全文 2027-01-23，北京时间 19:59；2026-12-09 15:00 距摘要约 37 天）；范围为任何大模型方法，取向为稳，厂内 4×H800 是唯一实验平台。已收束：检索平滑 rspo_diag_v1（反馈 #74，UNTESTABLE_NO_NEARMISS）；知识随机化 kr_h1_v2.2（反馈 #80，H1_STOP_LENS，透镜税 12.4 对门槛 3.0）；方案 B 补检索论断认证（反馈 #71、#73，测不了）；候选一审计校正真值认证（被 Xu 等与 Fisch 等覆盖）；候选二（被 ToolChain-CRC、MiCP 等占用）。多数票诊断 mv_diag_v1（公开提交 7fba9cb 与修复 6fc42fa）已完成：试验零 PASS_T0（pass@5 − maj@5 = 0.1016，门槛 ≥ 0.06，反馈 #81）；试验一 FAIL_T1（64 样本多数票 0.632 < 多采取最好 0.682，sg 0.0308）；试验三 FAIL_T3（采纳率 4.44%，门槛 40%，运行 mv-t3-run1b）；试验三的修复已确认不改读数。当前为甲 jia_test_v1（代码公开提交 a34a6f3，单测 59 项与 selftest 12 场景通过）：厂内拉取后先 preflight（运行名 jia-test-run1），再 G0（只推理，约 30–40 分钟，估计），G0 判 PASS_G0 才跑 G1（短训对照，两臂各 100 步，单种子，约 1–1.5 天，估计）。当前状态：代码就绪，厂内未开跑，无任何读数。厂内资源：保活训练为 Search-R1（基于 veRL），冷启动、不存检查点，周末可暂停，运行盘可扩清；xd-5090 不用于工作三。待办未核验：甲的核心机制与 TTRL 类不同（用金标签优化多数命中金答案），但 pass@k 一族是否已有 maj@k 版本，查新待办（待查）。",
-  "next_action": "厂内拉取公开仓库后运行甲的 preflight（运行名 jia-test-run1），随后 G0（只推理）；G0 为 PASS_G0 再跑 G1。读数以厂内真实回传为准，回传前一律为待执行。若甲按协议收束，立即另选下一个方案，不因单个方案失败而停止。",
+  "status": "研究目标 ICML 2027 纯方法论文（摘要 2027-01-15、全文 2027-01-23，北京时间 19:59；2026-12-09 15:00 距摘要约 37 天）；范围为任何大模型方法，取向为稳，厂内 4×H800 是唯一实验平台。已收束：检索平滑 rspo_diag_v1（反馈 #74，UNTESTABLE_NO_NEARMISS）；知识随机化 kr_h1_v2.2（反馈 #80，H1_STOP_LENS，透镜税 12.4 对门槛 3.0）；方案 B 补检索论断认证（反馈 #71、#73，测不了）；候选一审计校正真值认证（被 Xu 等与 Fisch 等覆盖）；候选二（被 ToolChain-CRC、MiCP 等占用）。多数票诊断 mv_diag_v1（公开提交 7fba9cb 与修复 6fc42fa）已完成：试验零 PASS_T0（pass@5 − maj@5 = 0.1016，门槛 ≥ 0.06，反馈 #81）；试验一 FAIL_T1（64 样本多数票 0.632 < 多采取最好 0.682，sg 0.0308）；试验三 FAIL_T3（采纳率 4.44%，门槛 40%，运行 mv-t3-run1b）；试验三的修复已确认不改读数。当前为甲 jia_test_v1（代码公开提交 a34a6f3，单测 59 项与 selftest 12 场景通过）：厂内拉取后先 preflight（只用 CPU，不建运行目录），再 G0（运行名 jia-g0-run1，只推理，约 30–40 分钟四卡，估计），G0 判 PASS_G0 才跑 G1（运行名 jia-g1-run1，短训对照，两臂各 100 步，单种子，约 6–12 小时四卡，估计）。当前状态：代码就绪，厂内未开跑，无任何读数。厂内资源：保活训练为 Search-R1（基于 veRL），冷启动、不存检查点，周末可暂停，运行盘可扩清；xd-5090 不用于工作三。待办未核验：甲的核心机制与 TTRL 类不同（用金标签优化多数命中金答案），但 pass@k 一族是否已有 maj@k 版本，查新待办（待查）。",
+  "next_action": "厂内拉取公开仓库后运行甲的 preflight（只用 CPU），随后 chain 连跑 G0（jia-g0-run1，只推理）；G0 为 PASS_G0 自动接 G1（jia-g1-run1）。读数以厂内真实回传为准，回传前一律为待执行。若甲按协议收束，立即另选下一个方案，不因单个方案失败而停止。",
   "target_venue": {
     "primary": "ICML 2027"
   },
+  "timeline": {
+    "start": "2026-11-13",
+    "start_confirmed": false,
+    "start_note": "起点取首条实验记录的日期，待用户确认",
+    "end": "2027-01-23T19:59+08:00",
+    "deadlines": [
+      {
+        "label": "摘要",
+        "at": "2027-01-15T19:59+08:00"
+      },
+      {
+        "label": "全文",
+        "at": "2027-01-23T19:59+08:00"
+      }
+    ],
+    "basis": "总进度按时间窗口已过比例计算（起点至全文截止），不代表工作量完成度"
+  },
+  "estimate_note": "标「估计」的时长与时刻都是估计，不是实测；厂内读数以真实回传为准",
+  "phases": [
+    {
+      "key": "explore",
+      "title": "方案探索与收束",
+      "what": "检索平滑、知识随机化、方案 B、两个候选与多数票诊断，均按冻结协议收束",
+      "progress": 100,
+      "progress_basis": "各方向均已按协议收束（见 experiment_results）",
+      "started": "timeline.start",
+      "ended": "2026-12-09",
+      "used_days": 26,
+      "remaining_days": 0,
+      "eta": "2026-12-09",
+      "estimate": [],
+      "basis": "已用天数自 timeline.start 起算，起点待用户确认"
+    },
+    {
+      "key": "jia",
+      "title": "当前试验：甲 jia_test_v1",
+      "what": "多数票目标：G0 只推理读前提与信号密度，判 PASS_G0 才跑 G1 短训对照（两臂各 100 步，单种子）",
+      "progress": 25,
+      "progress_basis": "4 个子步骤完成 1 个（按个数计，不按用时）",
+      "status_text": "代码完成，厂内未开跑",
+      "substeps": [
+        {
+          "title": "代码",
+          "progress": 100
+        },
+        {
+          "title": "preflight",
+          "progress": 0
+        },
+        {
+          "title": "G0",
+          "progress": 0
+        },
+        {
+          "title": "G1",
+          "progress": 0
+        }
+      ],
+      "started": "2026-12-09",
+      "used_days": 0.7,
+      "remaining_days": 4.3,
+      "eta": "2026-12-14",
+      "estimate": [
+        "remaining_days",
+        "eta"
+      ],
+      "basis": "预计完成按协议排期（周五晚连跑 G0 与 G1、下周一判读），以 G0 通过为前提；G0 约 30–40 分钟、G1 约 6–12 小时四卡（估计），待 preflight 与冒烟实测校正",
+      "gate": "G0：可翻转集 ≥ 6%、SG ≥ 8 点、信号密度 ≥ 10%；G1：Maj@5 提升 ≥ 1.5 点且配对下界 > 0、贪心 EM 不劣于 1 点"
+    },
+    {
+      "key": "writing",
+      "title": "投稿写作与终稿",
+      "what": "ICML 2027 纯方法论文",
+      "progress": 0,
+      "progress_basis": "尚未开始写作",
+      "used_days": 0,
+      "remaining_days": 45.2,
+      "eta": "2027-01-23T19:59+08:00",
+      "estimate": [],
+      "basis": "预计完成取全文截止时刻（硬截止，不是估计），剩余为距截止的窗口；写作工作量未估；若甲收束需另选方案，窗口会被压缩",
+      "gate": "摘要 2027-01-15、全文 2027-01-23（北京时间 19:59）"
+    }
+  ],
   "experiment_results": [
     {
       "id": "JIA_TEST_V1",
@@ -17,14 +100,14 @@
       "verdict": "PENDING (code ready; factory run not started)",
       "stages": {
         "code": "100%",
-        "preflight_jia-test-run1": "0%",
+        "preflight": "0%",
         "G0": "0%",
         "G1": "0%"
       },
       "g0": "inference only on Search-R1 v0.3 3B, NQ test and HotpotQA dev, 64 samples per question; gates G0-i flippable set >= 6%, G0-ii SG >= 8 points, G0-iii signal density >= 10%",
       "g1": "only after PASS_G0: GRPO arm vs majority-vote arm, 100 steps each, single seed; gates G1-i Maj@5 gain >= 1.5 points with paired bootstrap lower bound > 0, G1-ii greedy EM not worse than 1 point",
       "tests": "59 unit tests and 12 selftest scenarios pass (local, standard library only)",
-      "estimates": "G0 about 30-40 minutes, G1 about 1-1.5 days (estimates, to be checked by the preflight)",
+      "estimates": "G0 about 30-40 minutes, G1 about 6-12 hours on four GPUs (estimates from the protocol, to be checked by the preflight and the smoke run)",
       "novelty_check": "pending: core mechanism (gold-label objective on majority hitting the gold answer) differs from TTRL-style methods; whether the pass@k family already has a maj@k version is not yet checked",
       "note": "No factory readout exists yet; do not report any result before the factory bundle returns."
     },

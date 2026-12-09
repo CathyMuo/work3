@@ -268,7 +268,8 @@ class ServerTest(unittest.TestCase):
                     urllib.request.urlopen(base + "/api/metrics?run=p0&stage=nope")
                 brief = urllib.request.urlopen(base + "/api/briefing").read().decode()
                 self.assertIn("NCP", brief)
-                rm = st["roadmap"]
+                self.assertEqual([p["key"] for p in st["roadmap"]["phases"]], ["explore", "jia", "writing"])
+                rm = st["roadmap_history"]
                 self.assertEqual([p["key"] for p in rm], ["P0", "P1", "P2", "M", "S"])
                 self.assertEqual(rm[0]["state"], "running")
                 self.assertEqual(rm[0]["result"], "第 1 轮 EM 0.300")
