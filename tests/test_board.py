@@ -267,21 +267,10 @@ class ServerTest(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError):
                     urllib.request.urlopen(base + "/api/metrics?run=p0&stage=nope")
                 brief = urllib.request.urlopen(base + "/api/briefing").read().decode()
-                self.assertIn("NCP", brief)
+                self.assertIn("jia_test_v1", brief)
                 self.assertEqual([p["key"] for p in st["roadmap"]["phases"]], ["explore", "jia", "writing"])
-                rm = st["roadmap_history"]
-                self.assertEqual([p["key"] for p in rm], ["P0", "P1", "P2", "M", "S"])
-                self.assertEqual(rm[0]["state"], "running")
-                self.assertEqual(rm[0]["result"], "第 1 轮 EM 0.300")
-                self.assertEqual(rm[1]["state"], "pending")
-                # phase-level time: P0 running, P1 from defaults, P2 arms from P0's observed stage times
-                self.assertGreater(rm[0]["remaining_seconds"], 0)
-                self.assertEqual(rm[1]["est_seconds"], round(4.5 * 3600))
-                self.assertEqual(rm[1]["remaining_seconds"], rm[1]["est_seconds"])
-                self.assertGreater(rm[2]["est_seconds"], 2 * 3600 * 20)
-                self.assertIsNone(rm[3]["est_seconds"])
-                self.assertEqual(st["pilots_remaining_seconds"],
-                                 sum(p["remaining_seconds"] for p in rm[:3]))
+                self.assertNotIn("roadmap_history", st)
+                self.assertNotIn("pilots_remaining_seconds", st)
                 with self.assertRaises(urllib.error.HTTPError):
                     urllib.request.urlopen(base + "/api/log?run=nope")
             finally:

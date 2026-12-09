@@ -64,7 +64,7 @@ details { border-top:1px solid var(--line); padding:8px 0 2px; margin-top:10px; 
 .neta { font-size:14.5px; margin:2px 0 8px 94px; } .neta b { color:var(--run); }
 .nb.main em b { font-size:15px; }
 @media (max-width: 760px) { .neta { margin-left:0; } }
-.ptime { font-size:12.5px; margin-top:3px; color:var(--mute); } .ptime.running { color:var(--run); font-weight:600; } .ptime.done { color:var(--ok); }
+.ptime { font-size:12.5px; margin-top:3px; color:var(--mute); }
 .gpu.hot { outline:2px solid var(--bad); }
 .ll { font-weight:650; font-size:13px; color:var(--mute); text-align:right; }
 .lbar { display:flex; gap:4px; }
@@ -207,26 +207,9 @@ const clock = t => { const d = new Date(t * 1000); return `${d.getMonth() + 1}-$
 const ICON = {done: "✓", running: "⟳", failed: "✗", stalled: "⚠", pending: "○"};
 
 const days = s => s >= 86400 ? `（约 ${(s / 86400).toFixed(1)} 天）` : "";
-function phaseTime(p) {
-  if (p.est_seconds == null) return "";
-  if (p.remaining_seconds === 0) return `<div class="ptime done">已完成</div>`;
-  if (p.state === "running") return `<div class="ptime running">还需约 ${hms(p.remaining_seconds)}</div>`;
-  return `<div class="ptime">预计需 ${hms(p.remaining_seconds)}</div>`;
-}
-// The closed P0-P2 line (computed from its run directories), shown folded under the current roadmap.
-function legacyRoad(rm, left) {
-  return (left ? `<p class="mute small">P0–P2 合计还需约 <b>${hms(left)}</b>${days(left)}，按各阶段实测或指导估计</p>` : "") +
-    `<div class="road">` + rm.map(p => `
-    <div class="ph ${p.state}"><div class="dot">${ICON[p.state] || "○"}</div>
-      <div class="pt">${esc(p.title)}</div><div class="ps ${p.state}">${esc(p.status)}</div>
-      ${phaseTime(p)}
-      <div class="pw">${esc(p.what)}</div>
-      ${p.result ? `<div class="pr">${esc(p.result)}</div>` : ""}
-      <div class="pg" title="冻结门槛">${esc(p.gate)}</div></div>`).join("") + `</div>`;
-}
 // Every number and text of the roadmap comes from research/STATE.json (phases, timeline); missing fields read 待定.
 const pbar = (label, value, text, thin) => `<div class="pb">${label ? `<span>${esc(label)}</span>` : ""}<div class="bar${thin ? " thin" : ""}"><i style="width:${value ?? 0}%"></i></div><em>${esc(text)}</em></div>`;
-function roadmapCard(rm, history, left) {
+function roadmapCard(rm) {
   if (!rm || Array.isArray(rm)) return "";
   const t = rm.timeline || {}, phases = rm.phases || [];
   let h = `<div class="card"><h2>研究路线 <span class="mute small">research/STATE.json，更新于 ${esc(rm.updated_at)}；${esc(rm.estimate_note)}</span></h2>`;
@@ -247,7 +230,6 @@ function roadmapCard(rm, history, left) {
       ${p.basis ? `<div class="pw">${esc(p.basis)}</div>` : ""}
       ${p.gate ? `<div class="pg" title="冻结门槛">${esc(p.gate)}</div>` : ""}</div>`).join("") + `</div>`
     : `<p class="mute">研究路线待定（research/STATE.json 没有 phases）。</p>`;
-  if (history && history.length) h += `<details><summary>历史路线：P0–P2（已收束，按运行目录计算）</summary>${legacyRoad(history, left)}</details>`;
   return h + `</div>`;
 }
 
@@ -379,7 +361,7 @@ async function tick() {
   try {
     const s = await (await fetch("/api/state")).json();
     const keepOpen = [...document.querySelectorAll("#live details[open]")].map(d => d.querySelector("summary").textContent);
-    let h = roadmapCard(s.roadmap, s.roadmap_history, s.pilots_remaining_seconds);
+    let h = roadmapCard(s.roadmap);
     const shown = s.runs.filter(r => r.exists && (r.started || r.id === "p0"));
     h += shown.length ? shown.map(runCard).join("") : `<div class="card mute">还没有找到运行目录。请设置 DRZERO_DIR（以及 P2 的 ARM_ROOT）后重启看板。</div>`;
     h += gpuStrip(s.gpus);

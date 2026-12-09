@@ -117,21 +117,6 @@ class AblationRunTest(unittest.TestCase):
             self.assertNotIn("ablate_micro2", [s["name"] for s in board.metric_stages("p0")["stages"]])
 
 
-class RoadmapTest(unittest.TestCase):
-    def test_p1_no_go_cancels_p2(self):
-        with tempfile.TemporaryDirectory() as t:
-            dz = Path(t) / "drzero"
-            (dz / "work3_p0" / "logs").mkdir(parents=True)
-            (dz / "work3_p1" / "logs").mkdir(parents=True)
-            (dz / "work3_p1" / "p1_summary.json").write_text(json.dumps(
-                {"verdict": "NO-GO", "pooled": {"eta_k1": 0.68, "diff": -0.04}}))
-            st = B.Board(str(dz), None).state()
-            rm = {p["key"]: p for p in st["roadmap_history"]}
-            self.assertEqual(rm["P1"]["status"], "未通过（NO-GO）")
-            self.assertEqual((rm["P2"]["status"], rm["P2"]["remaining_seconds"]), ("已取消（P1 未通过）", 0))
-            self.assertEqual(rm["M"]["remaining_seconds"], 0)
-
-
 NOW = B.parse_moment("2026-12-09T15:40+08:00")
 STATE = {
     "updated_at": "2026-12-09T15:40+08:00",
@@ -228,13 +213,13 @@ class StateRoadmapTest(unittest.TestCase):
         self.assertEqual(B.days_text("待实测", True), "待实测（估计）")
         self.assertEqual(B.phase_view({"progress": 5, "state": "stalled"}, NOW)["status"], "受阻")
 
-    def test_board_state_serves_both_roadmaps(self):
+    def test_board_state_serves_roadmap(self):
         with tempfile.TemporaryDirectory() as t:
             (Path(t) / "research").mkdir()
             (Path(t) / "research" / "STATE.json").write_text(json.dumps(STATE, ensure_ascii=False), encoding="utf-8")
             st = B.Board(None, None, root=Path(t)).state()
             self.assertEqual([p["key"] for p in st["roadmap"]["phases"]], ["explore", "jia", "writing"])
-            self.assertEqual([p["key"] for p in st["roadmap_history"]], ["P0", "P1", "P2", "M", "S"])
+            self.assertNotIn("roadmap_history", st)
             json.dumps(st)  # the endpoint serialises it
         with tempfile.TemporaryDirectory() as t:  # no STATE.json at all
             st = B.Board(None, None, root=Path(t)).state()
@@ -255,8 +240,10 @@ class StateRoadmapTest(unittest.TestCase):
             for key in ("progress", "used_days", "remaining_days", "eta"):
                 self.assertIn(key, phase, (phase["key"], key))
         page = B.PAGE.read_text(encoding="utf-8")
-        self.assertIn("roadmapCard(s.roadmap, s.roadmap_history, s.pilots_remaining_seconds)", page)
-        self.assertIn("历史路线：P0–P2", page)
+        self.assertIn("roadmapCard(s.roadmap)", page)
+        self.assertNotIn("legacyRoad", page)
+        self.assertNotIn("历史路线", page)
+        self.assertEqual(sorted(e["id"] for e in state["experiment_results"]), ["JIA_TEST_V1", "MV_DIAG_V1"])
 
 
 if __name__ == "__main__":

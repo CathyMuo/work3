@@ -5,7 +5,7 @@
 
 Standard library only. It never writes anything; it only reads
   research/EXPERIMENT_PLAN.md, research/STATE.json, research/DECISION_LOG.md (this repo); the roadmap card is
-  research/STATE.json's "phases" and "timeline" (roadmap()), the closed P0-P2 line is kept folded (legacy_roadmap())
+  research/STATE.json's "phases" and "timeline" (roadmap())
   <run>/timings.txt, <run>/logs/*.log (tails), <run>/*.json summaries, <run>/eval/iter*/ dumps
   nvidia-smi (optional, 5 s timeout)
 Run directories: $DRZERO_DIR/work3_p0, $DRZERO_DIR/work3_p1 and, for P2,
@@ -898,7 +898,6 @@ def run_status(run_id: str, title: str, run_dir: Path, plan, kind: str, now: flo
             "eta_seconds": round(remaining) if run_dir.is_dir() else None,
             "overall_fraction": done_part / total, "finish_at": (now + remaining) if started else None,
             "est_total_seconds": round(total),
-            "est_by_type": {stage_type(r["name"]): r["est_seconds"] for r in rows},
             "lanes": build_lanes(rows, kind, evals, bool(summary)),
             "errors": errors, "evals": evals, "threshold": P0_THRESHOLD, "p1_pools": p1_pools,
             "ablate_done": kind == "ablate" and (run_dir / "p0_diag_ablate.json").exists(),
@@ -930,7 +929,6 @@ class Board:
                 self.specs.append((f"p2-{arm}", f"P2 {arm} 臂", ar / arm / "work3_p0", ARM_STAGES, "p0"))
                 self.specs.append((f"p2-{arm}-p1", f"P2 {arm} 臂 · 题池 3 诊断", ar / arm / "work3_p1",
                                    P1_ARM_STAGES, "p1"))
-        self.p2_summary = ar / "p2_summary.json" if ar else None
         self.metrics_cache = MetricsCache()
         self.history = History(self)
 
@@ -987,13 +985,8 @@ class Board:
     def state(self) -> dict:
         now = time.time()
         runs = [run_status(i, t, d, plan, k, now) for i, t, d, plan, k in self.specs]
-        p2 = load_json(self.p2_summary) if self.p2_summary else None
         research_state = load_json(self.root / "research/STATE.json") or {}
-        history = legacy_roadmap(runs, p2, research_state)
-        left = [p["remaining_seconds"] for p in history if p["key"] in ("P0", "P1", "P2")
-                and p.get("remaining_seconds") is not None]
-        return {"now": now, "runs": runs, "gpus": gpus(), "p2": p2, "roadmap": roadmap(research_state, now),
-                "roadmap_history": history, "pilots_remaining_seconds": sum(left) if left else None}
+        return {"now": now, "runs": runs, "gpus": gpus(), "roadmap": roadmap(research_state, now)}
 
     def log_tail(self, run_id: str, lines: int = 80) -> Optional[dict]:
         spec = next((s for s in self.specs if s[0] == run_id), None)
@@ -1005,16 +998,6 @@ class Board:
         if not logs:
             return {"file": None, "lines": []}
         return {"file": logs[0].name, "lines": [ln[:400] for ln in clean_lines(tail_text(logs[0], 200_000))[-lines:]]}
-
-
-ROADMAP_GATES = {
-    "P0": "第 3 轮 7 数据集平均 EM ≥ 0.306（论文 0.326）",
-    "P1": "k=1 题的噪声占比 η ≥ 0.35，且比 k=3–4 的题高 ≥ 0.10",
-    "P2": "NCP 比 Dr. Zero 高 ≥ 2 pp、比 Beta 高 ≥ 1 pp，且第 3 轮不下降",
-    "M": "P2 通过后另行登记：多种子、7B、消融、推广",
-}
-VERDICT_TEXT = {"PASS": ("通过", "done"), "FAIL": ("未通过", "failed"), "INVALID": ("无效，需重跑", "stalled"),
-                "GO": ("通过（GO）", "done"), "NO-GO": ("未通过（NO-GO）", "failed")}
 
 
 PENDING = "待定"
@@ -1201,77 +1184,6 @@ def roadmap(state: dict, now: Optional[float] = None) -> dict:
     return {"phases": phases, "timeline": timeline_view(state, now, phases),
             "updated_at": str(state.get("updated_at") or PENDING),
             "estimate_note": str(state.get("estimate_note") or "标「估计」的时长与时刻都是估计，不是实测")}
-
-
-def legacy_roadmap(runs: List[dict], p2: Optional[dict], state: dict) -> List[dict]:
-    """The P0-P2 roadmap of the closed Dr. Zero line, computed from its run directories (shown folded)."""
-    by = {r["id"]: r for r in runs}
-    p0 = by.get("p0") or {}
-    p0_types = p0.get("est_by_type") or {}     # observed-or-default seconds per stage type in P0
-
-    def run_time(r: dict, like_p0: bool) -> tuple:
-        """(total, remaining) seconds; P2 arms not yet started are estimated from P0's stage times."""
-        if like_p0 and p0_types and not r["started"]:
-            total = sum(p0_types.get(stage_type(s["name"]), s["est_seconds"]) for s in r["stages"])
-            return total, total
-        total = r.get("est_total_seconds") or 0
-        return total, (r.get("eta_seconds") or 0) if r["started"] else total
-
-    def phase(key, title, what, run_ids, verdict=None, result=None, like_p0=()):
-        rs = [by[i] for i in run_ids if i in by]
-        if verdict in VERDICT_TEXT:
-            status, cls = VERDICT_TEXT[verdict]
-        elif any(r["started"] for r in rs):
-            done = [r["overall_fraction"] for r in rs if r["started"]]
-            status, cls = f"进行中 {round(100 * sum(done) / max(1, len(rs)))}%", "running"
-        else:
-            status, cls = "未开始", "pending"
-        times = [run_time(r, r["id"] in like_p0) for r in rs]
-        total = round(sum(t for t, _ in times)) if rs else None
-        remaining = 0 if verdict in VERDICT_TEXT else (round(sum(x for _, x in times)) if rs else None)
-        return {"key": key, "title": title, "what": what, "gate": ROADMAP_GATES.get(key, ""),
-                "status": status, "state": cls, "result": result,
-                "est_seconds": total, "remaining_seconds": remaining}
-
-    p0_em = [(t, e.get("average")) for t, e in sorted((p0.get("evals") or {}).items())
-             if t != "0" and e and e.get("average") is not None]
-    p0_res = f"第 {p0_em[-1][0]} 轮 EM {p0_em[-1][1]:.3f}" if p0_em else None
-    p1 = by.get("p1") or {}
-    pooled = ((p1.get("summary") or {}).get("pooled") or {})
-    p1_res = (f"η(k=1) {pooled['eta_k1']:.2f}，差值 {pooled['diff']:.2f}"
-              if pooled.get("eta_k1") is not None and pooled.get("diff") is not None else None)
-    prim = (p2 or {}).get("primary") or {}
-    p2_res = (f"NCP−Dr.Zero {prim['ncp_minus_drzero'] * 100:+.1f} pp"
-              if prim.get("ncp_minus_drzero") is not None else None)
-    venue = (state.get("target_venue") or {})
-    p1_verdict = (p1.get("summary") or {}).get("verdict")
-    if p1_verdict == "NO-GO" and not (p2 or {}).get("verdict"):
-        # frozen rule: P1 NO-GO stops the NCP direction, so P2 and its main experiments never run
-        stopped = {"status": "已取消（P1 未通过）", "state": "pending", "est_seconds": 0, "remaining_seconds": 0}
-        out = _roadmap_list(phase, p0, p0_res, p1, p1_res, p2, p2_res, venue)
-        for ph in out:
-            if ph["key"] == "P2":
-                ph.update(stopped, what="NCP 方向按冻结规则停止；下一步：微批次消融 + 重新调研")
-            elif ph["key"] == "M":
-                ph.update(stopped, what="等新方向确定后另行登记")
-        return out
-    return _roadmap_list(phase, p0, p0_res, p1, p1_res, p2, p2_res, venue)
-
-
-def _roadmap_list(phase, p0, p0_res, p1, p1_res, p2, p2_res, venue) -> List[dict]:
-    return [
-        phase("P0", "P0 复现基线", "复现 Dr. Zero 3B 三轮自我进化", ["p0"],
-              (p0.get("summary") or {}).get("verdict"), p0_res),
-        phase("P1", "P1 噪声诊断", "测题池里“运气”的占比，证伪核心假设", ["p1"],
-              (p1.get("summary") or {}).get("verdict"), p1_res),
-        phase("P2", "P2 方法对比", "Dr. Zero / Beta 平滑 / NCP 三臂对比",
-              ["p2-beta", "p2-ncp", "p2-beta-p1", "p2-ncp-p1"], (p2 or {}).get("verdict"), p2_res,
-              like_p0=("p2-beta", "p2-ncp")),
-        phase("M", "主实验", "多种子、7B、消融、推广到其他自博弈", []),
-        {"key": "S", "title": "投稿", "what": f"{venue.get('primary', 'ICML 2027')}（备选 {venue.get('alternative', 'SIGIR 2027')}）",
-         "gate": f"{venue.get('decide_by', '2026-12-15')} 前确定投哪个会", "status": "预计 2027-01 下旬",
-         "state": "pending", "result": None},
-    ]
 
 
 def gpus() -> Optional[List[dict]]:
