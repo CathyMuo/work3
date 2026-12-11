@@ -9,13 +9,14 @@ import os
 import tempfile
 import types
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from work3 import jia_diag
 from work3.jia_g0 import Sizes
 from work3.jia_selftest import SETTINGS, SIZES, FakeEnv, fake_facts, selftest
 from work3.jia_votes import jia_seed
-from work3.mv_core import EXIT_INPUTS, EXIT_OK, EXIT_STOPPED, REPO, Refused
+from work3.mv_core import EXIT_INPUTS, EXIT_OK, EXIT_REFUSED, EXIT_STOPPED, REPO, Refused
 from work3.rspo_bundle import PART_MAX, parse
 
 SEARCHR1_SIDE = ("work3/jia_votes.py", "work3/jia_verl.py", "work3/jia_train.py", "work3/mv_votes.py",
@@ -39,10 +40,16 @@ class Runs(unittest.TestCase):
                 jia_diag.execute("g0", "jia-g0-one", self.args(), env, SIZES, root=tmp)
             with self.assertRaises(Refused):
                 jia_diag.execute("g0", "jia-g0-none", self.args(), env, SIZES, resume=True, root=tmp)
+            with self.assertRaises(Refused) as caught:  # jia_test_v2 freezes G0 only
+                jia_diag.execute("g1", "jia-g1-frozen", self.args(g0_run="jia-g0-one"), env, SIZES, root=tmp)
+            self.assertIn("G1_NOT_FROZEN", str(caught.exception))
+            self.assertFalse((Path(tmp) / "jia-g1-frozen").exists())
             with self.assertRaises(Refused) as caught:
-                jia_diag.execute("g1", "jia-g1-orphan", self.args(g0_run="jia-g0-missing"), env, SIZES, root=tmp)
+                jia_diag.execute("g1", "jia-g1-orphan", self.args(g0_run="jia-g0-missing"), env, SIZES, root=tmp,
+                                 allow_g1=True)
             self.assertIn("G0_NOT_PASSED", str(caught.exception))
             self.assertFalse((Path(tmp) / "jia-g1-orphan").exists())
+            self.assertFalse(jia_diag.G1_FROZEN)
 
     def test_busy_gpus_refuse_before_writing(self):
         class Busy(FakeEnv):
@@ -83,9 +90,9 @@ class Runs(unittest.TestCase):
 
     def test_g1_bundle_sections_ascii_and_size(self):
         with tempfile.TemporaryDirectory() as tmp:
-            jia_diag.execute("g0", "jia-g0-base", self.args(), FakeEnv("pass"), SIZES, root=tmp)
+            jia_diag.execute("g0", "jia-g0-base", self.args(), FakeEnv("pass", g1_set=True), SIZES, root=tmp)
             line, code = jia_diag.execute("g1", "jia-g1-one", self.args(g0_run="jia-g0-base"), FakeEnv("pass"),
-                                          SIZES, root=tmp)
+                                          SIZES, root=tmp, allow_g1=True)
             self.assertEqual((line["verdict"], code), ("PASS_G1", EXIT_OK))
             self.assertTrue(line["bundle_ascii_within_limit"])
             texts = []
@@ -109,7 +116,10 @@ class Runs(unittest.TestCase):
         self.assertEqual(jia_diag.exit_for("UNTESTABLE_G0"), 1)
         self.assertEqual(jia_diag.exit_for("INFEASIBLE_G1"), 1)
         self.assertTrue(jia_diag.RUN_ID.fullmatch("jia-g1-run1"))
+        self.assertTrue(jia_diag.RUN_ID.fullmatch("jia-g0-v2-run1"))
         self.assertFalse(jia_diag.RUN_ID.fullmatch("jia-g2-run1"))
+        self.assertEqual(jia_diag.GPU_MEMORY, 0.65)
+        self.assertEqual(jia_diag.PROTOCOL, "jia_test_v2")
         self.assertEqual(Sizes().per_set * 2, 2000)
         self.assertEqual((Sizes().samples, Sizes().train_samples, Sizes().eval_samples), (64, 8, 16))
 
@@ -305,20 +315,70 @@ class Commands(unittest.TestCase):
                       search_query_block=4, out=out, **extra)
         return types.SimpleNamespace(**values)
 
-    def test_preflight_reports_g0_sets_and_g1_ready(self):
+    def test_preflight_reports_the_v2_sets_and_skips_g1(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "pre.json"
             result, code = jia_diag.preflight(self.namespace(out), env=FakeEnv("pass"))
             self.assertEqual(code, EXIT_OK if result["disk"]["ok"] else EXIT_INPUTS)
             self.assertTrue(result["g0"]["ok"])
             self.assertEqual({label: value["questions"] for label, value in result["g0"]["sets"].items()},
-                             {"e0": 2000, "t0": 2000, "v1": 2000})
-            self.assertTrue(result["g1_ready"])
-            self.assertTrue(out.read_bytes().isascii())
-            result, _ = jia_diag.preflight(self.namespace(out), env=FakeEnv("infeasible"))
-            self.assertFalse(result["g0"]["ok"])
+                             {"e0": 2000, "t0": 2000})
+            for name in ("nq", "hotpotqa"):
+                counts = result["g0"]["counts"][name]
+                self.assertEqual(counts["v1_e0"], 1000)
+                self.assertGreaterEqual(counts["e0_pool"], 1000)
+                self.assertGreater(counts["train_overlap"], 0)
             self.assertFalse(result["g1_ready"])
-            self.assertFalse(result["ok"])
+            self.assertFalse(result["g1"]["frozen"])
+            self.assertTrue(out.read_bytes().isascii())
+            for scenario in ("infeasible", "set_short", "v1_mismatch"):
+                result, code = jia_diag.preflight(self.namespace(out), env=FakeEnv(scenario))
+                self.assertFalse(result["g0"]["ok"] or result["ok"], scenario)
+                self.assertEqual(code, EXIT_INPUTS)
+
+    def test_default_gpu_memory(self):
+        self.assertEqual(jia_diag.build_args(self.namespace("x"))["settings"]["gpu_memory"], 0.65)
+
+    def test_chain_runs_g0_only(self):
+        calls = []
+
+        def fake_run_one(kind, run_id, namespace, g0_run=None):
+            calls.append(kind)
+            return {"run": run_id, "verdict": "PASS_G0", "exit_code": EXIT_OK}, EXIT_OK
+
+        namespace = types.SimpleNamespace(g0_id="jia-g0-v2-run1", g1_id=None)
+        with mock.patch.object(jia_diag, "run_one", side_effect=fake_run_one):
+            line, code = jia_diag.command_chain(namespace)
+        self.assertEqual((calls, code), (["g0"], EXIT_OK))
+        self.assertIn("not frozen", line["g1"])
+
+    def test_diagnose_is_read_only(self):
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            jia_diag.execute("g0", "jia-g0-diag", {"settings": dict(SETTINGS)}, FakeEnv("rescued"), SIZES, root=tmp)
+            run = Path(tmp) / "jia-g0-diag"
+
+            def snapshot():
+                return {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+                        for path in sorted(run.rglob("*")) if path.is_file()}
+
+            before = snapshot()
+            out = Path(tmp) / "d0.json"
+            line, code = jia_diag.command_diagnose(types.SimpleNamespace(run="jia-g0-diag", out=str(out)), root=tmp)
+            self.assertEqual(code, EXIT_OK)
+            self.assertEqual(snapshot(), before)
+            self.assertTrue(out.read_bytes().isascii())
+            report = json.loads(out.read_text(encoding="ascii"))
+            self.assertEqual(report["run_protocol"], "jia_test_v2")
+            self.assertGreater(report["unanswered"]["g0a"]["all"]["closing"]["closed"], 0)
+            self.assertEqual(report["unanswered"]["g0b"]["all"]["closing"]["closed"], 0)
+            self.assertEqual(line["parse"]["g0a"][0], line["parse"]["g0a"][1])
+            inside = types.SimpleNamespace(run="jia-g0-diag", out=str(run / "d0.json"))
+            self.assertEqual(jia_diag.command_diagnose(inside, root=tmp)[1], EXIT_REFUSED)
+            next(run.glob("g0/g0a/chunk-*.jsonl")).unlink()
+            self.assertEqual(jia_diag.command_diagnose(types.SimpleNamespace(run="jia-g0-diag", out=str(out)),
+                                                       root=tmp)[1], EXIT_INPUTS)
 
     def test_unpack_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -338,7 +398,7 @@ class SelfTest(unittest.TestCase):
             result, code = selftest(tmp)
             self.assertEqual(code, 0, json.dumps(result)[:3000])
             self.assertEqual(result["selftest"], "PASS")
-            self.assertEqual(len(result["scenarios"]), 12)
+            self.assertEqual(len(result["scenarios"]), 17)
 
 
 if __name__ == "__main__":

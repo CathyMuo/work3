@@ -1,8 +1,10 @@
-"""Majority-vote credit of jia_test_v1: the leave-one-out differential credit c_i^(k) of section 2.6, its frozen mixture
-and normalisation, the signal density of G0b, and the vote key. Standard library only and Python 3.9 compatible,
-because the advantage wrapper (work3/jia_verl.py) imports it inside the Search-R1 training environment.
+"""Majority-vote credit of jia_test (section 2.6 of v1, unchanged in v2): the leave-one-out differential credit
+c_i^(k), its frozen mixture and normalisation, the signal density of G0b, the vote key, and the protocol's hashes.
+Standard library only and Python 3.9 compatible, because the advantage wrapper (work3/jia_verl.py) imports it inside
+the Search-R1 training environment.
 
-Frozen protocol: research/protocols/jia_test_v1.md (sections 2.1, 2.4 and 2.6).
+Frozen protocols: research/protocols/jia_test_v2.md (current; section 2.1 for the hashes) on top of
+research/protocols/jia_test_v1.md (sections 2.1, 2.4 and 2.6).
 """
 
 import hashlib
@@ -13,7 +15,8 @@ from itertools import combinations
 from work3.mv_votes import credit
 from work3.rspo_text import normalize_answer
 
-PROTOCOL = "jia_test_v1"
+PROTOCOL = "jia_test_v2"
+V1_PROTOCOL = "jia_test_v1"  # only to rebuild the v1 question sets that v2 must avoid
 WEIGHTS = ((1, Fraction(2, 5)), (3, Fraction(3, 10)), (5, Fraction(3, 10)))
 HIGH_KS = (3, 5)
 BOOTSTRAP_SEED = 20261209
@@ -21,8 +24,13 @@ EPSILON = 1e-6  # verl's default for compute_grpo_outcome_advantage; the run use
 
 
 def jia_key(*parts):
-    """SHA-256 hex of "jia_test_v1|part|part|..."."""
+    """SHA-256 hex of "jia_test_v2|part|part|..."."""
     return hashlib.sha256((PROTOCOL + "|" + "|".join(map(str, parts))).encode("utf-8")).hexdigest()
+
+
+def jia_key_v1(*parts):
+    """SHA-256 hex of "jia_test_v1|part|part|...": v1's key, used only to rebuild v1's E0 and T0 (v2 section 2.3)."""
+    return hashlib.sha256((V1_PROTOCOL + "|" + "|".join(map(str, parts))).encode("utf-8")).hexdigest()
 
 
 def jia_seed(*parts):

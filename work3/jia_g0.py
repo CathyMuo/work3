@@ -1,11 +1,13 @@
-"""G0 of jia_test_v1 and the sampling shared with the G1 evaluation: the three frozen question sets (section 2.3), the
-search-agent episodes with real retrieval at temperature 1.0 (several samples per question, plus one greedy sample in
-G1), the GPU worker, and the readings and gates of G0 (section 2.4) and G1 (section 2.5).
+"""G0 of jia_test_v2 and the sampling shared with the G1 evaluation: the frozen question sets E0' and T0' (v2 section
+2.3, avoiding v1's E0 and T0 and every training question), the search-agent episodes with real retrieval at
+temperature 1.0 and, in G0a only, the closing answer turn (v2 section 3.1), the GPU worker, the readings and gates of
+G0 (v1 section 2.4, unchanged), the sensitivity reading and the breakdown of unanswered trajectories (v2 section 2.4,
+descriptive only), and the readings and gates of G1 (v1 section 2.5; G1 is not frozen in v2).
 
 The sets, the episode loop and the readings use the standard library only; the GPU worker
 (`python -m work3.jia_g0 worker`) reuses mv_t3.GpuBackend (vLLM, the exact E5 searcher and the corpus).
 
-Frozen protocol: research/protocols/jia_test_v1.md (sections 2.2 to 2.5).
+Frozen protocols: research/protocols/jia_test_v2.md on top of research/protocols/jia_test_v1.md.
 """
 
 import argparse
@@ -18,7 +20,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
 
-from work3.jia_votes import BOOTSTRAP_SEED, high_share, jia_key, jia_seed, mc_seed, signal, vote_key
+from work3.jia_votes import BOOTSTRAP_SEED, high_share, jia_key, jia_key_v1, jia_seed, mc_seed, signal, vote_key
 from work3.mv_core import StageFailed, claim, json_lines, read_chunk, write_chunk, write_json
 from work3.mv_votes import (LOW_INDEX, credit, kappa, maj_monte_carlo, median, n_correct, number, pass_at_k,
                             top_wrong)
@@ -35,6 +37,16 @@ MODEL = "searchr1"  # the model label of G0 in the Monte Carlo seeds
 G0_VERDICTS = ("PASS_G0", "FAIL_G0", "UNTESTABLE_G0", "INFEASIBLE_G0")
 G1_VERDICTS = ("PASS_G1", "WEAK_G1", "FAIL_G1", "INVALID_G1", "INFEASIBLE_G1")
 ARMS = (("a", "grpo"), ("b", "majority"))  # (arm, objective); arm A is the reference
+# v2 section 2.3: the four FlashRAG files v1 read, byte for byte, and the recorded hashes of v1's E0 and T0
+V1_DATA_SHA256 = {"nq/test": "843bebb083064abb6eb23751f2c8c187e5c448c23900b42ca92f91502a9b7488",
+                  "nq/train": "572685d3f384d9c37479b1fb14232984c85ff13b58923c0c9442232bd5d5647b",
+                  "hotpotqa/dev": "434ec155867019396312f3d466ce3406c71fe8a2917f49f63bb646ec5ad2ff52",
+                  "hotpotqa/train": "a81274abafa899ec0ee073102edbe6bb694a8a1174201b4e43e2bc6c98964d1a"}
+V1_SET_SHA256 = {"e0": "63d1120b65f5baee41c915fc01a8456eb268c11987ce90f7716bfede812cc931",
+                 "t0": "5972d8368428bbb57352239e5829ad787ac8bd4d0a33997cc6e25696d7cac55d"}
+# v2 section 3.1: the closing answer turn of G0a (the prompt is frozen word for word)
+CLOSING_MESSAGE = "\nI have used up my searches. I should now give the final answer between <answer> and </answer>.\n"
+CLOSING_TURN = 6
 
 
 @dataclass(frozen=True)
@@ -64,34 +76,70 @@ def _entry(name, row):
             "golden": list(row["golden"]), "qkey": row["qkey"]}
 
 
-def _ordered(rows, tag, name):
-    return sorted(rows, key=lambda row: jia_key(tag, name, row["qkey"]))
+class SetError(ValueError):
+    """A question set cannot be built as frozen; `code` is SET_SHORT, V1_SET_MISMATCH or ITEM_COLLISION (an input
+    problem, read as INFEASIBLE_G0, never a reason to relax the rule)."""
+
+    def __init__(self, code, message):
+        super().__init__(f"{code}: {message}")
+        self.code, self.detail = code, message
 
 
-def build_sets(eval_rows, train_rows, sizes=Sizes()):
-    """{"e0", "t0", "v1"}: lists of entries in the frozen order, and the counts per set and dataset. eval_rows and
-    train_rows map a dataset name to the de-duplicated rows of kr_data.read_set. A set that cannot be filled raises
-    ValueError (an input problem, not a reading)."""
-    sets, counts = {"e0": [], "t0": [], "v1": []}, {}
-    for name, _eval_split, _train_split in DATASETS:
-        e0 = [_entry(name, row) for row in _ordered(eval_rows[name], "g0", name)[:sizes.per_set]]
-        t0 = [_entry(name, row) for row in _ordered(train_rows[name], "g0train", name)[:sizes.per_set]]
-        taken = {entry["qkey"] for entry in e0}
-        v1 = [_entry(name, row) for row in _ordered(eval_rows[name], "g1val", name)
-              if row["qkey"] not in taken][:sizes.per_set]
-        counts[name] = {"eval_rows": len(eval_rows[name]), "train_rows": len(train_rows[name]), "e0": len(e0),
-                        "t0": len(t0), "v1": len(v1)}
-        for label, chosen in (("e0", e0), ("t0", t0), ("v1", v1)):
-            if len(chosen) != sizes.per_set:
-                raise ValueError(f"SET_SHORT: {label} has {len(chosen)} questions of {name}, {sizes.per_set} needed")
-            if len({entry["item"] for entry in chosen}) != len(chosen):
-                raise ValueError(f"ITEM_COLLISION: two questions of {label}/{name} share an item key")
-            sets[label] += chosen
-    return sets, counts
+def _ordered(rows, tag, name, key=jia_key):
+    return sorted(rows, key=lambda row: key(tag, name, row["qkey"]))
 
 
 def set_sha256(label, entries):
     return jia_key("set", label, *[entry["item"] + "=" + entry["qkey"] for entry in entries])
+
+
+def set_sha256_v1(label, entries):
+    """The set hash v1 recorded (v1's key prefix)."""
+    return jia_key_v1("set", label, *[entry["item"] + "=" + entry["qkey"] for entry in entries])
+
+
+def v1_sets(eval_rows, train_rows, per_set=1000):
+    """v1's E0 and T0 rebuilt by v1's rule (v1 section 2.3) with v1's key prefix: {"e0": [...], "t0": [...]}."""
+    sets = {"e0": [], "t0": []}
+    for name, _eval_split, _train_split in DATASETS:
+        sets["e0"] += [_entry(name, row) for row in _ordered(eval_rows[name], "g0", name, jia_key_v1)[:per_set]]
+        sets["t0"] += [_entry(name, row) for row in _ordered(train_rows[name], "g0train", name, jia_key_v1)[:per_set]]
+    return sets
+
+
+def build_sets(eval_rows, train_rows, train_qkeys, sizes=Sizes(), expected_v1=V1_SET_SHA256):
+    """v2 section 2.3: ({"e0": E0', "t0": T0'}, counts). eval_rows and train_rows map a dataset name to the
+    de-duplicated rows of the FlashRAG files (as v1 read them); train_qkeys is the set of question keys of every valid
+    training row before de-duplication. E0' avoids v1's E0 and every training question, T0' avoids v1's T0; each takes
+    the first sizes.per_set questions per dataset in the v2 key order. v1's sets are rebuilt and checked against
+    `expected_v1` (None skips the check, for the tests only). Raises SetError, never takes fewer questions."""
+    old = v1_sets(eval_rows, train_rows, sizes.per_set)
+    if expected_v1 is not None:
+        for label in ("e0", "t0"):
+            found = set_sha256_v1(label, old[label])
+            if found != expected_v1[label]:
+                raise SetError("V1_SET_MISMATCH", f"rebuilt v1 {label} hashes to {found}, v1 recorded "
+                                                  f"{expected_v1[label]}")
+    old_e0 = {entry["qkey"] for entry in old["e0"]}
+    old_t0 = {entry["qkey"] for entry in old["t0"]}
+    sets, counts = {"e0": [], "t0": []}, {}
+    for name, _eval_split, _train_split in DATASETS:
+        fresh = [row for row in eval_rows[name] if row["qkey"] not in old_e0]
+        e0_pool = [row for row in fresh if row["qkey"] not in train_qkeys]
+        t0_pool = [row for row in train_rows[name] if row["qkey"] not in old_t0]
+        e0 = [_entry(name, row) for row in _ordered(e0_pool, "g0", name)[:sizes.per_set]]
+        t0 = [_entry(name, row) for row in _ordered(t0_pool, "g0train", name)[:sizes.per_set]]
+        counts[name] = {"eval_rows": len(eval_rows[name]), "train_rows": len(train_rows[name]),
+                        "v1_e0": len(eval_rows[name]) - len(fresh), "train_overlap": len(fresh) - len(e0_pool),
+                        "e0_pool": len(e0_pool), "t0_pool": len(t0_pool), "e0": len(e0), "t0": len(t0)}
+        for label, chosen in (("e0", e0), ("t0", t0)):
+            if len(chosen) != sizes.per_set:
+                raise SetError("SET_SHORT", f"{label} has {len(chosen)} eligible questions of {name}, "
+                                            f"{sizes.per_set} needed")
+            if len({entry["item"] for entry in chosen}) != len(chosen):
+                raise SetError("ITEM_COLLISION", f"two questions of {label}/{name} share an item key")
+            sets[label] += chosen
+    return sets, counts
 
 
 def write_entries(path, entries):
@@ -113,15 +161,17 @@ class JTraj(Traj):
     turn: int = 1
     gold_keys: list = field(default_factory=list)
     key: object = None
+    closing: bool = False  # v2 section 3.1: this trajectory gets the closing answer turn if it ends unanswered (G0a)
+    closed: bool = False  # it did get it
 
 
 def gold_keys(golden):
     return sorted({key for key in (normalize_answer(answer) for answer in golden) if key})
 
 
-def build_trajs(tag, entries, samples, greedy, encode_prompt):
+def build_trajs(tag, entries, samples, greedy, encode_prompt, closing=False):
     """`samples` sampled trajectories per question (rollouts 0..samples-1) and, when `greedy`, one greedy trajectory
-    (rollout -1); encode_prompt(user content) -> token ids."""
+    (rollout -1); encode_prompt(user content) -> token ids. `closing` marks them for the closing answer turn (G0a)."""
     trajs = []
     for entry in entries:
         ids = list(encode_prompt(user_message(entry["question"])))
@@ -130,10 +180,10 @@ def build_trajs(tag, entries, samples, greedy, encode_prompt):
         keys = gold_keys(entry["golden"])
         for rollout in range(samples):
             trajs.append(JTraj(tag, "real", entry["item"], entry["dataset"], rollout, list(ids), tag=tag,
-                               gold_keys=keys))
+                               gold_keys=keys, closing=closing))
         if greedy:
             trajs.append(JTraj(tag, "real", entry["item"], entry["dataset"], -1, list(ids), tag=tag, greedy=True,
-                               gold_keys=keys))
+                               gold_keys=keys, closing=closing))
     return trajs
 
 
@@ -191,6 +241,38 @@ def run_episodes(trajs, generate, retrieve, contents_of, encode, on_turn=None):
                 traj.n_search += 1
         if on_turn is not None:
             on_turn(t, trajs)
+    closing_turn(trajs, generate, encode, on_turn)
+
+
+def has_answer(traj):
+    """A non-empty <answer> anywhere in the generated turns (the last one counts, as in v1)."""
+    return bool(extract_answer([turn["text"] for turn in traj.turns]))
+
+
+def closing_turn(trajs, generate, encode, on_turn=None):
+    """v2 section 3.1: after the five turns of the v1 contract, every trajectory marked `closing` that has no non-empty
+    <answer> gets the frozen prompt appended and one more generation (turn 6, same decoding, seed jia_seed(tag, item,
+    r, 6)). Nothing it outputs is executed, and nothing follows it. Trajectories that answered are not touched."""
+    pending = [traj for traj in trajs if traj.closing and not traj.closed and not has_answer(traj)]
+    if not pending:
+        return
+    for traj in pending:
+        _observe(traj, traj.turns[-1], CLOSING_MESSAGE, encode)
+    seeds = [None if traj.greedy else request_seed(traj.tag, traj.item, traj.rollout, CLOSING_TURN) for traj in pending]
+    outputs = generate(pending, CLOSING_TURN, seeds, [max_tokens_for(traj) for traj in pending])
+    if len(outputs) != len(pending):
+        raise ValueError(f"closing turn: {len(outputs)} outputs for {len(pending)} requests")
+    for traj, seed, output in zip(pending, seeds, outputs):
+        text, gen_tokens, finish, stop_str = output[:4]
+        kind, _content = parse_action(text)
+        traj.turns.append({"t": CLOSING_TURN, "seed": seed, "gen_tokens": gen_tokens, "finish": finish,
+                           "stop_str": stop_str, "action": kind, "query": None, "shown": None, "obs_tokens": None,
+                           "obs_truncated": None, "text": text, "closing": True})
+        traj.context += list(encode(text))
+        traj.turn = CLOSING_TURN + 1
+        traj.closed = True
+    if on_turn is not None:
+        on_turn(CLOSING_TURN, trajs)
 
 
 def record_of(traj):
@@ -198,16 +280,23 @@ def record_of(traj):
     traj.answer = extract_answer([turn["text"] for turn in traj.turns])
     traj.key = vote_key(traj.answer)
     traj.em = int(traj.key is not None and traj.key in traj.gold_keys)
+    closing_answer = traj.closed and bool(extract_answer([traj.turns[-1]["text"]]))
+    turns = []
+    for turn in traj.turns:
+        row = {"action": turn["action"], "finish": turn["finish"], "gen_tokens": turn["gen_tokens"],
+               "query": turn["query"]}
+        if turn.get("closing"):
+            row["closing"] = True
+        turns.append(row)
     return {"item": traj.item, "dataset": traj.dataset, "tag": traj.tag, "rollout": traj.rollout,
             "greedy": traj.greedy, "answer": traj.answer, "key": traj.key, "em": traj.em,
             "finished": bool(traj.turns) and traj.turns[-1]["finish"] != "length", "done": traj.done,
-            "n_search": traj.n_search, "n_invalid": traj.n_invalid,
-            "turns": [{"action": turn["action"], "finish": turn["finish"], "gen_tokens": turn["gen_tokens"],
-                       "query": turn["query"]} for turn in traj.turns]}
+            "n_search": traj.n_search, "n_invalid": traj.n_invalid, "closed": traj.closed,
+            "closing_answer": closing_answer, "turns": turns}
 
 
-def process_unit(tag, entries, samples, greedy, backend):
-    trajs = build_trajs(tag, entries, samples, greedy, backend.encode_prompt)
+def process_unit(tag, entries, samples, greedy, backend, closing=False):
+    trajs = build_trajs(tag, entries, samples, greedy, backend.encode_prompt, closing)
     run_episodes(trajs, backend.generate, backend.retrieve, backend.contents_of, backend.encode,
                  getattr(backend, "on_turn", None))
     return [record_of(traj) for traj in trajs]
@@ -258,7 +347,7 @@ def worker(args):
                 backend = GpuBackend(plan)
             backend.on_turn = lambda t, every, label=unit["name"]: write_status(t, label)
             rows = process_unit(plan["tag"], [entries[item] for item in unit["items"]], plan["samples"],
-                                plan["greedy"], backend)
+                                plan["greedy"], backend, plan.get("closing", False))
             backend.searcher.cache.clear()
             write_chunk(Path(unit["path"]), rows)
             done += 1
@@ -302,6 +391,76 @@ def parse_rate(records):
     with a non-empty <answer> (the 98% feasibility condition)."""
     finished = [row for row in records if row["finished"]]
     return sum(1 for row in finished if row["answer"]), len(finished)
+
+
+UNANSWERED_CLASSES = ("last_truncated", "search_budget", "format", "empty_answer")
+
+
+def unanswered_class(turns, answer):
+    """v2 section 2.4: why a trajectory ends without a non-empty <answer>, from its last generation (None when it
+    answered): the cap was hit, it still searched, no closed action tag, or an empty <answer>."""
+    if answer or not turns:
+        return None if answer else "format"
+    last = turns[-1]
+    if last["finish"] == "length":
+        return "last_truncated"
+    if last["action"] == "search":
+        return "search_budget"
+    if last["action"] == "answer":
+        return "empty_answer"
+    return "format"
+
+
+def _quantile(values, q):
+    return values[int(q * (len(values) - 1))] if values else None
+
+
+def _breakdown_of(records):
+    total = len(records)
+    share = (lambda count: number(Fraction(count, total))) if total else (lambda count: None)
+    final, before, prior, closed, closed_answered = {}, {}, 0, 0, 0
+    turn_stats = {}
+    for row in records:
+        turns = row["turns"]
+        for index, turn in enumerate(turns, 1):
+            slot = turn_stats.setdefault(str(index), {"turns": 0, "cap_hits": 0, "lengths": []})
+            slot["turns"] += 1
+            slot["cap_hits"] += turn["finish"] == "length"
+            slot["lengths"].append(turn["gen_tokens"])
+        kind = unanswered_class(turns, row["answer"])
+        if kind is not None:
+            final[kind] = final.get(kind, 0) + 1
+            prior += any(turn["finish"] == "length" for turn in turns[:-1])
+        if row.get("closed"):
+            closed += 1
+            closed_answered += bool(row.get("closing_answer"))
+            first = [turn for turn in turns if not turn.get("closing")]
+            early = unanswered_class(first, None)  # by construction no non-empty answer before the closing turn
+            before[early] = before.get(early, 0) + 1
+    unanswered = sum(final.values())
+    out = {"trajectories": total, "unanswered": unanswered, "unanswered_share": share(unanswered),
+           "final": {kind: {"count": final.get(kind, 0), "share": share(final.get(kind, 0))}
+                     for kind in UNANSWERED_CLASSES},
+           "unanswered_with_earlier_cap_hit": prior,
+           "closing": {"closed": closed, "answered_in_closing_turn": closed_answered,
+                       "before_closing": {kind: before.get(kind, 0) for kind in UNANSWERED_CLASSES}},
+           "turns": {}}
+    for index, slot in sorted(turn_stats.items(), key=lambda item: int(item[0])):
+        lengths = sorted(slot["lengths"])
+        out["turns"][index] = {"turns": slot["turns"], "cap_hits": slot["cap_hits"],
+                               "gen_tokens": {"p50": _quantile(lengths, 0.5), "p90": _quantile(lengths, 0.9),
+                                              "p99": _quantile(lengths, 0.99), "max": lengths[-1] if lengths else None}}
+    return out
+
+
+def unanswered_breakdown(records):
+    """v2 section 2.4, descriptive only: the breakdown of one phase's records by dataset and over all; shares are of
+    all trajectories. Never used by a gate or the verdict."""
+    out = {}
+    for name, _eval_split, _train_split in DATASETS:
+        out[name] = _breakdown_of([row for row in records if row["dataset"] == name])
+    out["all"] = _breakdown_of(records)
+    return out
 
 
 def question_readings(entry, keys, ks, run, model, subsets):
@@ -356,19 +515,36 @@ def bootstrap_low(indicators, replicates, seed=BOOTSTRAP_SEED):
     return counts[LOW_INDEX * replicates // 10000]
 
 
-def analyse_g0(sets, records_a, records_b, run, sizes=Sizes()):
-    """(summary, verdict, reason) of G0. records_a: the G0a records over E0; records_b: the G0b records over T0."""
-    e0, t0 = sets["e0"], sets["t0"]
+def _premise(e0, records_a, run, sizes):
+    """Question rows and the three G0a numbers (n_F, bootstrap count at 250, Pass@k, Maj@k) of a set of records."""
     table = group_records(e0, records_a, sizes.samples)
     rows = [question_readings(entry, table[entry["item"]]["keys"], sizes.ks, run, MODEL, sizes.mc_subsets)
             for entry in e0]
-    readings = by_dataset(rows, records_a, sizes.ks)
-    total = len(rows)
     n_flip = sum(1 for row in rows if row["flippable"])
     low = bootstrap_low([1 if row["flippable"] else 0 for row in rows], sizes.replicates)
-    pass_k = sum((row["pass"][sizes.gate_k] for row in rows), Fraction(0)) / total
-    maj_k = sum((row["maj"][sizes.gate_k] for row in rows), Fraction(0)) / total
-    gap = pass_k - maj_k
+    pass_k = sum((row["pass"][sizes.gate_k] for row in rows), Fraction(0)) / len(rows)
+    maj_k = sum((row["maj"][sizes.gate_k] for row in rows), Fraction(0)) / len(rows)
+    return rows, n_flip, low, pass_k, maj_k
+
+
+def sensitivity_closing_as_bottom(e0, records_a, run, n_nz, groups, sizes=Sizes()):
+    """v2 section 2.4, descriptive only: the three gate readings again with every answer that came from the closing
+    turn counted as no vote (bottom). G0b has no closing turn, so the signal density is unchanged. Never used by the
+    verdict."""
+    closing = sum(1 for row in records_a if row.get("closing_answer"))
+    altered = [dict(row, key=None) if row.get("closing_answer") else row for row in records_a]
+    _rows, n_flip, low, pass_k, maj_k = _premise(e0, altered, run, sizes)
+    return {"descriptive_only": True, "closing_answers": closing,
+            "readings": g0_gates(n_flip, low, len(e0), pass_k, maj_k, n_nz, groups)}
+
+
+def analyse_g0(sets, records_a, records_b, run, sizes=Sizes()):
+    """(summary, verdict, reason) of G0. records_a: the G0a records over E0'; records_b: the G0b records over T0'.
+    The verdict uses the main readings only; the sensitivity reading and the unanswered breakdown are descriptive."""
+    e0, t0 = sets["e0"], sets["t0"]
+    rows, n_flip, low, pass_k, maj_k = _premise(e0, records_a, run, sizes)
+    readings = by_dataset(rows, records_a, sizes.ks)
+    total = len(rows)
     train = group_records(t0, records_b, sizes.train_samples)
     n_nz = n_mixed = 0
     sums_list = []
@@ -394,7 +570,10 @@ def analyse_g0(sets, records_a, records_b, run, sizes=Sizes()):
                                                              len(records_b), 4) if records_b else None},
                "parse": {"answered": answered, "finished": finished, "g0a": [answered_a, finished_a],
                          "g0b": [answered_b, finished_b], "holds": parse_holds(answered, finished)},
-               "gates": gates}
+               "gates": gates,
+               "unanswered": {"g0a": unanswered_breakdown(records_a), "g0b": unanswered_breakdown(records_b)},
+               "sensitivity_closing_as_bottom": sensitivity_closing_as_bottom(e0, records_a, run, n_nz, len(t0),
+                                                                              sizes)}
     verdict, reason = g0_verdict(summary["parse"]["holds"], gates)
     return summary, verdict, reason
 

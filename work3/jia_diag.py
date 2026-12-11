@@ -1,12 +1,12 @@
-"""Test experiment jia_test_v1 (majority-vote objective on search agents): command line and orchestration.
+"""Test experiment jia_test_v2 (majority-vote objective on search agents): command line and orchestration.
 
     selftest   every verdict row of G0 and G1, resume after a crash and the bundle on synthetic stand-ins, no GPU
-    preflight  CPU-only check of every input of G0 and G1: the three question sets and their hashes, the trainer
-               inventory of Search-R1's veRL (safe while the keep-alive training runs)
-    g0         G0: premise and objective feasibility (inference only, four GPUs)
-    g1         G1: short paired training, GRPO against the majority-vote objective (four GPUs); refused unless the
-               named G0 run read PASS_G0
-    chain      g0, then g1 only when g0 read PASS_G0
+    preflight  CPU-only check of every G0 input: the four data files, the rebuilt v1 sets, the pools and hashes of
+               E0' and T0' (safe while the keep-alive training runs); no trainer inventory, G1 is not frozen in v2
+    g0         G0: premise and objective feasibility (inference only, four GPUs), with the closing answer turn in G0a
+    g1         G1: refused, because jia_test_v2 freezes G0 only (G1 needs its own frozen increment)
+    chain      g0 only, for the same reason
+    diagnose   CPU-only, read-only breakdown of the unanswered trajectories of an existing G0 run (v1 or v2)
     resume     continue a run from its last completed stage
     status     stages and progress of a run
     unpack     join and verify a returned bundle into files
@@ -15,7 +15,8 @@ Exit codes: 0 a research verdict, 1 a validity or feasibility condition does not
 before anything was written, 3 a stage stopped (partial bundle), 4 an input is missing or does not match its
 checksum. The last line printed is one JSON object.
 
-Guide: docs/factory/jia_test.md; frozen protocol: research/protocols/jia_test_v1.md.
+Guide: docs/factory/jia_test.md (v2 section); frozen protocols: research/protocols/jia_test_v2.md on top of
+research/protocols/jia_test_v1.md.
 """
 
 import argparse
@@ -50,7 +51,8 @@ STAGES = {"g0": ("G0_INPUTS", "G0_SAMPLE", "G0_TRAINDIST", "G0_READ"),
           "g1": ("G1_PREP", "G1_SMOKE", "G1_TRAIN_A", "G1_TRAIN_B", "G1_EVAL", "G1_READ")}
 RESEARCH = {"PASS_G0", "FAIL_G0", "PASS_G1", "WEAK_G1", "FAIL_G1"}
 LIMITS = {"g0": 4 * 3600, "g1": 48 * 3600}
-GPU_MEMORY, MAX_NUM_SEQS, MAX_BATCHED_TOKENS = 0.72, 1024, 131072
+GPU_MEMORY, MAX_NUM_SEQS, MAX_BATCHED_TOKENS = 0.65, 1024, 131072  # v2 section 2.1: 0.72 ran out of memory in v1
+G1_FROZEN = False  # v2 section 2.7: G1 needs its own frozen increment; until then g1 is refused and chain runs G0 only
 SEARCH_DOC_BLOCK, SEARCH_QUERY_BLOCK = 1 << 20, 2048
 GPU_SEED = 20261209
 PATH_KEYS = ("searchr1_ckpt", "e5", "data_root", "corpus", "index_root", "searchr1_repo", "searchr1_python",
@@ -418,7 +420,6 @@ class RealEnv:
 
     # G0 ---------------------------------------------------------------------
     def g0_inputs(self, ctx):
-        from work3.kr_data import read_set
         from work3.rspo_inventory import r2_corpus, r3_shards, r5_e5, r7_checkpoints, stored_shards
 
         args = ctx.args
@@ -442,16 +443,21 @@ class RealEnv:
         if failed:
             raise InputsFailed("MISSING_INPUTS", "inputs not usable: " + ", ".join(
                 f"{name} ({found[name].get('error') or found[name].get('reason') or 'checks failed'})" for name in failed))
-        eval_rows, train_rows, files = {}, {}, {}
+        eval_rows, train_rows, train_qkeys, files = {}, {}, set(), {}
         try:
             for name, eval_split, train_split in jia_g0.DATASETS:
-                eval_rows[name], stats = read_set(args["data_root"], name, eval_split)
+                eval_rows[name], stats, _keys = read_set_all(args["data_root"], name, eval_split)
                 files[f"{name}/{eval_split}"] = {key: value for key, value in stats.items() if key != "samples"}
-                train_rows[name], stats = read_set(args["data_root"], name, train_split)
+                train_rows[name], stats, keys = read_set_all(args["data_root"], name, train_split)
                 files[f"{name}/{train_split}"] = {key: value for key, value in stats.items() if key != "samples"}
-            sets, counts = jia_g0.build_sets(eval_rows, train_rows, ctx.sizes)
+                train_qkeys |= keys
+            changed = [label for label, digest in jia_g0.V1_DATA_SHA256.items()
+                       if files[label].get("sha256") != digest]
+            if changed:
+                raise InputsFailed("INPUTS_CHANGED", "data files differ from those v1 read: " + ", ".join(changed))
+            sets, counts = jia_g0.build_sets(eval_rows, train_rows, train_qkeys, ctx.sizes)
         except ValueError as error:
-            raise InputsFailed(getattr(error, "code", "DATA"), str(error)) from error
+            raise InputsFailed(getattr(error, "code", "DATA"), getattr(error, "detail", str(error))) from error
         shards = stored_shards(args["index_root"])
         expected = {key: shards[0]["data"][key] for key in ("protocol", "model_sha256", "corpus_range_sha256",
                                                             "encoder_version")}
@@ -463,7 +469,7 @@ class RealEnv:
                 "inventory": {name: {key: value.get(key) for key in ("ok", "checks", "path", "selected", "candidates")
                                      if key in value} for name, value in found.items()}}
 
-    def run_units(self, ctx, phase, tag, samples, greedy, entries_path, units, policy):
+    def run_units(self, ctx, phase, tag, samples, greedy, entries_path, units, policy, closing=False):
         pending = [unit for unit in units if read_chunk(unit["path"]) is None]
         if not pending:
             return
@@ -474,6 +480,7 @@ class RealEnv:
         processes = []
         for rank, device in enumerate(self.devices()):
             plan = {"protocol": PROTOCOL, "rank": rank, "tag": tag, "samples": samples, "greedy": greedy,
+                    "closing": closing,
                     "policy": str(policy), "chat_kwargs": {}, "e5": backend["e5"], "shards": backend["shards"],
                     "expected_manifest": backend["expected_manifest"], "corpus": backend["corpus"],
                     "offsets": backend["offsets"], "entries": str(entries_path), "units": units, "claims": str(claims),
@@ -688,13 +695,14 @@ def stage_g0(ctx, env, stage):
                                 "items_sha256": sha256_file(g0 / f"{label}.jsonl")} for label, entries in sets.items()}
         write_json(info_path, info)
         ctx.files["g0"] = info
-        return ["g0/inputs.json", "g0/e0.jsonl", "g0/t0.jsonl", "g0/v1.jsonl"], None
+        return ["g0/inputs.json"] + [f"g0/{label}.jsonl" for label in sets], None
     info = ctx.files.setdefault("g0", read_json(info_path))
     ctx.files["backend"] = info["backend"]
     if stage == "G0_SAMPLE":
         e0 = load_lines(g0 / "e0.jsonl")
         units = jia_g0.plan_units(g0, "g0a", e0)
-        env.run_units(ctx, "g0a", "g0", sizes.samples, False, g0 / "e0.jsonl", units, info["backend"]["policy"])
+        env.run_units(ctx, "g0a", "g0", sizes.samples, False, g0 / "e0.jsonl", units, info["backend"]["policy"],
+                      closing=True)  # v2 section 3.1: the closing answer turn in G0a only
         jia_g0.collect(units)
         return [], None
     if stage == "G0_TRAINDIST":
@@ -712,6 +720,19 @@ def stage_g0(ctx, env, stage):
                    sets=info["sets"])
     write_json(g0 / "summary.json", summary)
     return ["g0/summary.json"], verdict
+
+
+def read_set_all(data_root, name, split):
+    """kr_data.read_set (the de-duplicated rows and the read statistics, exactly as v1 read them) plus the question keys
+    of every valid row before de-duplication (v2 section 2.3), from one read of the file."""
+    from work3.kr_data import DataError
+    from work3.rspo_data import dedupe, read_flashrag
+
+    path = Path(data_root) / name / f"{split}.jsonl"
+    if not path.is_file():
+        raise DataError(f"MISSING_{name.upper()}", f"{path} does not exist")
+    found = read_flashrag(path)
+    return dedupe(found["rows"])[0], found["stats"], {row["qkey"] for row in found["rows"]}
 
 
 def g0_run_state(root, g0_run):
@@ -837,11 +858,14 @@ def exit_for(verdict):
     return EXIT_OK if verdict in RESEARCH else EXIT_INVALID
 
 
-def execute(kind, run_id, args, env=None, sizes=None, resume=False, root=None):
-    """One run; returns (final line, exit code). Nothing is written when the run is refused."""
+def execute(kind, run_id, args, env=None, sizes=None, resume=False, root=None, allow_g1=False):
+    """One run; returns (final line, exit code). Nothing is written when the run is refused. G1 is refused while
+    G1_FROZEN is False (v2 section 2.7); `allow_g1` lets the self-test and the unit tests exercise the G1 code."""
     env = env or RealEnv()
     sizes = sizes or Sizes()
     root = Path(root) if root else run_root()
+    if kind == "g1" and not (G1_FROZEN or allow_g1):
+        raise Refused("G1_NOT_FROZEN: jia_test_v2 freezes G0 only; G1 needs its own frozen increment first")
     if not RUN_ID.fullmatch(run_id or "") or not run_id.startswith(f"jia-{kind}-"):
         raise Refused(f"run name {run_id!r} does not match jia-{kind}-[a-z0-9][a-z0-9-]{{0,40}}")
     directory = root / run_id
@@ -992,8 +1016,9 @@ def finish(ctx, verdict, reason, code, started):
 # ----------------------------------------------------------------------------- preflight
 
 def preflight(namespace, env=None):
-    """CPU only: the G0 inputs and sets exactly as the run builds them, and the trainer inventory of G1; no run
-    directory is written. Safe while the keep-alive training runs."""
+    """CPU only: the G0 inputs and sets exactly as the run builds them (the data-file hashes, the rebuilt v1 sets, the
+    pools and hashes of E0' and T0'); the trainer inventory of G1 only once G1 is frozen. No run directory is written.
+    Safe while the keep-alive training runs."""
     env = env or RealEnv()
     started = time.time()
     fingerprint, _ = code_fingerprint(files=CODE_FILES)
@@ -1014,13 +1039,18 @@ def preflight(namespace, env=None):
                                  for label, entries in sets.items()}}
     except Exception as error:  # every part is reported, whatever fails
         result["g0"] = {"ok": False, "error": f"{getattr(error, 'code', type(error).__name__)}: {error}"[:1500]}
-    try:
-        with tempfile.TemporaryDirectory(prefix="jia-preflight-") as scratch:
-            facts = env.probe(args, Path(scratch))
-        plan, reasons, warnings = g1_decision(facts, Sizes())
-        result["g1"] = inventory_record(facts, plan, reasons, warnings)
-    except Exception as error:
-        result["g1"] = {"g1_ready": False, "reasons": [f"{getattr(error, 'code', type(error).__name__)}: {error}"[:1500]]}
+    if not G1_FROZEN:
+        result["g1"] = {"g1_ready": False, "frozen": False,
+                        "note": "G1 is not frozen in jia_test_v2; no trainer inventory (protocol section 2.7)"}
+    else:
+        try:
+            with tempfile.TemporaryDirectory(prefix="jia-preflight-") as scratch:
+                facts = env.probe(args, Path(scratch))
+            plan, reasons, warnings = g1_decision(facts, Sizes())
+            result["g1"] = inventory_record(facts, plan, reasons, warnings)
+        except Exception as error:
+            result["g1"] = {"g1_ready": False,
+                            "reasons": [f"{getattr(error, 'code', type(error).__name__)}: {error}"[:1500]]}
     result["g1_ready"] = bool(result["g1"].get("g1_ready"))
     reasons = env.gpu_refusals()
     result["gpus"] = {"idle": not reasons, "reasons": reasons, "note": "reported only; the runs check again"}
@@ -1083,7 +1113,7 @@ def add_paths(parser):
     paths.add_argument("--retriever-python", type=Path, default=None,
                        help="G1: interpreter of the retrieval server (default --searchr1-python)")
     gpu = parser.add_argument_group("GPU settings")
-    gpu.add_argument("--gpu-memory", type=float, default=None, help="default 0.72; 0.65 on OOM")
+    gpu.add_argument("--gpu-memory", type=float, default=None, help="default 0.65 (jia_test_v2)")
     gpu.add_argument("--max-num-seqs", type=int, default=MAX_NUM_SEQS)
     gpu.add_argument("--max-batched-tokens", type=int, default=MAX_BATCHED_TOKENS)
     gpu.add_argument("--search-doc-block", type=int, default=SEARCH_DOC_BLOCK)
@@ -1160,6 +1190,9 @@ def command_chain(namespace):
     line, code = run_one("g0", namespace.g0_id, namespace)
     print(json.dumps(line, ensure_ascii=True), flush=True)
     lines = [{key: line.get(key) for key in ("run", "verdict", "exit_code")}]
+    if not G1_FROZEN:
+        return {"chain": lines, "g1": "not started: G1 is not frozen in jia_test_v2"}, \
+            EXIT_OK if code in (EXIT_OK, EXIT_INVALID) else code
     if line.get("verdict") != "PASS_G0":
         return {"chain": lines, "g1": "not started: G0 did not read PASS_G0"}, \
             EXIT_OK if code in (EXIT_OK, EXIT_INVALID) else code
@@ -1167,6 +1200,43 @@ def command_chain(namespace):
     print(json.dumps(line, ensure_ascii=True), flush=True)
     lines.append({key: line.get(key) for key in ("run", "verdict", "exit_code")})
     return {"chain": lines}, EXIT_OK if code in (EXIT_OK, EXIT_INVALID) else code
+
+
+def command_diagnose(namespace, root=None):
+    """CPU only and read only: the breakdown of the unanswered trajectories of an existing G0 run (v2 section 2.4 and
+    section 4), from its verified chunk files, written to --out (never inside the run directory). Descriptive only: it
+    takes part in no verdict and changes no reading of the run."""
+    directory = (Path(root) if root else run_root()) / namespace.run
+    out = Path(namespace.out).resolve()
+    if directory.resolve() in out.parents:
+        return {"run": namespace.run, "error": "OUT_INSIDE_RUN: --out must be outside the run directory"}, \
+            EXIT_REFUSED
+    g0 = directory / "g0"
+    try:
+        sets = {label: load_lines(g0 / f"{label}.jsonl") for label in ("e0", "t0")}
+    except OSError as error:
+        return {"run": namespace.run, "error": f"MISSING_SETS: {error}"[:500]}, EXIT_INPUTS
+    records, missing = {}, []
+    for phase, label in (("g0a", "e0"), ("g0b", "t0")):
+        records[phase] = []
+        for unit in jia_g0.plan_units(g0, phase, sets[label]):
+            found = read_chunk(unit["path"])
+            if found is None:
+                missing.append(unit["name"])
+            else:
+                records[phase] += found
+    if missing:
+        return {"run": namespace.run, "error": "MISSING_CHUNKS: " + ", ".join(missing)}, EXIT_INPUTS
+    try:
+        protocol = read_json(directory / "inputs.json").get("protocol")
+    except (OSError, ValueError):
+        protocol = None
+    result = {"run": namespace.run, "run_protocol": protocol, "created_utc": utc_now(),
+              "parse": {phase: list(jia_g0.parse_rate(rows)) for phase, rows in records.items()},
+              "unanswered": {phase: jia_g0.unanswered_breakdown(rows) for phase, rows in records.items()}}
+    write_json(out, result)
+    return {"run": namespace.run, "out": str(out), "parse": result["parse"],
+            "unanswered": {phase: value["all"]["final"] for phase, value in result["unanswered"].items()}}, EXIT_OK
 
 
 def main(argv=None):
@@ -1181,7 +1251,7 @@ def main(argv=None):
     add_paths(one)
     chain = sub.add_parser("chain")
     chain.add_argument("--g0-id", required=True)
-    chain.add_argument("--g1-id", required=True)
+    chain.add_argument("--g1-id", default=None, help="used only once G1 is frozen")
     add_paths(chain)
     pre = sub.add_parser("preflight")
     add_paths(pre)
@@ -1192,6 +1262,9 @@ def main(argv=None):
     one.add_argument("--id", required=True)
     one = sub.add_parser("unpack")
     one.add_argument("--bundle", nargs="+", required=True)
+    one.add_argument("--out", required=True)
+    one = sub.add_parser("diagnose")
+    one.add_argument("--run", required=True)
     one.add_argument("--out", required=True)
     one = sub.add_parser("selftest")
     one.add_argument("--out", type=Path, required=True)
@@ -1210,6 +1283,8 @@ def main(argv=None):
         line, code = command_status(namespace)
     elif namespace.command == "unpack":
         line, code = command_unpack(namespace)
+    elif namespace.command == "diagnose":
+        line, code = command_diagnose(namespace)
     else:
         from work3.jia_selftest import selftest
 

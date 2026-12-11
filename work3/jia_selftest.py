@@ -1,7 +1,9 @@
-"""Self-test of jia_test_v1: every verdict row of G0 (section 2.4) and G1 (section 2.5), the refusal of G1 after a
-G0 that did not pass, a crash followed by resume, and the ASCII bundle, on synthetic stand-ins (no GPU, standard
-library only). The orchestration, the stage markers, the episode loop, the readings, the trainer plan and the gates
-are the real ones; only the inputs, the generation and the training are replaced.
+"""Self-test of jia_test_v2: every verdict row of G0 (v2 section 2.6, including SET_SHORT and a v1-set mismatch), the
+closing answer turn rescuing unanswered G0a trajectories, every verdict row of G1 (v1 section 2.5, exercised through
+the test switch while G1 is not frozen), the refusals of G1, a crash followed by resume, and the ASCII bundle, on
+synthetic stand-ins (no GPU, standard library only). The orchestration, the stage markers, the episode loop, the
+readings, the trainer plan and the gates are the real ones; only the inputs, the generation and the training are
+replaced.
 """
 
 import shutil
@@ -59,12 +61,13 @@ def fake_facts(scenario):
 
 
 class FakeEnv:
-    """Synthetic inputs, generation and training; `crash_after` raises after that many generated units."""
+    """Synthetic inputs, generation and training; `crash_after` raises after that many generated units; `g1_set` adds
+    a G1 validation set to the G0 inputs (v2 builds none; only the G1 scenarios of the self-test need one)."""
 
     name = "selftest"
 
-    def __init__(self, scenario, crash_after=None):
-        self.scenario, self.crash_after = scenario, crash_after
+    def __init__(self, scenario, crash_after=None, g1_set=False):
+        self.scenario, self.crash_after, self.g1_set = scenario, crash_after, g1_set
         self.generated = 0
         self.trained = []
 
@@ -81,14 +84,32 @@ class FakeEnv:
         if self.scenario == "infeasible":
             raise InputsFailed("MISSING_INPUTS", "synthetic: the E5 index is missing")
         sizes = ctx.sizes
-        eval_rows = {name: fake_rows(name, "eval", 3 * sizes.per_set) for name, _, _ in jia_g0.DATASETS}
+        eval_count = sizes.per_set + 5 if self.scenario == "set_short" else 3 * sizes.per_set
+        eval_rows = {name: fake_rows(name, "eval", eval_count) for name, _, _ in jia_g0.DATASETS}
         train_rows = {name: fake_rows(name, "train", 2 * sizes.per_set) for name, _, _ in jia_g0.DATASETS}
-        sets, counts = jia_g0.build_sets(eval_rows, train_rows, sizes)
+        # every seventh evaluation question also occurs (twice, so de-duplication dropped it) in a training file
+        train_qkeys = {row["qkey"] for rows in train_rows.values() for row in rows} | \
+            {row["qkey"] for rows in eval_rows.values() for row in rows[::7]}
+        old = jia_g0.v1_sets(eval_rows, train_rows, sizes.per_set)
+        expected = {label: jia_g0.set_sha256_v1(label, entries) for label, entries in old.items()}
+        if self.scenario == "v1_mismatch":
+            expected = {"e0": "0" * 64, "t0": expected["t0"]}
+        try:
+            sets, counts = jia_g0.build_sets(eval_rows, train_rows, train_qkeys, sizes, expected)
+        except jia_g0.SetError as error:
+            raise InputsFailed(error.code, error.detail) from error
+        if self.g1_set:
+            taken = {entry["qkey"] for entry in sets["e0"] + old["e0"]}
+            sets["v1"] = []
+            for name, _, _ in jia_g0.DATASETS:
+                rows = sorted((row for row in eval_rows[name] if row["qkey"] not in taken),
+                              key=lambda row: jia_key("g1val", name, row["qkey"]))[:sizes.per_set]
+                sets["v1"] += [jia_g0._entry(name, row) for row in rows]
         return {"sets": sets, "counts": counts, "files": {}, "inventory": {},
                 "backend": {"policy": "fake-start", "e5": "fake-e5", "corpus": "fake", "offsets": "fake",
                             "shards": [], "expected_manifest": {}}}
 
-    def run_units(self, ctx, phase, tag, samples, greedy, entries_path, units, policy):
+    def run_units(self, ctx, phase, tag, samples, greedy, entries_path, units, policy, closing=False):
         entries = {entry["item"]: entry for entry in jia_g0.read_entries(entries_path)}
         order = {item: index for index, item in enumerate(entries)}
         for unit in units:
@@ -99,7 +120,7 @@ class FakeEnv:
                 raise RuntimeError("simulated worker crash")
             agent = FakeAgent(self.scenario, policy, entries, order)
             write_chunk(Path(unit["path"]), jia_g0.process_unit(tag, [entries[item] for item in unit["items"]],
-                                                                samples, greedy, agent))
+                                                                samples, greedy, agent, closing))
 
     def probe(self, args, directory, train=True):
         return fake_facts(self.scenario)
@@ -128,7 +149,8 @@ class FakeEnv:
 
 
 class FakeAgent:
-    """A scripted agent: searches once, then answers by a fixed table of (scenario, phase, question, rollout)."""
+    """A scripted agent: searches once, then answers by a fixed table of (scenario, phase, question, rollout). In the
+    "rescued" scenario every eighth G0a rollout keeps searching through turn 5 and answers only in the closing turn."""
 
     def __init__(self, scenario, policy, entries, order):
         self.scenario, self.policy, self.entries, self.order = scenario, str(policy), entries, order
@@ -165,7 +187,8 @@ class FakeAgent:
     def generate(self, active, t, seeds, limits):
         out = []
         for traj in active:
-            if t == 1:
+            stubborn = self.scenario == "rescued" and traj.tag == "g0" and traj.rollout % 8 == 0
+            if t == 1 or (stubborn and t < jia_g0.CLOSING_TURN):
                 text = f"<search> {self.entries[traj.item]['question']} </search>"
             else:
                 answer = self.answer(traj)
@@ -181,7 +204,9 @@ class FakeAgent:
 
 
 SCENARIOS = [("g0", "pass", "PASS_G0", EXIT_OK), ("g0", "fail", "FAIL_G0", EXIT_OK),
-             ("g0", "untestable", "UNTESTABLE_G0", EXIT_INVALID), ("g0", "infeasible", "INFEASIBLE_G0", EXIT_INPUTS),
+             ("g0", "untestable", "UNTESTABLE_G0", EXIT_INVALID), ("g0", "rescued", "PASS_G0", EXIT_OK),
+             ("g0", "infeasible", "INFEASIBLE_G0", EXIT_INPUTS), ("g0", "set_short", "INFEASIBLE_G0", EXIT_INPUTS),
+             ("g0", "v1_mismatch", "INFEASIBLE_G0", EXIT_INPUTS),
              ("g1", "pass", "PASS_G1", EXIT_OK), ("g1", "weak", "WEAK_G1", EXIT_OK), ("g1", "fail", "FAIL_G1", EXIT_OK),
              ("g1", "infeasible", "INFEASIBLE_G1", EXIT_INVALID), ("g1", "smoke", "INFEASIBLE_G1", EXIT_INVALID),
              ("g1", "invalid", "INVALID_G1", EXIT_INVALID)]
@@ -195,12 +220,28 @@ def run_scenario(out, kind, scenario):
     root.mkdir(parents=True)
     args = {"settings": dict(SETTINGS)}
     if kind == "g0":
-        return execute("g0", f"jia-g0-selftest-{scenario}", args, FakeEnv(scenario), SIZES, root=root)
-    g0_line, _ = execute("g0", "jia-g0-selftest-base", args, FakeEnv("pass"), SIZES, root=root)
+        return execute("g0", "jia-g0-selftest-" + scenario.replace("_", "-"), args, FakeEnv(scenario), SIZES,
+                       root=root)
+    g0_line, _ = execute("g0", "jia-g0-selftest-base", args, FakeEnv("pass", g1_set=True), SIZES, root=root)
     if g0_line["verdict"] != "PASS_G0":
         return {"verdict": f"G0 base read {g0_line['verdict']}"}, EXIT_STOPPED
     return execute("g1", f"jia-g1-selftest-{scenario}", {**args, "g0_run": "jia-g0-selftest-base"}, FakeEnv(scenario),
-                   SIZES, root=root)
+                   SIZES, root=root, allow_g1=True)
+
+
+def closing_check(out):
+    """The rescued run used the closing turn in G0a only, and reported the sensitivity reading apart from the verdict."""
+    import json
+
+    summary = json.loads((Path(out) / "g0-rescued" / "jia-g0-selftest-rescued" / "g0" / "summary.json")
+                         .read_text(encoding="utf-8"))
+    closing_a = summary["unanswered"]["g0a"]["all"]["closing"]
+    closing_b = summary["unanswered"]["g0b"]["all"]["closing"]
+    sensitivity = summary["sensitivity_closing_as_bottom"]
+    ok = (closing_a["closed"] > 0 and closing_a["answered_in_closing_turn"] == closing_a["closed"] and
+          closing_b["closed"] == 0 and sensitivity["descriptive_only"] and sensitivity["closing_answers"] > 0)
+    return {"ok": ok, "closed_g0a": closing_a["closed"], "closed_g0b": closing_b["closed"],
+            "closing_answers": sensitivity["closing_answers"]}
 
 
 def refused_scenario(out):
@@ -214,9 +255,27 @@ def refused_scenario(out):
     execute("g0", "jia-g0-selftest-failed", args, FakeEnv("fail"), SIZES, root=root)
     try:
         execute("g1", "jia-g1-selftest-refused", {**args, "g0_run": "jia-g0-selftest-failed"}, FakeEnv("pass"), SIZES,
-                root=root)
+                root=root, allow_g1=True)
     except Refused as error:
         return {"ok": "G0_NOT_PASSED" in str(error) and not (root / "jia-g1-selftest-refused").exists(),
+                "exit_code": EXIT_REFUSED}
+    return {"ok": False}
+
+
+def not_frozen_scenario(out):
+    """Without the test switch, G1 is refused under jia_test_v2 even after a G0 that passed (protocol section 2.7)."""
+    from work3.jia_diag import execute
+
+    root = Path(out) / "g1-not-frozen"
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir(parents=True)
+    args = {"settings": dict(SETTINGS)}
+    execute("g0", "jia-g0-selftest-passed", args, FakeEnv("pass"), SIZES, root=root)
+    try:
+        execute("g1", "jia-g1-selftest-frozen", {**args, "g0_run": "jia-g0-selftest-passed"}, FakeEnv("pass"), SIZES,
+                root=root)
+    except Refused as error:
+        return {"ok": "G1_NOT_FROZEN" in str(error) and not (root / "jia-g1-selftest-frozen").exists(),
                 "exit_code": EXIT_REFUSED}
     return {"ok": False}
 
@@ -251,7 +310,9 @@ def selftest(out):
         ok = line["verdict"] == verdict and found == code and line.get("bundle_ascii_within_limit") is True
         results.append({"trial": kind, "scenario": scenario, "expected": verdict, "verdict": line["verdict"],
                         "exit_code": found, "bundle_ok": line.get("bundle_ascii_within_limit"), "ok": ok})
+    results.append({"trial": "g0", "scenario": "closing", **closing_check(out)})
     results.append({"trial": "g1", "scenario": "refused", **refused_scenario(out)})
+    results.append({"trial": "g1", "scenario": "not_frozen", **not_frozen_scenario(out)})
     results.append({"trial": "g0", "scenario": "resume", **resume_scenario(out)})
     passed = all(row["ok"] for row in results)
     return {"selftest": "PASS" if passed else "FAIL", "scenarios": results}, EXIT_OK if passed else EXIT_STOPPED

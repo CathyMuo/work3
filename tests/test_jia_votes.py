@@ -162,6 +162,13 @@ class Keys(unittest.TestCase):
         self.assertEqual(jia_votes.mc_seed("r", "m", "q", 5), int(jia_key("maj", "r", "m", "q", 5)[:16], 16))
         self.assertEqual(jia_votes.BOOTSTRAP_SEED, 20261209)
 
+    def test_v2_prefix_and_v1_key(self):
+        import hashlib
+
+        self.assertEqual(jia_votes.PROTOCOL, "jia_test_v2")
+        self.assertEqual(jia_key("x", 1), hashlib.sha256(b"jia_test_v2|x|1").hexdigest())
+        self.assertEqual(jia_votes.jia_key_v1("x", 1), hashlib.sha256(b"jia_test_v1|x|1").hexdigest())
+
 
 if __name__ == "__main__":
     unittest.main()

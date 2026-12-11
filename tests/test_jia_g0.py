@@ -1,13 +1,18 @@
-"""jia_test_v1 sections 2.3 to 2.5: the three question sets, the episode loop and its seeds, the per-question readings
-and the integer forms of the G0 and G1 gates (with the c = 6 and 7 boundary of the flippable set)."""
+"""jia_test_v2 (on top of v1 sections 2.3 to 2.5): the question sets E0' and T0' (disjoint from v1's E0 and T0 and
+from every training question, SET_SHORT and the v1-hash check), the episode loop and its seeds, the closing answer
+turn of G0a (only when unanswered, the first five turns unchanged, no retrieval), the unanswered breakdown, the
+sensitivity reading kept out of the verdict, the per-question readings and the integer forms of the G0 and G1 gates."""
 
+import hashlib
 import unittest
 from fractions import Fraction
+from unittest import mock
 
 from work3 import jia_g0
-from work3.jia_g0 import (Sizes, build_sets, g0_gates, g0_verdict, g1_gates, g1_verdict, group_records,
-                          paired_low, parse_holds, question_readings, set_sha256)
-from work3.jia_votes import jia_key, jia_seed
+from work3.jia_g0 import (CLOSING_MESSAGE, CLOSING_TURN, SetError, Sizes, build_sets, g0_gates, g0_verdict,
+                          g1_gates, g1_verdict, group_records, paired_low, parse_holds, question_readings,
+                          set_sha256, set_sha256_v1, unanswered_breakdown, unanswered_class, v1_sets)
+from work3.jia_votes import jia_key, jia_key_v1, jia_seed
 from work3.mv_core import StageFailed
 from work3.rspo_text import INVALID_MESSAGE
 
@@ -17,34 +22,86 @@ def rows(name, kind, count, start=0):
              "qkey": jia_key("t", name, kind, index)} for index in range(start, start + count)]
 
 
+def v1_formula(*parts):
+    """v1's key written out from the v1 protocol, independently of the code under test."""
+    return hashlib.sha256(("jia_test_v1|" + "|".join(map(str, parts))).encode("utf-8")).hexdigest()
+
+
 class Sets(unittest.TestCase):
     def setUp(self):
         self.sizes = Sizes(per_set=20)
         self.eval_rows = {name: rows(name, "eval", 60) for name, _, _ in jia_g0.DATASETS}
-        self.train_rows = {name: rows(name, "train", 30) for name, _, _ in jia_g0.DATASETS}
+        self.train_rows = {name: rows(name, "train", 50) for name, _, _ in jia_g0.DATASETS}
+        # every fifth evaluation question also occurs in a training file (where de-duplication dropped it)
+        self.train_qkeys = {row["qkey"] for found in self.train_rows.values() for row in found} | \
+            {row["qkey"] for found in self.eval_rows.values() for row in found[::5]}
+        old = v1_sets(self.eval_rows, self.train_rows, 20)
+        self.expected = {label: set_sha256_v1(label, entries) for label, entries in old.items()}
 
-    def test_sizes_order_and_disjointness(self):
-        sets, counts = build_sets(self.eval_rows, self.train_rows, self.sizes)
-        self.assertEqual({label: len(entries) for label, entries in sets.items()}, {"e0": 40, "t0": 40, "v1": 40})
+    def test_v1_sets_follow_the_v1_formula(self):
+        old = v1_sets(self.eval_rows, self.train_rows, 20)
         for name, _, _ in jia_g0.DATASETS:
-            e0 = [entry for entry in sets["e0"] if entry["dataset"] == name]
-            v1 = [entry for entry in sets["v1"] if entry["dataset"] == name]
-            self.assertFalse({entry["qkey"] for entry in e0} & {entry["qkey"] for entry in v1})
-            expected = sorted(self.eval_rows[name], key=lambda row: jia_key("g0", name, row["qkey"]))[:20]
-            self.assertEqual([entry["qkey"] for entry in e0], [row["qkey"] for row in expected])
-            self.assertEqual(counts[name]["v1"], 20)
+            expected = sorted(self.eval_rows[name], key=lambda row: v1_formula("g0", name, row["qkey"]))[:20]
+            self.assertEqual([entry["qkey"] for entry in old["e0"] if entry["dataset"] == name],
+                             [row["qkey"] for row in expected])
+            expected = sorted(self.train_rows[name], key=lambda row: v1_formula("g0train", name, row["qkey"]))[:20]
+            self.assertEqual([entry["qkey"] for entry in old["t0"] if entry["dataset"] == name],
+                             [row["qkey"] for row in expected])
+        self.assertEqual(set_sha256_v1("e0", old["e0"]),
+                         v1_formula("set", "e0", *[entry["item"] + "=" + entry["qkey"] for entry in old["e0"]]))
+        self.assertEqual(jia_key_v1("x"), v1_formula("x"))
+
+    def test_disjoint_ordered_and_counted(self):
+        sets, counts = build_sets(self.eval_rows, self.train_rows, self.train_qkeys, self.sizes, self.expected)
+        self.assertEqual({label: len(entries) for label, entries in sets.items()}, {"e0": 40, "t0": 40})
+        old = v1_sets(self.eval_rows, self.train_rows, 20)
+        e0 = {entry["qkey"] for entry in sets["e0"]}
+        self.assertFalse(e0 & {entry["qkey"] for entry in old["e0"]})
+        self.assertFalse(e0 & self.train_qkeys)
+        self.assertFalse({entry["qkey"] for entry in sets["t0"]} & {entry["qkey"] for entry in old["t0"]})
+        for name, _, _ in jia_g0.DATASETS:
+            taken = {entry["qkey"] for entry in old["e0"]}
+            pool = [row for row in self.eval_rows[name] if row["qkey"] not in taken and
+                    row["qkey"] not in self.train_qkeys]
+            expected = sorted(pool, key=lambda row: jia_key("g0", name, row["qkey"]))[:20]
+            self.assertEqual([entry["qkey"] for entry in sets["e0"] if entry["dataset"] == name],
+                             [row["qkey"] for row in expected])
+            self.assertNotEqual(expected, sorted(pool, key=lambda row: v1_formula("g0", name, row["qkey"]))[:20])
+            self.assertEqual((counts[name]["v1_e0"], counts[name]["e0_pool"]), (20, len(pool)))
+            self.assertEqual(counts[name]["train_overlap"], 40 - len(pool))
         self.assertTrue(all(entry["question"].endswith("?") for entry in sets["e0"]))
 
-    def test_hash_depends_on_order(self):
-        sets, _ = build_sets(self.eval_rows, self.train_rows, self.sizes)
-        again, _ = build_sets(self.eval_rows, self.train_rows, self.sizes)
-        self.assertEqual(set_sha256("v1", sets["v1"]), set_sha256("v1", again["v1"]))
-        self.assertNotEqual(set_sha256("v1", sets["v1"]), set_sha256("v1", list(reversed(sets["v1"]))))
+    def test_set_short_at_the_exact_boundary(self):
+        train_qkeys = {row["qkey"] for found in self.train_rows.values() for row in found}
+        exact = {name: rows(name, "eval", 40) for name, _, _ in jia_g0.DATASETS}  # 20 for v1's E0, 20 left
+        sets, counts = build_sets(exact, self.train_rows, train_qkeys, self.sizes, None)
+        self.assertEqual(counts["nq"]["e0_pool"], 20)
+        short = {name: rows(name, "eval", 39) for name, _, _ in jia_g0.DATASETS}
+        with self.assertRaises(SetError) as caught:
+            build_sets(short, self.train_rows, train_qkeys, self.sizes, None)
+        self.assertEqual(caught.exception.code, "SET_SHORT")
 
-    def test_short_set_raises(self):
-        short = {name: rows(name, "train", 5) for name, _, _ in jia_g0.DATASETS}
-        with self.assertRaises(ValueError):
-            build_sets(self.eval_rows, short, self.sizes)
+    def test_v1_hash_mismatch_and_skip(self):
+        wrong = dict(self.expected, e0="0" * 64)
+        with self.assertRaises(SetError) as caught:
+            build_sets(self.eval_rows, self.train_rows, self.train_qkeys, self.sizes, wrong)
+        self.assertEqual(caught.exception.code, "V1_SET_MISMATCH")
+        build_sets(self.eval_rows, self.train_rows, self.train_qkeys, self.sizes, None)
+
+    def test_hash_prefix_and_order(self):
+        sets, _ = build_sets(self.eval_rows, self.train_rows, self.train_qkeys, self.sizes, self.expected)
+        self.assertNotEqual(set_sha256("e0", sets["e0"]), set_sha256("e0", list(reversed(sets["e0"]))))
+        self.assertNotEqual(set_sha256("e0", sets["e0"]), set_sha256_v1("e0", sets["e0"]))
+
+    def test_frozen_constants(self):
+        self.assertEqual(jia_g0.V1_SET_SHA256["e0"], "63d1120b65f5baee41c915fc01a8456eb268c11987ce90f7716bfede812cc931")
+        self.assertEqual(jia_g0.V1_SET_SHA256["t0"], "5972d8368428bbb57352239e5829ad787ac8bd4d0a33997cc6e25696d7cac55d")
+        self.assertEqual(jia_g0.V1_DATA_SHA256["hotpotqa/train"],
+                         "a81274abafa899ec0ee073102edbe6bb694a8a1174201b4e43e2bc6c98964d1a")
+        self.assertEqual(CLOSING_MESSAGE, "\nI have used up my searches. I should now give the final answer between "
+                                          "<answer> and </answer>.\n")
+        self.assertTrue(CLOSING_MESSAGE.isascii())
+        self.assertEqual(CLOSING_TURN, 6)
 
 
 class Backend:
@@ -185,6 +242,171 @@ class Gates(unittest.TestCase):
         low = paired_low([Fraction(1, 60), Fraction(-1, 4000), Fraction(0)] * 30, 500)
         self.assertIsInstance(low, Fraction)
         self.assertLess(low, Fraction(1, 60))
+
+
+class ClosingBackend:
+    """One behaviour per rollout: 0 answers at turn 2; 1 searches through turn 5 and answers in the closing turn;
+    2 gives an empty answer; 3 answers "the" (non-empty, normalises to nothing); 4 emits no action tag through turn 5
+    and answers in the closing turn; 5 searches through turn 5 and again in the closing turn; 6 like 1 but the closing
+    turn hits the cap."""
+
+    def __init__(self):
+        self.seen, self.retrieved_at, self.contexts = [], [], {}
+        self.t = 0
+
+    def encode(self, text):
+        return [ord(character) % 250 + 1 for character in text]
+
+    def encode_prompt(self, content):
+        return self.encode(content)
+
+    def generate(self, active, t, seeds, limits):
+        self.t = t
+        out = []
+        for traj, seed in zip(active, seeds):
+            self.seen.append((traj.rollout, t, seed))
+            self.contexts[(traj.rollout, t)] = list(traj.context)
+            r = traj.rollout
+            if t == CLOSING_TURN:
+                if r == 5:
+                    out.append(("<search> again </search>", 4, "stop", "</search>"))
+                elif r == 6:
+                    out.append(("<answer> Gold 1", 500, "length", None))
+                else:
+                    out.append(("<answer> Gold 1 </answer>", 6, "stop", "</answer>"))
+            elif t == 1 or r in (1, 5, 6):
+                out.append(("<search> who </search>", 5, "stop", "</search>"))
+            elif r == 0:
+                out.append(("<answer> Gold 1 </answer>", 6, "stop", "</answer>"))
+            elif r == 2:
+                out.append(("<answer> </answer>", 3, "stop", "</answer>"))
+            elif r == 3:
+                out.append(("<answer> the </answer>", 4, "stop", "</answer>"))
+            else:
+                out.append(("just thinking", 3, "stop", None))
+        return out
+
+    def retrieve(self, queries):
+        self.retrieved_at.append(self.t)
+        return {query: ([(7, 0.9), (8, 0.8), (9, 0.7)], False) for query in queries}
+
+    def contents_of(self, doc):
+        return f'"T{doc}"\ntext {doc}'
+
+
+class Closing(unittest.TestCase):
+    entry = {"item": "nq:00000000000000aa", "dataset": "nq", "question": "q?", "golden": ["Gold 1"], "qkey": "aa"}
+
+    def run_unit(self, closing, tag="g0"):
+        backend = ClosingBackend()
+        records = jia_g0.process_unit(tag, [self.entry], 7, False, backend, closing)
+        return backend, {row["rollout"]: row for row in records}
+
+    def test_closing_turn_only_when_unanswered(self):
+        _, rec = self.run_unit(True)
+        self.assertEqual({r: rec[r]["closed"] for r in rec}, {0: False, 1: True, 2: True, 3: False, 4: True, 5: True,
+                                                             6: True})
+        self.assertEqual((rec[1]["answer"], rec[1]["closing_answer"], rec[1]["em"]), ("Gold 1", True, 1))
+        self.assertEqual((rec[2]["answer"], rec[2]["closing_answer"]), ("Gold 1", True))
+        self.assertEqual((rec[3]["answer"], rec[3]["key"], rec[3]["closed"]), ("the", None, False))
+        self.assertEqual((rec[5]["answer"], rec[5]["closing_answer"]), (None, False))
+        self.assertFalse(rec[6]["finished"])  # the closing turn is the last generation
+        self.assertTrue(all(row["turns"][-1].get("closing") for row in rec.values() if row["closed"]))
+
+    def test_seed_prompt_and_no_retrieval_in_the_closing_turn(self):
+        backend, _ = self.run_unit(True)
+        closing = [(r, seed) for r, t, seed in backend.seen if t == CLOSING_TURN]
+        self.assertEqual(sorted(r for r, _ in closing), [1, 2, 4, 5, 6])
+        for r, seed in closing:
+            self.assertEqual(seed, jia_seed("g0", self.entry["item"], r, CLOSING_TURN))
+            prompt = backend.encode(CLOSING_MESSAGE)
+            self.assertEqual(backend.contexts[(r, CLOSING_TURN)][-len(prompt):], prompt)
+        self.assertNotIn(CLOSING_TURN, backend.retrieved_at)
+        self.assertEqual(max(backend.retrieved_at), 4)  # the fifth turn's search is never executed either
+
+    def test_first_five_turns_unchanged(self):
+        without, plain = self.run_unit(False)
+        with_closing, closed = self.run_unit(True)
+        self.assertEqual([item for item in without.seen], [item for item in with_closing.seen if item[1] <= 5])
+        for r in plain:
+            self.assertEqual(plain[r]["turns"], closed[r]["turns"][:len(plain[r]["turns"])])
+            if not closed[r]["closed"]:
+                self.assertEqual(plain[r], closed[r])
+        self.assertTrue(all(not row["closed"] for row in plain.values()))
+
+    def test_g0b_never_closes(self):
+        backend, rec = self.run_unit(False, tag="g0train")
+        self.assertFalse(any(row["closed"] for row in rec.values()))
+        self.assertNotIn(CLOSING_TURN, [t for _, t, _ in backend.seen])
+
+
+class Breakdown(unittest.TestCase):
+    def test_classes(self):
+        turn = lambda action, finish="stop", tokens=10: {"action": action, "finish": finish, "gen_tokens": tokens}
+        self.assertIsNone(unanswered_class([turn("answer")], "Paris"))
+        self.assertEqual(unanswered_class([turn("search"), turn("invalid", "length")], None), "last_truncated")
+        self.assertEqual(unanswered_class([turn("search")] * 5, None), "search_budget")
+        self.assertEqual(unanswered_class([turn("search"), turn("answer")], ""), "empty_answer")
+        self.assertEqual(unanswered_class([turn("invalid")], None), "format")
+
+    def test_breakdown_of_a_closing_unit(self):
+        _, rec = Closing().run_unit(True)
+        found = unanswered_breakdown(list(rec.values()))
+        whole = found["all"]
+        self.assertEqual(whole["trajectories"], 7)
+        self.assertEqual({k: v["count"] for k, v in whole["final"].items()},
+                         {"last_truncated": 1, "search_budget": 1, "format": 0, "empty_answer": 0})
+        self.assertEqual(whole["unanswered_share"]["exact"], "2/7")
+        self.assertEqual(whole["closing"]["closed"], 5)
+        self.assertEqual(whole["closing"]["answered_in_closing_turn"], 3)
+        self.assertEqual(whole["closing"]["before_closing"],
+                         {"last_truncated": 0, "search_budget": 3, "format": 1, "empty_answer": 1})
+        self.assertEqual(whole["turns"]["6"]["cap_hits"], 1)
+        self.assertEqual(whole["turns"]["6"]["gen_tokens"]["max"], 500)
+        self.assertEqual(found["hotpotqa"]["trajectories"], 0)
+
+    def test_v1_records_without_closing_fields(self):
+        rows = [{"dataset": "nq", "answer": None, "turns": [{"action": "invalid", "finish": "length", "gen_tokens": 500},
+                                                             {"action": "search", "finish": "stop", "gen_tokens": 9}]}]
+        whole = unanswered_breakdown(rows)["all"]
+        self.assertEqual(whole["final"]["search_budget"]["count"], 1)
+        self.assertEqual(whole["unanswered_with_earlier_cap_hit"], 1)
+        self.assertEqual(whole["closing"]["closed"], 0)
+
+
+class Sensitivity(unittest.TestCase):
+    """The sensitivity reading counts closing-turn answers as no vote and never changes the verdict."""
+
+    def setUp(self):
+        self.sizes = Sizes(per_set=5, samples=16, train_samples=8, ks=(1, 4, 16), gate_k=16, mc_subsets=50,
+                           replicates=200)
+        self.e0 = [{"item": f"{name}:{i}", "dataset": name, "question": "q?", "golden": ["gold"], "qkey": str(i)}
+                   for name, _, _ in jia_g0.DATASETS for i in range(5)]
+        self.t0 = [dict(entry, item=entry["item"] + "t") for entry in self.e0]
+        keys = ["gold"] * 3 + ["w"] * 6 + [f"u{j}" for j in range(7)]
+        self.records_a = [{"item": entry["item"], "dataset": entry["dataset"], "rollout": r, "key": keys[r],
+                           "answer": keys[r], "finished": True, "n_search": 1, "turns": [],
+                           "closing_answer": r < 3} for entry in self.e0 for r in range(16)]
+        group = ["gold", "gold", "gold", "W", "W", "W", "W", "X"]
+        self.records_b = [{"item": entry["item"], "dataset": entry["dataset"], "rollout": r, "key": group[r],
+                           "answer": group[r], "finished": True, "n_search": 1, "turns": []}
+                          for entry in self.t0 for r in range(8)]
+
+    def test_reported_apart_from_the_verdict(self):
+        summary, verdict, _ = jia_g0.analyse_g0({"e0": self.e0, "t0": self.t0}, self.records_a, self.records_b, "r",
+                                                self.sizes)
+        self.assertEqual(verdict, "PASS_G0")
+        sensitivity = summary["sensitivity_closing_as_bottom"]
+        self.assertTrue(sensitivity["descriptive_only"])
+        self.assertEqual(sensitivity["closing_answers"], 30)
+        self.assertFalse(sensitivity["readings"]["i_flippable"]["holds"])  # no right vote left
+        self.assertTrue(summary["gates"]["i_flippable"]["holds"])
+        failing = {"descriptive_only": True, "closing_answers": 30,
+                   "readings": {name: {"holds": False} for name in summary["gates"]}}
+        with mock.patch.object(jia_g0, "sensitivity_closing_as_bottom", return_value=failing):
+            _, again, _ = jia_g0.analyse_g0({"e0": self.e0, "t0": self.t0}, self.records_a, self.records_b, "r",
+                                            self.sizes)
+        self.assertEqual(again, "PASS_G0")
 
 
 if __name__ == "__main__":
