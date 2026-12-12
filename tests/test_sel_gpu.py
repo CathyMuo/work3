@@ -1,8 +1,11 @@
 """sel_diag_v1: the GPU worker's episode logic with a fake backend (sel_gpu)."""
 
+import sys
+import types
 import unittest
+from unittest import mock
 
-from work3 import sel_gpu
+from work3 import mv_t3, rspo_workers, sel_gpu
 
 
 class FakeBackend:
@@ -149,6 +152,68 @@ class Replay(unittest.TestCase):
         self.assertEqual(rows[1]["docs"], ["doc-a-0", "doc-a-1", "doc-a-2"])
         self.assertEqual(sel_gpu.MODES["score"], "score")
         self.assertEqual(sel_gpu.MODES["replay"], "search")  # no vLLM engine next to the E5 encoder
+
+
+class Loading(unittest.TestCase):
+    """v1.1: what each task's process loads. Only the agent tasks, whose searches interleave with generation, have
+    the vLLM engine and the E5 searcher in one process; scoring loads neither."""
+
+    PLAN = {"policy": "/p", "e5": "/e5", "shards": [], "expected_manifest": {}, "corpus": "/c", "offsets": "/o",
+            "search": {"cand": 64, "doc_block": 8, "query_block": 4}, "gpu_seed": 7}
+
+    def build(self, mode):
+        loaded = []
+        torch = types.ModuleType("torch")
+        torch.bfloat16 = "bf16"
+        transformers = types.ModuleType("transformers")
+
+        class Tokenizer:
+            @staticmethod
+            def from_pretrained(*args, **kwargs):
+                loaded.append("tokenizer")
+                return object()
+
+        class Model:
+            @staticmethod
+            def from_pretrained(*args, **kwargs):
+                loaded.append("transformers")
+                return types.SimpleNamespace(to=lambda device: types.SimpleNamespace(eval=lambda: "model"))
+
+        transformers.AutoTokenizer, transformers.AutoModelForCausalLM = Tokenizer, Model
+        corpus = types.ModuleType("work3.answer_prior_corpus")
+        corpus.Corpus = lambda *args: loaded.append("corpus") or types.SimpleNamespace(close=lambda: None)
+
+        def searcher(*args, **kwargs):
+            loaded.append("searcher")
+            return "searcher"
+
+        def engine(plan):
+            loaded.append("vllm+searcher")  # mv_t3.GpuBackend: the engine first, then its own searcher
+            return types.SimpleNamespace(tokenizer="tokenizer", searcher="inner searcher", corpus="inner corpus")
+
+        with mock.patch.dict(sys.modules, {"torch": torch, "transformers": transformers,
+                                           "work3.answer_prior_corpus": corpus}), \
+                mock.patch.object(rspo_workers, "Searcher", searcher), \
+                mock.patch.object(mv_t3, "GpuBackend", engine), mock.patch.object(mv_t3, "GPU_SEED", 0):
+            backend = sel_gpu.SelBackend(dict(self.PLAN), mode=mode)
+        return loaded, backend
+
+    def test_each_mode_loads_only_what_it_needs(self):
+        expected = {"full": ["vllm+searcher"], "search": ["tokenizer", "searcher", "corpus"],
+                    "text": ["tokenizer", "corpus"], "score": ["tokenizer", "corpus", "transformers"]}
+        for mode, wanted in expected.items():
+            loaded, backend = self.build(mode)
+            self.assertEqual(loaded, wanted, mode)
+            if mode in ("text", "score"):
+                self.assertIsNone(backend.searcher, mode)
+
+    def test_only_agent_tasks_share_a_process_with_vllm(self):
+        self.assertEqual(set(sel_gpu.MODES), set(sel_gpu.TASKS))
+        self.assertEqual({task for task, mode in sel_gpu.MODES.items() if mode == "full"},
+                         {"sample", "closed", "adjudicate"})
+        for task in ("replay", "replay_check", "retrieve"):
+            self.assertEqual(sel_gpu.MODES[task], "search", task)
+        self.assertEqual(sel_gpu.MODES["score"], "score")
 
 
 if __name__ == "__main__":

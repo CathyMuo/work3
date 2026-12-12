@@ -25,8 +25,25 @@
 | EGS 打分用的观测 | 打分时逐条重新检索 | 直接用 `D_REPLAY` / `M_REPLAY` 已重放的文档号，打分从不检索 |
 | EGS 的教师强制 | vLLM `prompt_logprobs` | transformers 前向（bf16，逐条、不补齐）；只在续写位置过输出层，按 float32 求对数软最大值。定义不变：续写起点不早于续写首字符的 token，其对数概率之和 |
 | 各任务载入的东西 | 重放与检索也载入 vLLM | 只有采样、闭卷与裁决载入 vLLM；重放与检索只载入检索器与语料；打分只载入 transformers 模型与语料 |
-| 运行上限 | diag 8 小时，main 12 小时 | diag 16 小时，main 24 小时，train 不变 |
-| `resume` | 参数一律照记录 | 允许覆盖纯资源参数（`--gpu-memory`、`--max-num-seqs`、`--max-batched-tokens`、`--search-doc-block`、`--search-query-block`），每次覆盖记入运行目录的 `resume_overrides.jsonl`；路径与协议值不能改 |
+| 运行上限（运营变更，不属协议） | diag 8 小时，main 12 小时 | diag 16 小时，main 24 小时，train 不变 |
+| `resume`（运营变更，不属协议） | 参数一律照记录 | 允许覆盖纯资源参数（`--gpu-memory`、`--max-num-seqs`、`--max-batched-tokens`、`--search-doc-block`、`--search-query-block`），每次覆盖记入运行目录的 `resume_overrides.jsonl`；`resume` 子命令不接受其他参数（路径、`--diag-run`、`--approve-nomech` 等一律报参数错误退出），协议值本来就写在代码里、不经命令行 |
+
+运营变更只影响能否跑完、占多少显存，不影响任何读数：运行上限与资源参数都不进门槛、判定和选题。
+
+**检索编码器与 vLLM 的显存冲突，为什么这样修**
+
+可选的修法有两种：在起 vLLM 引擎之前先载入编码器，或者让打分复用常驻检索服务。v1.1 两种都没用，而是让打分进程根本不需要编码器。理由如下。
+
+- 打分要的只是每条轨迹当时看到的文档。这些文档号在 `D_REPLAY` / `M_REPLAY` 里已经成批重放、落了盘，再检索一次既多余，也正是慢的来源。
+- 先载编码器：违背 `mv_t3` 的约定「先建引擎、再用 CUDA」，引擎按建引擎时的显存状况分配。而且它解决不了 `prompt_logprobs` 在预算之外的显存占用。
+- 复用常驻检索服务：那是另一套实现（FAISS Flat 索引、HTTP 接口），本协议的检索定义是 E5 分片全库精确前 3，换实现等于改协议。何况运行时常驻服务要暂停。
+
+修完以后：
+- 打分进程只载入 transformers 模型与语料，不载检索器，也不起 vLLM；
+- 重放与成批检索的进程只载入检索器与语料；
+- 仍然把 vLLM 和编码器放在同一进程的，只有智能体采样，以及 CHS 方向里带检索的裁决，因为它们的检索与生成交替进行。这条路径与 `jia_test_v2` 的 G0 相同，`--gpu-memory` 默认 0.65，`sel-diag-run1` 的 `D_SAMPLE` 就是这样跑完的。真要 OOM，可以用 `resume --gpu-memory` 调低后续跑。
+
+各任务载入什么，由单测 `tests/test_sel_gpu.py` 的 `Loading` 固定。
 
 ## 三、不变
 

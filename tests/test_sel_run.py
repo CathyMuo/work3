@@ -1,5 +1,7 @@
 """sel_diag_v1: the orchestrator with the self-test's fake world (sel_diag, sel_selftest)."""
 
+import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -81,8 +83,31 @@ class Resume(unittest.TestCase):
             line = json.loads((Path(scratch) / "resume_overrides.jsonl").read_text())
             self.assertEqual(line["overrides"], {"gpu_memory": 0.55})
 
+    def test_protocol_arguments_are_refused(self):
+        """resume takes the recorded arguments; a path, a protocol value or a run choice cannot be passed."""
+        for extra in (["--policy", "/other"], ["--data-root", "/other"], ["--diag-run", "sel-diag-run9"],
+                      ["--approve-nomech"], ["--jia-runs", "/other"], ["--soft"]):
+            with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as raised:
+                    sel_diag.main(["resume", "--id", "sel-diag-run2", *extra])
+                self.assertEqual(raised.exception.code, 2)
+
+    def test_non_resource_attributes_are_ignored(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            recorded = {"args": {"settings": {"gpu_memory": 0.65}, "policy": "/p", "data_root": "/d"}}
+
+            class Namespace:
+                gpu_memory = max_num_seqs = max_batched_tokens = search_doc_block = search_query_block = None
+                policy, data_root, id = "/other", "/other", "sel-diag-run2"
+
+            args = sel_diag.resume_args(recorded, Namespace(), scratch)
+            self.assertEqual(args, recorded["args"])
+            self.assertFalse((Path(scratch) / "resume_overrides.jsonl").exists())
+        self.assertEqual(set(sel_diag.RESOURCE_KEYS), {"gpu_memory", "max_num_seqs", "max_batched_tokens",
+                                                       "search_doc_block", "search_query_block"})
+
     def test_limits(self):
-        self.assertEqual(sel_diag.LIMITS["diag"], 16 * 3600)
+        self.assertEqual(sel_diag.LIMITS, {"diag": 16 * 3600, "main": 24 * 3600, "train": 7 * 24 * 3600})
 
 
 class Stages(unittest.TestCase):

@@ -118,7 +118,7 @@ bash scripts/run_sel_diag.sh train --id sel-chs-train-run1 --main-run sel-chs-ma
 - 训练前有清点与两步冒烟，不过即 `INFEASIBLE_TRAIN`，不会开长训练。
 - 中断后用 `resume --id <运行名>`，会从最近的检查点接着训。
 
-**续跑时可以改的只有资源参数**（v1.1）：`resume --id <运行名> --gpu-memory 0.55`（以及 `--max-num-seqs`、`--max-batched-tokens`、`--search-doc-block`、`--search-query-block`）。每次覆盖记在运行目录的 `resume_overrides.jsonl`。路径、协议值都不能改；代码一变 `resume` 就会拒绝（`CODE_CHANGED`）。
+**续跑时可以改的只有资源参数**（v1.1）：`resume --id <运行名> --gpu-memory 0.55`（以及 `--max-num-seqs`、`--max-batched-tokens`、`--search-doc-block`、`--search-query-block`）。每次覆盖记在运行目录的 `resume_overrides.jsonl`。路径、协议值都不能改：`resume` 只接受 `--id` 与这五个资源参数，其他参数一律报参数错误退出（退出码 2）。代码一变 `resume` 就会拒绝（`CODE_CHANGED`）。
 
 ## 六、预期完成数（估计，实数写在各阶段的回传里）
 
