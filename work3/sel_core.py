@@ -14,7 +14,7 @@ from fractions import Fraction
 from work3.mv_votes import credit, maj_monte_carlo, n_correct, pass_at_k, top_wrong
 from work3.rspo_text import item_key, normalize_answer
 
-PROTOCOL = "sel_diag_v1"
+PROTOCOL = "sel_diag_v1.1"  # v1.1: implementation only; keys keep the "sel_diag_v1|" prefix
 
 # ----------------------------------------------------------------------------- frozen constants
 

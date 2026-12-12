@@ -32,9 +32,9 @@ from work3.sel_core import PROTOCOL, plain
 
 RUN_ID = re.compile(r"sel-(diag|(chs|sa|egs)-main|(chs|sa)-train)-[a-z0-9][a-z0-9-]{0,40}")
 KINDS = ("diag", "main", "train")
-LIMITS = {"diag": 8 * 3600, "main": 12 * 3600, "train": 7 * 24 * 3600}
+LIMITS = {"diag": 16 * 3600, "main": 24 * 3600, "train": 7 * 24 * 3600}  # v1.1: diag 8 h -> 16 h, main 12 h -> 24 h
 UNIT = {"sample": 250, "closed": 1000, "replay": 2000, "replay_check": 200, "adjudicate": 500, "score": 100,
-        "build": 1000}
+        "build": 1000, "retrieve": 20000}
 SEL_FILES = ("scripts/run_sel_diag.sh", "work3/sel_core.py", "work3/sel_prompts.py", "work3/sel_gpu.py",
              "work3/sel_train.py", "work3/sel_diag.py", "work3/sel_selftest.py")
 CODE_FILES = SEL_FILES + tuple(path for path in jia_diag.CODE_FILES if path not in SEL_FILES)
@@ -431,10 +431,28 @@ def arm_jobs(collection, entry, pool, cands, shown, arms, pool_limit=3, nosearch
     return jobs
 
 
-def score_job(entry, pool, cands):
+def score_job(entry, pool, cands, shown):
+    """v1.1: every trajectory carries its replayed observations, so scoring never searches."""
     return {"id": job_id("EGS", entry["item"]), "item": entry["item"], "question": entry["question"],
             "cands": [{"key": cand["key"], "surface": cand["surface"]} for cand in cands],
-            "trajs": [{"rollout": row["rollout"], "turns": row["turns"]} for row in pool]}
+            "trajs": [{"rollout": row["rollout"], "turns": row["turns"],
+                       "shown": (shown.get((row["item"], row["rollout"])) or {}).get("shown", [])} for row in pool]}
+
+
+def fill_hyp(ctx, env, phase, jobs, policy):
+    """v1.1: the HYP template queries of all jobs retrieved in one batched task; each job gets hyp_docs."""
+    queries = sorted({sel_prompts.hyp_query(job["question"], cand["surface"])
+                      for job in jobs if job.get("hyp") for cand in job["cands"]})
+    found = {}
+    if queries:
+        rows = env.run_gpu(ctx, phase, "retrieve", [{"id": f"{index:07d}", "query": query}
+                                                    for index, query in enumerate(queries)], {}, policy)
+        found = {row["query"]: row["docs"] for row in rows}
+    for job in jobs:
+        if job.get("hyp"):
+            job["hyp_docs"] = {cand["key"]: found[sel_prompts.hyp_query(job["question"], cand["surface"])]
+                               for cand in job["cands"]}
+    return jobs
 
 
 def replay_job(collection, record, golden=None):
@@ -625,7 +643,7 @@ def stage_diag(ctx, env, stage):
             cands = sel_core.candidates(pool)
             jobs += arm_jobs("t0pp", entry, pool, cands, shown_t0pp, ("POOL",))
             if cands:
-                scores.append(score_job(entry, pool, cands))
+                scores.append(score_job(entry, pool, cands, shown_t0pp))
         adjudicated = env.run_gpu(ctx, "t0pp-adjudicate", "adjudicate", jobs, {}, policy)
         scored = env.run_gpu(ctx, "t0pp-score", "score", scores, {}, policy)
         write_lines(work / "t0pp_arms.jsonl", adjudicated)
@@ -656,7 +674,8 @@ def stage_diag(ctx, env, stage):
             cands = sel_core.candidates(pool)
             jobs += arm_jobs(entry["collection"], entry, pool, cands, shown_judge, ("POOL", "HYP", "BOTH", "VERIFY"))
             if cands:
-                scores.append(score_job(entry, pool, cands))
+                scores.append(score_job(entry, pool, cands, shown_judge))
+        fill_hyp(ctx, env, "judge-retrieve", jobs, policy)
         write_lines(work / "arms.jsonl", env.run_gpu(ctx, "judge-adjudicate", "adjudicate", jobs, {}, policy))
         write_lines(work / "egs.jsonl", env.run_gpu(ctx, "judge-score", "score", scores, {}, policy))
         return ["diag/arms.jsonl", "diag/egs.jsonl"], None
@@ -792,6 +811,7 @@ def backbone2_reading(ctx, env, judge):
             pool = pools[entry["item"]]
             if sel_core.is_triggered(pool):
                 jobs += arm_jobs("b2", entry, pool, sel_core.candidates(pool), shown, ("POOL", "HYP", "BOTH"))
+        fill_hyp(ctx, env, "b2-retrieve", jobs, policy)
         table = em_table(env.run_gpu(ctx, "b2-adjudicate", "adjudicate", jobs, {}, policy))
         means = {"MAJ8": Fraction(0), "POOL": Fraction(0), "HYP": Fraction(0), "BOTH": Fraction(0)}
         for entry in entries:
@@ -880,9 +900,10 @@ def stage_main(ctx, env, stage):
             cands = sel_core.candidates(pool)
             jobs += arm_jobs("mt", entry, pool, cands, shown, MAIN_ARMS)
             if direction == "egs" and cands:
-                scores.append(score_job(entry, pool, cands))
+                scores.append(score_job(entry, pool, cands, shown))
             if args.get("ext_judge"):
                 ext += arm_jobs("mt", entry, pool, cands, shown, ("EXT",))
+        fill_hyp(ctx, env, "mt-retrieve", jobs + ext, policy)
         outputs = ["main/arms.jsonl"]
         write_lines(work / "arms.jsonl", env.run_gpu(ctx, "mt-adjudicate", "adjudicate", jobs, {}, policy))
         if scores:
@@ -999,6 +1020,7 @@ def backbone2_main(ctx, env, mt):
             pool = pools[entry["item"]]
             if sel_core.is_triggered(pool):
                 jobs += arm_jobs("b2", entry, pool, sel_core.candidates(pool), shown, MAIN_ARMS)
+        fill_hyp(ctx, env, "b2-retrieve", jobs, policy)
         table = em_table(env.run_gpu(ctx, "b2-adjudicate", "adjudicate", jobs, {}, policy))
         out = {}
         for entry in mt:
@@ -1559,6 +1581,21 @@ def run_one(run_id, args, resume=False):
         return {"run": run_id, "verdict": "REFUSED", "exit_code": EXIT_REFUSED, "reason": str(error)}, EXIT_REFUSED
 
 
+RESOURCE_KEYS = jia_diag.SETTING_KEYS  # gpu_memory, max_num_seqs, max_batched_tokens, search blocks
+
+
+def resume_args(recorded, namespace, directory):
+    """v1.1: resume may override the resource settings only (never a path or a protocol value); every override is
+    appended to resume_overrides.jsonl."""
+    args = json.loads(json.dumps(recorded["args"]))
+    overrides = {key: getattr(namespace, key) for key in RESOURCE_KEYS if getattr(namespace, key, None) is not None}
+    if overrides:
+        args["settings"] = {**args.get("settings", {}), **overrides}
+        with open(Path(directory) / "resume_overrides.jsonl", "a", encoding="ascii") as stream:
+            stream.write(json.dumps({"utc": utc_now(), "overrides": overrides}) + "\n")
+    return args
+
+
 def command_resume(namespace):
     directory = jia_diag.run_root() / namespace.id
     try:
@@ -1566,7 +1603,7 @@ def command_resume(namespace):
     except (OSError, ValueError):
         return {"run": namespace.id, "verdict": "REFUSED", "exit_code": EXIT_REFUSED,
                 "reason": f"no inputs.json under {directory}"}, EXIT_REFUSED
-    return run_one(namespace.id, recorded["args"], resume=True)
+    return run_one(namespace.id, resume_args(recorded, namespace, directory), resume=True)
 
 
 def command_status(namespace):
@@ -1590,13 +1627,14 @@ def chain(namespace, execute_one=None):
     prefix, stop = namespace.id_prefix, namespace.stop_after
     lines = []
     args = build_args(namespace)
-    line, code = execute_one(f"{prefix}-diag-run1", args)
+    diag_id = getattr(namespace, "diag_id", None) or f"{prefix}-diag-run2"  # v1.1: sel-diag-run1 stays as it is
+    line, code = execute_one(diag_id, args)
     lines.append(line)
     verdict = line.get("verdict")
     direction = next((name for name, verdicts in sel_core.GO_FOR.items() if verdict in verdicts), None)
     if stop == "diag" or direction is None or verdict == "CHS_GO_NOMECH":
         return {"chain": lines, "stopped_after": "diag"}, code
-    main_args = {**args, "diag_run": f"{prefix}-diag-run1"}
+    main_args = {**args, "diag_run": diag_id}
     line, code = execute_one(f"{prefix}-{direction}-main-run1", main_args)
     lines.append(line)
     if stop == "main" or direction == "egs" or line.get("verdict") != f"{direction.upper()}_MAIN_PASS":
@@ -1631,8 +1669,15 @@ def main(argv=None):
     add_paths(three)
     three.add_argument("--id-prefix", default="sel")
     three.add_argument("--stop-after", choices=("diag", "main"), default=None)
+    three.add_argument("--diag-id", default=None, help="the diagnosis run name (default <prefix>-diag-run2)")
     resume = commands.add_parser("resume")
     resume.add_argument("--id", required=True)
+    resources = resume.add_argument_group("resource overrides (v1.1; nothing else can change on resume)")
+    resources.add_argument("--gpu-memory", type=float, default=None)
+    resources.add_argument("--max-num-seqs", type=int, default=None)
+    resources.add_argument("--max-batched-tokens", type=int, default=None)
+    resources.add_argument("--search-doc-block", type=int, default=None)
+    resources.add_argument("--search-query-block", type=int, default=None)
     status = commands.add_parser("status")
     status.add_argument("--id", required=True)
     unpack = commands.add_parser("unpack")

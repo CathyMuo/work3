@@ -15,7 +15,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-PROTOCOL = "sel_diag_v1"
+PROTOCOL = "sel_diag_v1.1"
 START_KEYS = ("data.max_start_length",)
 PROMPT_KEYS = ("data.max_prompt_length",)
 CHS_START = 4096

@@ -65,6 +65,26 @@ class Run(unittest.TestCase):
         self.assertTrue(names)
 
 
+class Resume(unittest.TestCase):
+    def test_resource_overrides_only(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            recorded = {"args": {"settings": {"gpu_memory": 0.65, "max_num_seqs": 1024}, "data_root": "/d"}}
+
+            class Namespace:
+                gpu_memory, max_num_seqs, max_batched_tokens, search_doc_block, search_query_block = \
+                    0.55, None, None, None, None
+
+            args = sel_diag.resume_args(recorded, Namespace(), scratch)
+            self.assertEqual(args["settings"], {"gpu_memory": 0.55, "max_num_seqs": 1024})
+            self.assertEqual(args["data_root"], "/d")
+            self.assertEqual(recorded["args"]["settings"]["gpu_memory"], 0.65)
+            line = json.loads((Path(scratch) / "resume_overrides.jsonl").read_text())
+            self.assertEqual(line["overrides"], {"gpu_memory": 0.55})
+
+    def test_limits(self):
+        self.assertEqual(sel_diag.LIMITS["diag"], 16 * 3600)
+
+
 class Stages(unittest.TestCase):
     def test_stage_lists(self):
         self.assertEqual(sel_diag.stages_for("diag", {})[-1], "D_READ")

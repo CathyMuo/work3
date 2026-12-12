@@ -67,7 +67,19 @@ class Adjudication(unittest.TestCase):
         return {"id": "BOTH|nq:1", "item": "BOTH|nq:1", "arm": "BOTH", "question": "who", "golden": ["Paris"],
                 "mode": mode, "cands": [{"key": "paris", "surface": "Paris", "votes": 3, "rank": 0},
                                         {"key": "rome", "surface": "Rome", "votes": 2, "rank": 1}],
-                "hyp": True, "pool_docs": {"paris": ["d1"]}, **extra}
+                "hyp": True, "pool_docs": {"paris": ["d1"]},
+                "hyp_docs": {"paris": ["h-paris-0", "h-paris-1"], "rome": ["h-rome-0"]}, **extra}
+
+    def test_hyp_needs_batched_docs(self):
+        backend = FakeBackend({"BOTH|nq:1": ["<answer> Paris </answer>"]})
+        job = self.job("adj")
+        job.pop("hyp_docs")
+        with self.assertRaises(ValueError):
+            sel_gpu.run_adjudication([job], backend)
+        backend.retrieve = None  # v1.1: adjudication never searches outside the chs mode
+        text, kept = sel_gpu.prompt_of(self.job("adj"), backend)
+        self.assertIn("Doc 1(Title: Title h-paris-0) body of h-paris-0", text)
+        self.assertEqual(kept, ["paris", "rome"])
 
     def test_forced_turn_when_no_answer(self):
         backend = FakeBackend({"BOTH|nq:1": ["<think>hmm</think><search> x </search>", "Paris </answer>"]})
@@ -116,11 +128,27 @@ class Replay(unittest.TestCase):
 
     def test_score_deltas(self):
         backend = FakeBackend({})
+        backend.retrieve = None  # v1.1: scoring never searches; it uses the replayed observations
         job = {"id": "EGS|nq:1", "item": "nq:1", "question": "who", "cands": [{"key": "paris", "surface": "Paris"}],
-               "trajs": [{"rollout": 0, "turns": [{"action": "search", "query": "q"}]},
-                         {"rollout": 1, "turns": [{"action": "answer", "query": None}]}]}
+               "trajs": [{"rollout": 0, "turns": [{"action": "search", "query": "q"}], "shown": [["d1", "d2", "d3"]]},
+                         {"rollout": 1, "turns": [{"action": "answer", "query": None}], "shown": []}]}
         row = sel_gpu.task_score([job], backend, {})[0]
         self.assertEqual(row["deltas"], {"paris": [10.0]})  # only the trajectory with a search
+        job["trajs"][0]["shown"] = []
+        with self.assertRaises(ValueError):
+            sel_gpu.task_score([job], backend, {})
+
+    def test_retrieve_is_one_batch(self):
+        backend = FakeBackend({})
+        calls = []
+        inner = backend.retrieve
+        backend.retrieve = lambda queries: calls.append(list(queries)) or inner(queries)
+        rows = sel_gpu.task_retrieve([{"id": "1", "query": "b"}, {"id": "2", "query": "a"},
+                                      {"id": "3", "query": "b"}], backend, {})
+        self.assertEqual(calls, [["a", "b"]])
+        self.assertEqual(rows[1]["docs"], ["doc-a-0", "doc-a-1", "doc-a-2"])
+        self.assertEqual(sel_gpu.MODES["score"], "score")
+        self.assertEqual(sel_gpu.MODES["replay"], "search")  # no vLLM engine next to the E5 encoder
 
 
 if __name__ == "__main__":

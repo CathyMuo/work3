@@ -24,7 +24,7 @@ class Overrides(unittest.TestCase):
         found = sel_train.adapt_overrides(["trainer.project_name=jia_test_v2", "actor_rollout_ref.actor.seed=1",
                                            "max_turns=4"], PLAN, seed=77,
                                           extras={"max_turns": "2", "new.key": "x"})
-        self.assertEqual(found, ["trainer.project_name=sel_diag_v1", "actor_rollout_ref.actor.seed=77",
+        self.assertEqual(found, ["trainer.project_name=sel_diag_v1.1", "actor_rollout_ref.actor.seed=77",
                                  "max_turns=2", "++new.key=x"])
 
 

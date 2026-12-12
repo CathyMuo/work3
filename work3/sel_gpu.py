@@ -215,9 +215,9 @@ def prompt_of(job, backend):
     cands = job["cands"]
     hyp = {}
     if job.get("hyp"):
-        queries = {cand["key"]: sel_prompts.prompt_question(job["question"]) + " " + cand["surface"] for cand in cands}
-        found = top3(backend, list(queries.values()))
-        hyp = {key: found[query] for key, query in queries.items()}
+        if "hyp_docs" not in job:
+            raise ValueError(f"{job['id']}: HYP evidence needs hyp_docs, retrieved in one batch beforehand (v1.1)")
+        hyp = job["hyp_docs"]
     evidence = {}
     for cand in cands:
         docs, seen = [], set()
@@ -310,16 +310,18 @@ def task_score(jobs, backend, plan):
     requests, where = [], []
     for job in jobs:
         prefixes = [("closed", sel_prompts.CLOSED_PREFIX)]
-        cache = {}
-
-        def contents_of_query(query):
-            if query not in cache:
-                cache[query] = [backend.contents_of(doc) for doc in top3(backend, [query])[query]]
-            return cache[query]
-
         for traj in job["trajs"]:
-            if any(turn.get("action") == "search" and turn.get("query") for turn in traj["turns"]):
-                prefixes.append((traj["rollout"], sel_prompts.egs_prefix(traj["turns"], contents_of_query)))
+            searched = [turn["query"] for turn in traj["turns"] if turn.get("action") == "search" and turn.get("query")]
+            if not searched:
+                continue
+            shown = traj.get("shown") or []
+            if len(shown) != len(searched):
+                raise ValueError(f"{job['id']} rollout {traj['rollout']}: {len(shown)} replayed observations for "
+                                 f"{len(searched)} searches")
+            observed = {}
+            for query, docs in zip(searched, shown):
+                observed.setdefault(query, [backend.contents_of(doc) for doc in docs])
+            prefixes.append((traj["rollout"], sel_prompts.egs_prefix(traj["turns"], observed.__getitem__)))
         for cand in job["cands"]:
             for label, prefix in prefixes:
                 requests.append((job["question"], prefix, sel_prompts.egs_continuation(cand["surface"])))
@@ -337,8 +339,16 @@ def task_score(jobs, backend, plan):
     return rows
 
 
+def task_retrieve(jobs, backend, plan):
+    """v1.1: the top 3 of many queries in one search pass (HYP evidence); jobs: {"id", "query"}."""
+    found = top3(backend, [job["query"] for job in jobs])
+    return [{"id": job["id"], "query": job["query"], "docs": found[job["query"]]} for job in jobs]
+
+
 TASKS = {"sample": task_sample, "closed": task_closed, "replay": task_replay, "replay_check": task_replay_check,
-         "adjudicate": task_adjudicate, "score": task_score, "build": task_build}
+         "adjudicate": task_adjudicate, "score": task_score, "build": task_build, "retrieve": task_retrieve}
+MODES = {"sample": "full", "closed": "full", "adjudicate": "full", "replay": "search", "replay_check": "search",
+         "retrieve": "search", "build": "text", "score": "score"}
 
 
 def continuation_start(offsets, start):
@@ -354,23 +364,31 @@ def continuation_start(offsets, start):
 class SelBackend:
     """mv_t3.GpuBackend plus decode and teacher-forced scoring; `light` loads only the tokenizer and corpus."""
 
-    def __init__(self, plan, light=False):
+    def __init__(self, plan, mode="full"):
         from work3 import mv_t3
 
-        self.light = light
-        if light:
+        self.mode = mode
+        if mode != "full":
             from transformers import AutoTokenizer
 
             from work3.answer_prior_corpus import Corpus
             from work3.rspo_workers import Searcher
 
-            self.plan = plan
+            self.plan, self.inner, self.searcher = plan, None, None
             self.tokenizer = AutoTokenizer.from_pretrained(plan["policy"], local_files_only=True, use_fast=True)
-            search = plan["search"]
-            self.searcher = Searcher(plan["e5"], plan["shards"], plan["expected_manifest"], cand=search["cand"],
-                                     doc_block=search["doc_block"], query_block=search["query_block"])
+            if mode == "search":  # v1.1: no vLLM engine next to the E5 encoder
+                search = plan["search"]
+                self.searcher = Searcher(plan["e5"], plan["shards"], plan["expected_manifest"], cand=search["cand"],
+                                         doc_block=search["doc_block"], query_block=search["query_block"])
             self.corpus = Corpus(plan["corpus"], plan["offsets"])
-            self.inner = None
+            self.model = None
+            if mode == "score":  # v1.1: teacher forcing with transformers, only the continuation positions
+                import torch
+                from transformers import AutoModelForCausalLM
+
+                self.torch = torch
+                self.model = AutoModelForCausalLM.from_pretrained(plan["policy"], local_files_only=True,
+                                                                  torch_dtype=torch.bfloat16).to("cuda").eval()
         else:
             mv_t3.GPU_SEED = plan["gpu_seed"]
             self.inner = mv_t3.GpuBackend(plan)
@@ -400,25 +418,23 @@ class SelBackend:
         return self.corpus.get(doc)
 
     def score(self, requests):
-        """Sum of the prompt log-probabilities of the continuation tokens (those starting at or after the
-        continuation's first character, by the fast tokenizer's offsets)."""
-        prompts, spans = [], []
-        for question, prefix, continuation in requests:
-            head = self.chat_text(sel_prompts.agent_prompt(question)) + prefix
-            encoded = self.tokenizer(head + continuation, add_special_tokens=False, return_offsets_mapping=True)
-            start = len(head)
-            first = continuation_start(encoded["offset_mapping"], start)
-            prompts.append({"prompt_token_ids": encoded["input_ids"]})
-            spans.append((first, encoded["input_ids"]))
-        params = self.inner.sampling(n=1, temperature=0.0, max_tokens=1, prompt_logprobs=0)
-        outputs = self.inner.engine.generate(prompts, sampling_params=params, use_tqdm=False)
+        """Sum of the log-probabilities of the continuation tokens (those starting at or after the continuation's
+        first character, by the fast tokenizer's offsets), one request at a time (no padding): the hidden states of
+        the whole sequence, the output layer and a float32 log-softmax at the continuation positions only."""
+        torch, model = self.torch, self.model
+        head_layer = model.get_output_embeddings()
         values = []
-        for (first, ids), output in zip(spans, outputs):
-            total = 0.0
-            for index in range(max(first, 1), len(ids)):
-                step = output.prompt_logprobs[index]
-                total += step[ids[index]].logprob
-            values.append(total)
+        with torch.inference_mode():
+            for question, prefix, continuation in requests:
+                head = self.chat_text(sel_prompts.agent_prompt(question)) + prefix
+                encoded = self.tokenizer(head + continuation, add_special_tokens=False, return_offsets_mapping=True)
+                ids = encoded["input_ids"]
+                first = max(continuation_start(encoded["offset_mapping"], len(head)), 1)
+                tokens = torch.tensor([ids], device="cuda")
+                hidden = model.base_model(input_ids=tokens).last_hidden_state[0, first - 1:len(ids) - 1]
+                logits = head_layer(hidden).float().log_softmax(-1)
+                targets = tokens[0, first:].unsqueeze(1)
+                values.append(float(logits.gather(1, targets).sum()))
         return values
 
     def close(self):
@@ -452,7 +468,7 @@ def worker(args):
             if read_chunk(unit["path"]) is not None or not claim(plan["claims"], unit["name"]):
                 continue
             if backend is None:
-                backend = SelBackend(plan, light=plan["task"] == "build")
+                backend = SelBackend(plan, mode=MODES[plan["task"]])
             write_status(unit["name"])
             rows = process_unit(plan["task"], [jobs[job_id] for job_id in unit["ids"]], backend, plan)
             write_chunk(Path(unit["path"]), rows)

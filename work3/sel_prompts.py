@@ -93,6 +93,11 @@ def usc_prompt(question, answers):
                       answers="".join(f"{n}. {answer}\n" for n, answer in enumerate(answers, 1)))
 
 
+def hyp_query(question, surface):
+    """The fixed template query of HYP evidence (2.5): the question, a space and the candidate's surface string."""
+    return prompt_question(question) + " " + surface
+
+
 def agent_prompt(question):
     return TEMPLATE.format(question=prompt_question(question))
 

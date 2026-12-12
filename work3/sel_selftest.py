@@ -172,7 +172,12 @@ class FakeEnv:
                     row.update(eligible=True, hit=job["rollout"] % 2 == 0)
                 rows.append(row)
             return rows
+        if task == "retrieve":
+            return [{"id": job["id"], "query": job["query"], "docs": [f"h {job['query']} {j}" for j in range(3)]}
+                    for job in jobs]
         if task == "adjudicate":
+            if any(job.get("hyp") and "hyp_docs" not in job for job in jobs):
+                raise StageFailed("NO_HYP_DOCS", "an HYP job reached adjudication without its batched retrieval")
             return [self.adjudicate(job, phase) for job in jobs]
         if task == "score":
             rows = []
