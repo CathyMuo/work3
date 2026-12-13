@@ -2,7 +2,16 @@
 
 协议：[research/protocols/sel_diag_v1.md](../../research/protocols/sel_diag_v1.md) 加增量 [sel_diag_v1.1](../../research/protocols/sel_diag_v1.1.md)（只改实现）。入口：`scripts/run_sel_diag.sh`。
 
-> **v1.1（`sel-diag-run1` 之后）**：`sel-diag-run1` 因 8 小时上限与续跑时的检索编码器 OOM 没有跑完，没有产生任何判定。v1.1 把检索全部改为成批、打分改用 transformers、上限放宽到 16 小时，并允许 `resume` 覆盖资源参数。**诊断改用新运行名 `sel-diag-run2`**；`sel-diag-run1` 原样保留，不要续跑也不要删除。
+> **v1.1（`sel-diag-run1` 之后）**：`sel-diag-run1` 因 8 小时上限与续跑时的检索编码器 OOM 没有跑完，没有产生任何判定。
+>
+> v1.1 做了这些改动：
+> - 检索全部改为成批，打分改用 transformers；
+> - `resume` 可以覆盖资源参数；
+> - **不再设任何墙钟上限**：阶段跑多久都不会被截断。12 小时没有新产出时只写 STALL 警告，见第七节。
+>
+> **诊断改用新运行名 `sel-diag-run3`。**
+> - `sel-diag-run1` 与 `sel-diag-run2`（如果开跑过）都原样保留，不要续跑，也不要删除。
+> - 例外：如果 `sel-diag-run2` 已经写出判定（`verdict` 不是 `INCOMPLETE` 或 `REFUSED`），以它为准，不跑 `run3`，直接按决策表走下一步。
 
 退出码：
 - 0：研究判定；
@@ -18,7 +27,7 @@
 - 本协议随代码推送公开 `main` 时冻结。厂内只拉公开仓库，不在厂内改代码。发现缺陷就停下回报，由我们修好、推送后再拉。
 - 每个运行名只能用一次：判定写盘后不得换名重跑；技术中断用 `resume`。
 - 运行名固定如下：
-  - 诊断：`sel-diag-run2`（v1.1；`sel-diag-run1` 是 v1 的未完成运行，保留不动）；
+  - 诊断：`sel-diag-run3`（v1.1，不设墙钟上限；`run1`、`run2` 保留不动，例外见文首）；
   - 主表：`sel-chs-main-run1`、`sel-sa-main-run1`、`sel-egs-main-run1`，只跑被选中的那一个；
   - 训练：`sel-chs-train-run1` 或 `sel-sa-train-run1`。
 
@@ -65,10 +74,10 @@ bash scripts/run_sel_diag.sh preflight --searchr1-ckpt <与 jia-g0-run1b 相同>
 2. 执行：
 
 ```
-bash scripts/run_sel_diag.sh diag --id sel-diag-run2 <与 preflight 相同的路径参数>
+bash scripts/run_sel_diag.sh diag --id sel-diag-run3 <与 preflight 相同的路径参数>
 ```
 
-3. 跑完（估计 1.5–2.5 小时四卡）看最后一行的 `verdict`，再恢复检索服务与保活训练。
+3. 跑完（估计 1.5–2.5 小时四卡；没有上限，超出估计也不要停）看最后一行的 `verdict`，再恢复检索服务与保活训练。
 
 **决策表**（协议 2.10 节）
 
@@ -93,7 +102,7 @@ bash scripts/run_sel_diag.sh chain --id-prefix sel <路径参数>
 - 任何一个门槛不过就停，只写判定。
 - 遇 `CHS_GO_NOMECH` 在诊断后停。
 - `--stop-after diag` 或 `--stop-after main` 可提前停。
-- 诊断的运行名缺省为 `<前缀>-diag-run2`，可用 `--diag-id` 指定。
+- 诊断的运行名缺省为 `<前缀>-diag-run3`，可用 `--diag-id` 指定。
 - 跑训练要连续数天，`chain` 期间保活训练须一直暂停。
 
 ## 五、按判定推进
@@ -101,7 +110,7 @@ bash scripts/run_sel_diag.sh chain --id-prefix sel <路径参数>
 **主表**（以 CHS 为例；SA、EGS 把 `chs` 换成 `sa`、`egs`）：
 
 ```
-bash scripts/run_sel_diag.sh main --id sel-chs-main-run1 --diag-run sel-diag-run2 <路径参数>
+bash scripts/run_sel_diag.sh main --id sel-chs-main-run1 --diag-run sel-diag-run3 <路径参数>
 ```
 
 - 估计 2–3 小时四卡；EGS 再加 1–2 小时。
@@ -159,6 +168,18 @@ bash scripts/run_sel_diag.sh unpack --bundle <运行目录>/return_bundle*.txt -
 | 训练 | `train_inputs.json`、`trainer_inventory.json`、`smoke.json`、每次训练的记录与曲线、`eval_summary.json`（门槛 T 与判定） |
 
 块文件、`pools.jsonl` 与检查点留在厂内，不回传。
+
+**没有墙钟上限，挂起只报告**（v1.1）
+- 任何阶段都不会因为跑得久而被截断、判失败或跳过。估计的时长只供排期参考，超出估计也不要停。
+- 某阶段 12 小时没有新产出时，会写 STALL 警告，任务照常运行，结果不变。
+  - 新产出指分块、状态文件、训练日志或检查点有变化。
+  - 警告写在三处：终端（标准错误）、运行目录的 `logs/stall.log`、`stall.json`。之后每再过 12 小时写一次；有了新产出，记一次 `RESUMED`。
+  - `status --id <运行名>` 也会显示 `stall`。回传包里带 `stall.json`（如果有）。
+- 看到 STALL 时：
+  1. 先看 `logs/worker-*.log`（训练看 `logs/<标签>.log`）与 `nvidia-smi`。
+  2. 只有确认真的卡死（日志不动、显卡空转）才手动停（Ctrl-C 或 `kill` 主进程）。手动停下的运行记 `INCOMPLETE`。
+  3. 再用 `resume --id <运行名>` 从已完成的分块续跑。
+- 判定之前所有分块都必须齐全且校验通过；缺块只会出 `INCOMPLETE`，不会出判定。
 
 ## 八、出问题时
 

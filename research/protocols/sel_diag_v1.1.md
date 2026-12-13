@@ -25,10 +25,15 @@
 | EGS 打分用的观测 | 打分时逐条重新检索 | 直接用 `D_REPLAY` / `M_REPLAY` 已重放的文档号，打分从不检索 |
 | EGS 的教师强制 | vLLM `prompt_logprobs` | transformers 前向（bf16，逐条、不补齐）；只在续写位置过输出层，按 float32 求对数软最大值。定义不变：续写起点不早于续写首字符的 token，其对数概率之和 |
 | 各任务载入的东西 | 重放与检索也载入 vLLM | 只有采样、闭卷与裁决载入 vLLM；重放与检索只载入检索器与语料；打分只载入 transformers 模型与语料 |
-| 运行上限（运营变更，不属协议） | diag 8 小时，main 12 小时 | diag 16 小时，main 24 小时，train 不变 |
+| 运行上限（运营变更，不属协议） | diag 8 小时，main 12 小时，train 7 天 | `205326d`、`0e209b1` 中为 diag 16 小时、main 24 小时、train 不变；此后取消，见下一行 |
+| 墙钟截断（运营变更，不属协议） | 到上限即杀掉进程，阶段记 `TIMEOUT`、运行停在 `INCOMPLETE` | **取消墙钟截断，改为只报告的挂起检测**：任何阶段、任何子命令都不再因墙钟时间被截断、判失败或跳过。某阶段 12 小时没有新产出（分块、状态文件、训练日志或检查点都没变）时，写 STALL 警告到标准错误、运行目录的 `logs/stall.log` 与 `stall.json`；之后每再过 12 小时写一次，有了新产出记一次 RESUMED。任务照常运行，结果不变。连带取消的固定时限：数据准备 1 小时、检查点合并 2 小时、空检索桩启动 60 秒、检索服务启动 30 分钟、训练器探测 15 分钟与 5 分钟、`nvidia-smi` 60 秒、`git rev-parse` 10 秒 |
 | `resume`（运营变更，不属协议） | 参数一律照记录 | 允许覆盖纯资源参数（`--gpu-memory`、`--max-num-seqs`、`--max-batched-tokens`、`--search-doc-block`、`--search-query-block`），每次覆盖记入运行目录的 `resume_overrides.jsonl`；`resume` 子命令不接受其他参数（路径、`--diag-run`、`--approve-nomech` 等一律报参数错误退出），协议值本来就写在代码里、不经命令行 |
 
-运营变更只影响能否跑完、占多少显存，不影响任何读数：运行上限与资源参数都不进门槛、判定和选题。
+运营变更只影响能否跑完、占多少显存，不影响任何读数：墙钟时间、挂起检测与资源参数都不进门槛、判定和选题。
+
+**为什么取消墙钟截断**：上限是按时长估计定的，估计一错，运行就会在中途被截断。`sel-diag-run1` 就是这样：协议估计整个诊断 1.5–2.5 小时，实测单是 `D_LAMBDA` 就跑了约 6 小时，在 8 小时处被截断，没有读数。截断不保护任何读数，只会浪费已经花掉的卡时。真正的故障另有出口：工作进程非零退出照旧停下阶段（`WORKER_CRASH`），手动停止（Ctrl-C、SIGTERM）记 `INCOMPLETE`，之后用 `resume` 续跑。
+
+**完整性不变**：判定之前，每个阶段的所有分块都必须齐全且校验通过；缺块即 `UNIT_MISSING`，运行只出 `INCOMPLETE`，不写任何读数与判定。断点续跑仍按分块与阶段标记进行。上述行为由单测 `tests/test_sel_wallclock.py` 固定。
 
 **检索编码器与 vLLM 的显存冲突，为什么这样修**
 
@@ -53,8 +58,11 @@
 
 ## 四、运行
 
-- 新运行名 `sel-diag-run2`，另起目录。`sel-diag-run1` 原样保留，不续跑：代码指纹变了，`resume` 会以 `CODE_CHANGED` 拒绝；它也没有任何读数可沿用。
-- 主表与训练的运行名不变（`sel-<dir>-main-run1`、`sel-<dir>-train-run1`），`--diag-run` 改为 `sel-diag-run2`。
+- 诊断用新运行名 `sel-diag-run3`，另起目录。
+  - `sel-diag-run1`（`37f206d`）原样保留，不续跑：代码指纹已变，`resume` 会以 `CODE_CHANGED` 拒绝；它也没有任何读数可沿用。
+  - `sel-diag-run2`（`205326d` 或 `0e209b1` 的代码，若已开跑）同样保留，不续跑。
+  - **例外**：如果 `sel-diag-run2` 已经写出判定（最后一行的 `verdict` 不是 `INCOMPLETE`、`REFUSED`），就以它为准，不跑 `run3`。每个运行名只用一次，判定写盘后不得换名重跑。
+- 主表与训练的运行名不变（`sel-<dir>-main-run1`、`sel-<dir>-train-run1`），`--diag-run` 用实际给出判定的诊断运行名（缺省 `sel-diag-run3`）。
 - 卡时（估计，按 `run1` 实测）：
   - D_SAMPLE 约 13 分钟、D_REPLAY 约 9 分钟（实测）；
   - D_LAMBDA 与 D_ARMS 的检索各一批，约 10 分钟；

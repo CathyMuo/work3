@@ -24,15 +24,16 @@ from pathlib import Path
 from work3 import jia_diag, jia_g0, sel_core, sel_prompts, sel_train
 from work3.mv_core import (EXIT_INPUTS, EXIT_INVALID, EXIT_OK, EXIT_REFUSED, EXIT_STOPPED, MIN_FREE_BYTES,
                            Infeasible, InputsFailed, Refused, StageFailed, Stages, ascii_json, ascii_lines,
-                           code_fingerprint, disk_free, git_head, json_lines, read_chunk, read_json, reset_claims,
-                           sha256_file, spawn, utc_now, wait_processes, write_bundle, write_bytes, write_failure,
-                           write_json)
+                           code_fingerprint, disk_free, gpu_devices, gpu_refusals, json_lines, read_chunk, read_json,
+                           reset_claims, sha256_file, spawn, stop_processes, utc_now, write_bundle, write_bytes,
+                           write_failure, write_json)
 from work3.mv_votes import credit, number
 from work3.sel_core import PROTOCOL, plain
 
 RUN_ID = re.compile(r"sel-(diag|(chs|sa|egs)-main|(chs|sa)-train)-[a-z0-9][a-z0-9-]{0,40}")
 KINDS = ("diag", "main", "train")
-LIMITS = {"diag": 16 * 3600, "main": 24 * 3600, "train": 7 * 24 * 3600}  # v1.1: diag 8 h -> 16 h, main 12 h -> 24 h
+STALL_AFTER = 12 * 3600  # v1.1 (operational): no wall-clock limit ends anything; this long without output is reported
+CLOCK, SLEEP = time.time, time.sleep  # replaced by the tests
 UNIT = {"sample": 250, "closed": 1000, "replay": 2000, "replay_check": 200, "adjudicate": 500, "score": 100,
         "build": 1000, "retrieve": 20000}
 SEL_FILES = ("scripts/run_sel_diag.sh", "work3/sel_core.py", "work3/sel_prompts.py", "work3/sel_gpu.py",
@@ -80,7 +81,6 @@ class Context:
     sizes: object
     fingerprint: str
     head: str
-    deadline: float
     stages: object = None
     files: dict = field(default_factory=dict)
 
@@ -96,6 +96,136 @@ def kind_of(run_id):
     return ("main" if "-main-" in run_id else "train"), direction
 
 
+# ----------------------------------------------------------------------------- no wall-clock limit (v1.1)
+
+def output_state(paths):
+    """(entries, newest modification time in ns) of the files and directories under paths; missing ones are skipped."""
+    count, newest = 0, 0
+    for path in paths:
+        path = Path(path)
+        items = [path]
+        if path.is_dir():
+            with suppress(OSError):
+                items += list(path.rglob("*"))
+        for item in items:
+            try:
+                newest = max(newest, item.stat().st_mtime_ns)
+            except OSError:
+                continue
+            count += 1
+    return count, newest
+
+
+class StallWatch:
+    """Report-only hang detection (v1.1, operational). Progress is any change in the files under `paths`. After
+    `after` seconds without progress a STALL warning goes to stderr and, given a run directory, to logs/stall.log and
+    stall.json; again after every further `after` seconds while it lasts. It never stops a process, never fails or
+    skips a stage and never changes a result."""
+
+    def __init__(self, label, paths=(), directory=None, after=None):
+        self.label, self.paths = label, [Path(path) for path in paths]
+        self.directory = Path(directory) if directory else None
+        self.after = STALL_AFTER if after is None else after
+        self.state, self.last, self.warnings = output_state(self.paths), CLOCK(), 0
+
+    def check(self):
+        now, state = CLOCK(), output_state(self.paths)
+        idle = now - self.last
+        if state != self.state:
+            if self.warnings:
+                self.report("RESUMED", idle)
+            self.state, self.last, self.warnings = state, now, 0
+        elif idle >= self.after * (self.warnings + 1):
+            self.warnings += 1
+            self.report("STALL", idle)
+
+    def report(self, state, idle):
+        utc = utc_now()
+        if state == "STALL":
+            text = (f"{utc} STALL {self.label}: no new output for {int(idle)} s (threshold {self.after} s, warning "
+                    f"{self.warnings}); nothing is stopped, the stage keeps running")
+        else:
+            text = f"{utc} RESUMED {self.label}: new output after {int(idle)} s without any"
+        print("sel_diag: " + text, file=sys.stderr, flush=True)
+        if self.directory is None:
+            return
+        with suppress(OSError, ValueError):
+            log = self.directory / "logs" / "stall.log"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with open(log, "a", encoding="ascii", errors="replace") as stream:
+                stream.write(text + "\n")
+            path = self.directory / "stall.json"
+            found = read_json(path) if path.is_file() else {}
+            labels = found.get("labels", {})
+            total = labels.get(self.label, {}).get("warnings_total", 0) + (state == "STALL")
+            labels[self.label] = {"state": state, "stalled": state == "STALL", "utc": utc,
+                                  "seconds_without_output": int(idle), "threshold_seconds": self.after,
+                                  "warnings_total": total, "action": "none (reported only)"}
+            write_json(path, {"protocol": PROTOCOL, "updated_utc": utc, "labels": labels})
+
+
+def wait_all(processes, label, watch=None, poll=5.0):
+    """mv_core.wait_processes without its time limit (v1.1): wait for every process however long it takes. A non-zero
+    exit stops the others and raises StageFailed; a stall is only reported."""
+    try:
+        while True:
+            codes = [process.poll() for process in processes]
+            if any(code not in (None, 0) for code in codes):
+                raise StageFailed("WORKER_CRASH", f"{label}: worker exit codes {codes} (None: still running); "
+                                                  "see logs/worker-*.log")
+            if all(code == 0 for code in codes):
+                return
+            if watch is not None:
+                watch.check()
+            SLEEP(poll)
+    finally:
+        stop_processes(processes)
+
+
+def run_untimed(command, label, directory=None, watch=(), poll=1.0, **options):
+    """subprocess.run(capture_output=True, text=True) without a time limit (v1.1); a stall is only reported."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        process = subprocess.Popen(command, stdout=out, stderr=err, **options)
+        stall, delay = StallWatch(label, watch, directory), 0.01
+        try:
+            while process.poll() is None:
+                stall.check()
+                SLEEP(delay)
+                delay = min(poll, delay * 2)
+        finally:
+            if process.poll() is None:  # only when this process itself is interrupted
+                with suppress(ProcessLookupError):
+                    process.kill()
+                process.wait()
+        out.seek(0)
+        err.seek(0)
+        return subprocess.CompletedProcess(command, process.returncode, out.read().decode("utf-8", errors="replace"),
+                                           err.read().decode("utf-8", errors="replace"))
+
+
+def untimed_gpu_query():
+    """rspo_inventory.query_gpus without its 60 s limit (v1.1)."""
+    def run(*arguments):
+        done = run_untimed(["nvidia-smi", *arguments, "--format=csv,noheader,nounits"], "nvidia-smi")
+        if done.returncode:
+            raise subprocess.CalledProcessError(done.returncode, done.args)
+        return done.stdout
+
+    return {"gpus": run("--query-gpu=index,name,memory.total,memory.used"),
+            "apps": run("--query-compute-apps=pid,used_memory,gpu_uuid"),
+            "uuids": run("--query-gpu=index,uuid"),
+            "visible": os.environ.get("CUDA_VISIBLE_DEVICES")}
+
+
+def repo_head():
+    """mv_core.git_head without its 10 s limit (v1.1)."""
+    try:
+        done = run_untimed(["git", "rev-parse", "HEAD"], "git rev-parse", cwd=str(jia_diag.REPO))
+    except OSError:
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
 # ----------------------------------------------------------------------------- the factory environment
 
 class RealEnv(jia_diag.RealEnv):
@@ -106,6 +236,88 @@ class RealEnv(jia_diag.RealEnv):
     def __init__(self):
         super().__init__()
         self.stub, self.stub_level = None, None
+
+    # v1.1: the inherited checks without their time limits ----------------------
+    def gpu_refusals(self):
+        return gpu_refusals(untimed_gpu_query)
+
+    def devices(self):
+        return gpu_devices(untimed_gpu_query)
+
+    def probe(self, args, directory, train=True):
+        """jia_diag.RealEnv.probe without its time limits: jia_train probe under the Search-R1 interpreter (CPU only,
+        no GPU visible); returns the facts."""
+        missing = [key for key in jia_diag.G1_PATHS if not args.get(key) or not Path(args[key]).exists()]
+        if missing:
+            raise Infeasible("INFEASIBLE_G1", "MISSING_G1_INPUTS", "missing: " + ", ".join(missing))
+        script = args.get("searchr1_script") or str(Path(args["searchr1_repo"]) / "train_grpo.sh")
+        out = Path(directory) / "trainer_probe.json"
+        command = [args["searchr1_python"], "-m", "work3.jia_train", "probe", "--repo", args["searchr1_repo"],
+                   "--script", script, "--out", str(out)]
+        if args.get("retriever_python"):
+            command += ["--server-python", args["retriever_python"]]
+        environment = jia_diag.searchr1_env(args, directory, {"CUDA_VISIBLE_DEVICES": ""})
+        done = run_untimed(command, "TRAINER-PROBE", watch=[out], cwd=str(directory), env=environment)
+        if done.returncode or not out.is_file():
+            raise Infeasible("INFEASIBLE_G1", "PROBE_FAILED",
+                             f"jia_train probe exited {done.returncode}: {(done.stderr or done.stdout)[-1500:]}")
+        facts = read_json(out)
+        facts["server_imports"] = self._server_imports(args)
+        if train:
+            facts["train_data"] = self._train_rows(args, directory)
+        return facts
+
+    def _server_imports(self, args):
+        python = args.get("retriever_python") or args["searchr1_python"]
+        try:
+            done = run_untimed([python, "-c", "import faiss, uvicorn, fastapi, torch, transformers; "
+                                              "print(faiss.__version__)"], "SERVER-IMPORTS",
+                               env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})
+        except (OSError, subprocess.SubprocessError) as error:
+            return {"ok": False, "error": f"{type(error).__name__}: {error}"[:300]}
+        return {"ok": done.returncode == 0, "python": python,
+                "detail": (done.stdout.strip() if done.returncode == 0 else done.stderr[-500:])}
+
+    def _train_rows(self, args, directory):
+        code = ("import json,sys,pyarrow.parquet as pq; f=pq.ParquetFile(sys.argv[1]); "
+                "print(json.dumps({'rows': f.metadata.num_rows, 'columns': f.schema_arrow.names}))")
+        try:
+            done = run_untimed([args["searchr1_python"], "-c", code, args["searchr1_train"]], "TRAIN-ROWS")
+            return {"ok": done.returncode == 0, **json.loads(done.stdout.strip().splitlines()[-1])} \
+                if done.returncode == 0 else {"ok": False, "error": done.stderr[-500:]}
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError) as error:
+            return {"ok": False, "error": f"{type(error).__name__}: {error}"[:300]}
+
+    def ensure_retriever(self, ctx):
+        """jia_diag.RealEnv.ensure_retriever without its 30-minute limit: wait until the server answers or exits."""
+        if self.retriever is not None and self.retriever.poll() is None:
+            return self.port
+        reasons = self.gpu_refusals()
+        if reasons:
+            raise StageFailed("GPU_BUSY", "; ".join(reasons))
+        plan, args = ctx.files["g1"]["plan"], ctx.args
+        self.port = jia_diag.free_port()
+        command = [args.get("retriever_python") or args["searchr1_python"], "-m", "work3.p0_launch", "serve",
+                   "--port", str(self.port), "--", plan["server"], "--index_path", args["retriever_index"],
+                   "--corpus_path", args["retriever_corpus"], "--topk", "3", "--retriever_name",
+                   plan["retriever_name"], "--retriever_model", ctx.files["g1"]["backend"]["e5"]]
+        if plan["faiss_gpu"]:
+            command.append("--faiss_gpu")
+        log = ctx.directory / "logs" / "retriever.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        environment = jia_diag.searchr1_env(args, ctx.directory / "g1",
+                                            {"CUDA_VISIBLE_DEVICES": ",".join(self.devices())})
+        with open(log, "ab") as stream:
+            self.retriever = subprocess.Popen(command, cwd=str(Path(plan["server"]).parent), env=environment,
+                                              stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
+        watch = StallWatch("RETRIEVER-START", [log], ctx.directory)
+        while not jia_diag.retriever_ready(self.port):  # each attempt is one request; a slow answer is retried
+            if self.retriever.poll() is not None:
+                raise StageFailed("RETRIEVER_FAILED", f"the retrieval server exited {self.retriever.returncode}; "
+                                                      "see logs/retriever.log")
+            watch.check()
+            SLEEP(10)
+        return self.port
 
     def backend(self, args):
         from work3.rspo_inventory import r2_corpus, r3_shards, r5_e5, r7_checkpoints, stored_shards
@@ -185,7 +397,8 @@ class RealEnv(jia_diag.RealEnv):
                 write_json(path, plan)
                 processes.append(spawn("work3.sel_gpu", path, rank, device,
                                        ctx.directory / "logs" / f"worker-{phase}-{rank}.log"))
-            wait_processes(processes, ctx.deadline, phase.upper())
+            watch = StallWatch(phase.upper(), [directory, ctx.directory / "status"], ctx.directory)
+            wait_all(processes, phase.upper(), watch)
         return collect(units)
 
     # training ---------------------------------------------------------------
@@ -197,8 +410,8 @@ class RealEnv(jia_diag.RealEnv):
         command = [ctx.args["searchr1_python"], "-m", "work3.sel_train", "prepare", "--template",
                    ctx.args["searchr1_train"], "--rows", str(rows_path), "--out", str(out_dir), "--seed", str(seed),
                    "--count", str(count), "--val-rows", str(val_rows), "--result", str(result)]
-        done = subprocess.run(command, cwd=str(jia_diag.REPO), capture_output=True, text=True, timeout=3600,
-                              env=jia_diag.searchr1_env(ctx.args, ctx.work, {"CUDA_VISIBLE_DEVICES": ""}))
+        done = run_untimed(command, "PREPARE", ctx.directory, [out_dir], cwd=str(jia_diag.REPO),
+                           env=jia_diag.searchr1_env(ctx.args, ctx.work, {"CUDA_VISIBLE_DEVICES": ""}))
         if done.returncode or not result.is_file():
             raise Infeasible("INFEASIBLE_TRAIN", "DATA_SCHEMA", (done.stdout + done.stderr)[-1500:])
         return read_json(result)
@@ -214,11 +427,12 @@ class RealEnv(jia_diag.RealEnv):
             self.stub = subprocess.Popen([sys.executable, "-m", "work3.sel_train", "stub", "--port",
                                           str(self.stub_port), "--level", str(level)], cwd=str(jia_diag.REPO),
                                          stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
-        started = time.time()
-        while not jia_diag.retriever_ready(self.stub_port, timeout=2):
-            if self.stub.poll() is not None or time.time() - started > 60:
-                raise StageFailed("STUB_FAILED", "the empty retrieval stub did not start; see logs/stub.log")
-            time.sleep(1)
+        watch = StallWatch("STUB-START", [log], ctx.directory)
+        while not jia_diag.retriever_ready(self.stub_port, timeout=2):  # one request per attempt, then retried
+            if self.stub.poll() is not None:
+                raise StageFailed("STUB_FAILED", "the empty retrieval stub exited; see logs/stub.log")
+            watch.check()
+            SLEEP(1)
         return self.stub_port
 
     def stop_stub(self):
@@ -270,7 +484,8 @@ class RealEnv(jia_diag.RealEnv):
                                         str(settings_path)], cwd=str(directory), env=environment, stdout=stream,
                                        stderr=subprocess.STDOUT, start_new_session=True)
         try:
-            wait_processes([process], ctx.deadline, label.upper(), poll=15.0)
+            watch = StallWatch(label.upper(), [log, ckpt], ctx.directory)
+            wait_all([process], label.upper(), watch, poll=15.0)
         except StageFailed as error:
             if smoke:
                 raise Infeasible("INFEASIBLE_TRAIN", "SMOKE", f"{error}; see logs/{label}.log") from error
@@ -308,8 +523,8 @@ class RealEnv(jia_diag.RealEnv):
                                "--target_dir", str(target)]
                     if (actor / "huggingface").is_dir():
                         command += ["--hf_model_path", str(actor / "huggingface")]
-                done = subprocess.run(command, cwd=str(directory), capture_output=True, text=True, timeout=7200,
-                                      env=jia_diag.searchr1_env(ctx.args, ctx.work, {"CUDA_VISIBLE_DEVICES": ""}))
+                done = run_untimed(command, "MERGE", ctx.directory, [target], cwd=str(directory),
+                                   env=jia_diag.searchr1_env(ctx.args, ctx.work, {"CUDA_VISIBLE_DEVICES": ""}))
                 if done.returncode or not jia_diag.hf_ready(target):
                     raise StageFailed("MERGE_FAILED", (done.stderr or done.stdout)[-1500:])
         jia_diag.fill_tokenizer(target, info["start_model"])
@@ -1362,9 +1577,9 @@ def execute(run_id, args, env=None, sizes=None, resume=False, root=None):
     if env.name == "factory" and disk_free(directory) < MIN_FREE_BYTES:
         raise Refused(f"DISK_LOW: less than {MIN_FREE_BYTES >> 30} GiB free under {directory}")
     directory.mkdir(parents=True, exist_ok=True)
-    head = git_head()
+    head = repo_head()
     started = time.time()
-    ctx = Context(kind, run_id, directory, args, sizes, fingerprint, head, started + LIMITS[kind])
+    ctx = Context(kind, run_id, directory, args, sizes, fingerprint, head)
     if not resume:
         write_json(directory / "inputs.json", {"protocol": PROTOCOL, "kind": kind, "run": run_id, "head": head,
                                                "fingerprint": fingerprint, "code_files": code_files,
@@ -1440,7 +1655,7 @@ def bundle_sections(ctx):
             names += [(f"train_{arm}_{seed}.json", work / f"train_{arm}_{seed}.json"),
                       (f"train_curve_{arm}_{seed}.jsonl", work / f"train_log_{arm}_{seed}.txt")]
     return names + [("timings.json", ctx.directory / "timings.json"),
-                    ("incomplete.json", ctx.directory / "incomplete.json")]
+                    ("incomplete.json", ctx.directory / "incomplete.json"), ("stall.json", ctx.directory / "stall.json")]
 
 
 def curve(data):
@@ -1493,7 +1708,7 @@ def preflight(namespace, env=None, sizes=None):
     started = time.time()
     fingerprint, _ = code_fingerprint(files=CODE_FILES)
     args = build_args(namespace)
-    result = {"protocol": PROTOCOL, "head": git_head(), "code_fingerprint": fingerprint, "created_utc": utc_now()}
+    result = {"protocol": PROTOCOL, "head": repo_head(), "code_fingerprint": fingerprint, "created_utc": utc_now()}
 
     def part(name, function):
         try:
@@ -1616,6 +1831,7 @@ def command_status(namespace):
                       else None,
                       workers=[read_json(path) for path in sorted((directory / "status").glob("*.json"))]
                       if (directory / "status").is_dir() else [],
+                      stall=read_json(directory / "stall.json") if (directory / "stall.json").is_file() else None,
                       train_steps={path.parent.name: len(jia_diag.read_log(path))
                                    for path in sorted((directory / "train").glob("train-*/advantage_log.txt"))})
     return result, EXIT_OK
@@ -1627,7 +1843,7 @@ def chain(namespace, execute_one=None):
     prefix, stop = namespace.id_prefix, namespace.stop_after
     lines = []
     args = build_args(namespace)
-    diag_id = getattr(namespace, "diag_id", None) or f"{prefix}-diag-run2"  # v1.1: sel-diag-run1 stays as it is
+    diag_id = getattr(namespace, "diag_id", None) or f"{prefix}-diag-run3"  # v1.1: run1 and run2 stay as they are
     line, code = execute_one(diag_id, args)
     lines.append(line)
     verdict = line.get("verdict")
@@ -1669,7 +1885,7 @@ def main(argv=None):
     add_paths(three)
     three.add_argument("--id-prefix", default="sel")
     three.add_argument("--stop-after", choices=("diag", "main"), default=None)
-    three.add_argument("--diag-id", default=None, help="the diagnosis run name (default <prefix>-diag-run2)")
+    three.add_argument("--diag-id", default=None, help="the diagnosis run name (default <prefix>-diag-run3)")
     resume = commands.add_parser("resume")
     resume.add_argument("--id", required=True)
     resources = resume.add_argument_group("resource overrides (v1.1; nothing else can change on resume)")

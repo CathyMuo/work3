@@ -106,9 +106,6 @@ class Resume(unittest.TestCase):
         self.assertEqual(set(sel_diag.RESOURCE_KEYS), {"gpu_memory", "max_num_seqs", "max_batched_tokens",
                                                        "search_doc_block", "search_query_block"})
 
-    def test_limits(self):
-        self.assertEqual(sel_diag.LIMITS, {"diag": 16 * 3600, "main": 24 * 3600, "train": 7 * 24 * 3600})
-
 
 class Stages(unittest.TestCase):
     def test_stage_lists(self):
