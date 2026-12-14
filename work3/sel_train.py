@@ -9,13 +9,14 @@ and the pure helpers that adapt jia_diag.compose_overrides to one sel_diag_v1 la
 
 import argparse
 import copy
+import hashlib
 import json
 import random
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-PROTOCOL = "sel_diag_v1.1"
+PROTOCOL = "sel_diag_v1.2"
 START_KEYS = ("data.max_start_length",)
 PROMPT_KEYS = ("data.max_prompt_length",)
 CHS_START = 4096
@@ -124,6 +125,15 @@ def ordered_rows(rows, seed, count, val_rows):
     return train, val
 
 
+def file_sha256(path):
+    """v1.2: the SHA-256 of a written parquet file (section 4: train_inputs.json carries the parquet hashes)."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def prepare(args):
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -140,7 +150,7 @@ def prepare(args):
     pq.write_table(pa.Table.from_pylist(train, schema=table.schema), out / "train.parquet")
     pq.write_table(pa.Table.from_pylist(val, schema=table.schema), out / "val.parquet")
     result = {"rows": len(items), "train": len(train), "val": len(val), "columns": table.column_names,
-              "seed": args.seed}
+              "seed": args.seed, "sha256": {name: file_sha256(out / name) for name in ("train.parquet", "val.parquet")}}
     Path(args.result).write_text(json.dumps(result), encoding="utf-8")
     return 0
 

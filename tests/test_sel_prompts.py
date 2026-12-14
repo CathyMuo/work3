@@ -35,7 +35,9 @@ class Templates(unittest.TestCase):
         docs = ["T\n" + "x" * 30, "U\n" + "y" * 30, "V\n" + "z" * 30]
         self.assertEqual(len(clip_docs(docs, count, clip, limit=100)), 2)
         single = clip_docs(["T\n" + "x" * 300], count, clip, limit=50)
-        self.assertEqual(len(single[0]), 50)
+        # v1.2: the rendered block (with its "Doc 1(Title: T) " head) fits the limit, not only the document
+        self.assertEqual(count(doc_lines(single)), 50)
+        self.assertTrue(("T\n" + "x" * 300).startswith(single[0]))
 
     def test_candidates_dropped_until_it_fits(self):
         cands = [{"key": "a", "surface": "Alpha", "votes": 4, "rank": 0},

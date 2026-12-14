@@ -7,6 +7,7 @@ starting, 3 stopped in a stage (partial bundle), 4 inputs missing or not matchin
 
 import argparse
 import json
+import math
 import os
 import random
 import re
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from fractions import Fraction
@@ -399,7 +401,7 @@ class RealEnv(jia_diag.RealEnv):
                                        ctx.directory / "logs" / f"worker-{phase}-{rank}.log"))
             watch = StallWatch(phase.upper(), [directory, ctx.directory / "status"], ctx.directory)
             wait_all(processes, phase.upper(), watch)
-        return collect(units)
+        return collect(units, task, extra)
 
     # training ---------------------------------------------------------------
     def prepare(self, ctx, rows, out_dir, seed, count, val_rows):
@@ -539,13 +541,164 @@ def plan_units(directory, jobs, size):
             for index, start in enumerate(range(0, len(jobs), size))]
 
 
-def collect(units):
+def row_key(task, row):
+    """The job id a row belongs to: sample and closed rows carry the item (the job id of those tasks), the others
+    their id."""
+    return row.get("item") if task in ("sample", "closed") else row.get("id")
+
+
+def rows_per_job(task, extra):
+    if task == "sample":
+        return (extra or {}).get("samples", 0) + (1 if (extra or {}).get("greedy") else 0)
+    return 1
+
+
+def collect(units, task=None, extra=None):
+    """The rows of every unit; a missing or damaged chunk is UNIT_MISSING. v1.2: with `task`, a chunk whose rows are
+    not exactly its planned jobs (an id missing, repeated or foreign, or the wrong number of rows per job) is moved
+    aside as *.rejected, so that resume redoes the unit, and the stage stops with UNIT_MISMATCH."""
     rows = []
     for unit in units:
         found = read_chunk(unit["path"])
         if found is None:
             raise StageFailed("UNIT_MISSING", f"unit {unit['name']} is missing or damaged")
+        if task is not None:
+            counts, want = Counter(row_key(task, row) for row in found), rows_per_job(task, extra)
+            planned = unit["ids"]
+            if len(set(planned)) != len(planned) or set(counts) != set(planned) or \
+                    any(counts[job] != want for job in planned):
+                path = Path(unit["path"])
+                with suppress(OSError):
+                    path.replace(path.with_name(path.name + ".rejected"))
+                raise StageFailed("UNIT_MISMATCH", f"unit {unit['name']}: {len(found)} rows of {len(counts)} jobs for "
+                                                   f"{len(planned)} planned jobs ({want} rows each); moved aside")
         rows += found
+    return rows
+
+
+def finite(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def searched_trajectories(job):
+    """The trajectories of a score job with at least one executed search (2.6: the t of mean_t)."""
+    return sum(1 for traj in job["trajs"]
+               if any(turn.get("action") == "search" and turn.get("query") for turn in traj["turns"]))
+
+
+def row_problems(task, job, found, extra):
+    """v1.2: what is wrong with the rows of one job (an empty list when nothing is)."""
+    if task == "sample":
+        out = []
+        rollouts = sorted(row.get("rollout") for row in found if not row.get("greedy"))
+        if rollouts != list(range(extra["samples"])):
+            out.append(f"rollouts {rollouts[:4]}... of {extra['samples']}")
+        if sum(1 for row in found if row.get("greedy")) != (1 if extra.get("greedy") else 0):
+            out.append("greedy rows")
+        return out
+    row = found[0]
+    if task == "closed":
+        return [] if "answer" in row and "em" in row else ["no answer or em"]
+    if task == "replay":
+        out = [] if len(row.get("shown") or []) == len(job["queries"]) else ["observations differ from the searches"]
+        if job.get("golden") is not None and "hit" not in row:
+            out.append("no J4 hit")
+        return out
+    if task == "retrieve":
+        return [] if row.get("query") == job["query"] and isinstance(row.get("docs"), list) else ["query or docs"]
+    if task == "adjudicate":
+        return [] if all(key in row for key in ("answer", "answered", "em")) else ["no answer"]
+    if task == "score":
+        deltas, keys = row.get("deltas"), sorted(cand["key"] for cand in job["cands"])
+        if not isinstance(deltas, dict) or sorted(deltas) != keys:
+            return ["scores of other candidates than planned"]
+        want, out = searched_trajectories(job), []
+        for key in keys:
+            values = deltas[key]
+            if not isinstance(values, list) or len(values) != want:
+                out.append(f"{key}: {len(values) if isinstance(values, list) else None} deltas for {want} "
+                           "trajectories with a search")
+            elif not all(finite(value) for value in values):
+                out.append(f"{key}: a non-finite delta")
+        return out
+    return []
+
+
+def checked_rows(task, jobs, rows, extra):
+    """v1.2: the rows of one GPU task are exactly its planned jobs, each complete (2.2-2.6); otherwise the stage stops
+    with ROWS_MISMATCH (the run reads INCOMPLETE and writes no reading)."""
+    by_job = {}
+    for row in rows:
+        by_job.setdefault(row_key(task, row), []).append(row)
+    ids = [job["id"] for job in jobs]
+    problems = [] if len(set(ids)) == len(ids) else ["repeated job ids"]
+    foreign = sorted((str(key) for key in set(by_job) - set(ids)))
+    if foreign:
+        problems.append(f"{len(foreign)} rows of no planned job, e.g. {foreign[:3]}")
+    want = rows_per_job(task, extra)
+    for job in jobs:
+        if len(problems) > 20:
+            break
+        found = by_job.get(job["id"], [])
+        if len(found) != want:
+            problems.append(f"{job['id']}: {len(found)} rows, {want} expected")
+            continue
+        problems += [f"{job['id']}: {text}" for text in row_problems(task, job, found, extra)]
+    if problems:
+        raise StageFailed("ROWS_MISMATCH", f"{task}: " + "; ".join(problems[:8]))
+    return rows
+
+
+def run_task(ctx, env, phase, task, jobs, extra, policy):
+    """env.run_gpu, then checked_rows (v1.2: every stage reads only complete, planned rows)."""
+    return checked_rows(task, jobs, env.run_gpu(ctx, phase, task, jobs, extra, policy), extra)
+
+
+def verify_upstream(run_dir, stages, code="UPSTREAM_CHANGED"):
+    """v1.2: the outputs that the stages of an earlier run recorded (stages/<STAGE>.json, with their SHA-256) are
+    still there and unchanged; otherwise InputsFailed (a technical stop, no reading)."""
+    run_dir = Path(run_dir)
+    for stage in stages:
+        try:
+            data = read_json(run_dir / "stages" / f"{stage}.json")
+        except (OSError, ValueError) as error:
+            raise InputsFailed(code, f"{run_dir.name}: no readable marker of stage {stage}") from error
+        if data.get("status") != "DONE":
+            raise InputsFailed(code, f"{run_dir.name}: stage {stage} is not done")
+        for relative, digest in data.get("outputs", {}).items():
+            target = run_dir / relative
+            if not target.is_file() or sha256_file(target) != digest:
+                raise InputsFailed(code, f"{run_dir.name}/{relative} differs from what stage {stage} recorded")
+
+
+def data_files(env, args, pairs):
+    """(rows by dataset/split, statistics without the samples) of FlashRAG files."""
+    rows, files = {}, {}
+    for dataset, split in pairs:
+        found, stats, _keys = env.read_rows(args, dataset, split)
+        label = f"{dataset}/{split}"
+        rows[label], files[label] = found, {key: value for key, value in stats.items() if key != "samples"}
+    return rows, files
+
+
+def check_v1_files(files, recorded=None):
+    """2.2: the four FlashRAG files have the frozen SHA-256 (and, v1.2, the one an earlier run recorded)."""
+    changed = [label for label, digest in jia_g0.V1_DATA_SHA256.items()
+               if files.get(label, {}).get("sha256") != digest or
+               (recorded is not None and recorded.get(label, {}).get("sha256") != digest)]
+    if changed:
+        raise InputsFailed("INPUTS_CHANGED", "data files differ: " + ", ".join(changed))
+
+
+def recheck_files(env, args, recorded):
+    """v1.2 (2.2: "此后各阶段必须一致"): every data file the main table recorded is read again and must be unchanged:
+    the four files of 2.2 (INPUTS_CHANGED) and the five further evaluation files (MT_INPUTS_CHANGED)."""
+    rows, files = data_files(env, args, sel_core.TRAIN_FILES + sel_core.MT_DATASETS)
+    check_v1_files(files, recorded)
+    changed = [label for label, stats in files.items() if label not in jia_g0.V1_DATA_SHA256 and
+               stats != recorded.get(label)]
+    if changed:
+        raise InputsFailed("MT_INPUTS_CHANGED", "evaluation files differ from the main table's: " + ", ".join(changed))
     return rows
 
 
@@ -660,7 +813,7 @@ def fill_hyp(ctx, env, phase, jobs, policy):
                       for job in jobs if job.get("hyp") for cand in job["cands"]})
     found = {}
     if queries:
-        rows = env.run_gpu(ctx, phase, "retrieve", [{"id": f"{index:07d}", "query": query}
+        rows = run_task(ctx, env, phase, "retrieve", [{"id": f"{index:07d}", "query": query}
                                                     for index, query in enumerate(queries)], {}, policy)
         found = {row["query"]: row["docs"] for row in rows}
     for job in jobs:
@@ -688,19 +841,33 @@ def em_table(rows):
 
 
 def egs_em(entry, pool, cands, deltas, lam, nocand_row):
+    """(em, answered) of EGS. v1.2: missing scores are never read as "no evidence" (2.6 keeps S(h) = ln v(h) only for
+    the pools without a trajectory that searched, whose score rows hold empty lists): they stop the reading."""
     if not sel_core.is_triggered(pool):
         return sel_core.em_of(sel_core.majority_answer(pool), set(correct_of(entry))), True
     if not cands:
+        if nocand_row is None:
+            raise StageFailed("ROWS_MISMATCH", f"{entry['item']}: no NOCAND answer for EGS")
         return nocand_row["em"], nocand_row["answered"]
-    chosen = sel_core.egs_choice(cands, deltas or {}, lam)
+    if deltas is None or any(cand["key"] not in deltas for cand in cands):
+        raise StageFailed("SCORES_MISSING", f"{entry['item']}: EGS scores are missing")
+    chosen = sel_core.egs_choice(cands, deltas, lam)
     return sel_core.em_of(chosen["surface"], set(correct_of(entry))), True
+
+
+def arm_row(table, arm, item):
+    """The adjudication row of a triggered question; v1.2: a missing row stops the reading."""
+    row = table.get((arm, item))
+    if row is None:
+        raise StageFailed("ROWS_MISMATCH", f"{arm} {item}: no adjudication row")
+    return row
 
 
 def arm_em(entry, pool, table, arm):
     """(em, answered) of an adjudication arm; untriggered pools answer with the majority key."""
     if not sel_core.is_triggered(pool):
         return sel_core.em_of(sel_core.majority_answer(pool), set(correct_of(entry))), True
-    row = table[(arm, entry["item"])]
+    row = arm_row(table, arm, entry["item"])
     return row["em"], row["answered"]
 
 
@@ -815,14 +982,14 @@ def stage_diag(ctx, env, stage):
     t0pp = load_lines(work / "t0pp.jsonl")
     if stage == "D_SAMPLE":
         gpu_ready(env)
-        rows = env.run_gpu(ctx, "t0pp-sample", "sample", [{**entry, "id": entry["item"]} for entry in t0pp],
+        rows = run_task(ctx, env, "t0pp-sample", "sample", [{**entry, "id": entry["item"]} for entry in t0pp],
                            {"collection": "t0pp", "samples": sel_core.K_POOL, "greedy": False}, policy)
         write_lines(work / "t0pp_records.jsonl", [compact(row, "t0pp") for row in rows])
         jobs = [{**entry, "id": entry["item"]} for entry in judge]
-        greedy = env.run_gpu(ctx, "judge-greedy", "sample", jobs, {"collection": "judge", "samples": 0, "greedy": True},
-                             policy)
+        greedy = run_task(ctx, env, "judge-greedy", "sample", jobs,
+                          {"collection": "judge", "samples": 0, "greedy": True}, policy)
         write_lines(work / "greedy.jsonl", [compact(row, "judge") for row in greedy])
-        closed = env.run_gpu(ctx, "judge-closed", "closed", jobs, {}, policy)
+        closed = run_task(ctx, env, "judge-closed", "closed", jobs, {}, policy)
         write_lines(work / "closed.jsonl", closed)
         return ["diag/t0pp_records.jsonl", "diag/greedy.jsonl", "diag/closed.jsonl"], None
     records = load_lines(work / "judge_records.jsonl")
@@ -831,7 +998,7 @@ def stage_diag(ctx, env, stage):
         gpu_ready(env)
         queries = sorted({query for row in records for query in queries_of(row)})
         chosen = random.Random(sel_core.sel_seed("replaycheck")).sample(queries, min(sizes.replay_check, len(queries)))
-        check = env.run_gpu(ctx, "replay-check", "replay_check",
+        check = run_task(ctx, env, "replay-check", "replay_check",
                             [{"id": str(index), "query": query} for index, query in enumerate(chosen)], {}, policy)
         write_json(work / "replay_check.json", {"queries": len(check), "same": sum(1 for row in check if row["same"])})
         if not all(row["same"] for row in check):
@@ -841,7 +1008,7 @@ def stage_diag(ctx, env, stage):
         jobs = [replay_job("judge", row, golden[row["item"]]) for row in records
                 if row["rollout"] < sel_core.K_POOL or row["item"] in gap]
         jobs += [replay_job("t0pp", row) for row in t0pp_records if row["rollout"] < sel_core.K_POOL]
-        rows = env.run_gpu(ctx, "replay", "replay", jobs, {}, policy)
+        rows = run_task(ctx, env, "replay", "replay", jobs, {}, policy)
         write_lines(work / "replay.jsonl", rows)
         return ["diag/replay_check.json", "diag/replay.jsonl"], None
     replay = load_lines(work / "replay.jsonl")
@@ -859,8 +1026,8 @@ def stage_diag(ctx, env, stage):
             jobs += arm_jobs("t0pp", entry, pool, cands, shown_t0pp, ("POOL",))
             if cands:
                 scores.append(score_job(entry, pool, cands, shown_t0pp))
-        adjudicated = env.run_gpu(ctx, "t0pp-adjudicate", "adjudicate", jobs, {}, policy)
-        scored = env.run_gpu(ctx, "t0pp-score", "score", scores, {}, policy)
+        adjudicated = run_task(ctx, env, "t0pp-adjudicate", "adjudicate", jobs, {}, policy)
+        scored = run_task(ctx, env, "t0pp-score", "score", scores, {}, policy)
         write_lines(work / "t0pp_arms.jsonl", adjudicated)
         write_lines(work / "t0pp_egs.jsonl", scored)
         table, deltas = em_table(adjudicated), {row["item"]: row["deltas"] for row in scored}
@@ -891,8 +1058,8 @@ def stage_diag(ctx, env, stage):
             if cands:
                 scores.append(score_job(entry, pool, cands, shown_judge))
         fill_hyp(ctx, env, "judge-retrieve", jobs, policy)
-        write_lines(work / "arms.jsonl", env.run_gpu(ctx, "judge-adjudicate", "adjudicate", jobs, {}, policy))
-        write_lines(work / "egs.jsonl", env.run_gpu(ctx, "judge-score", "score", scores, {}, policy))
+        write_lines(work / "arms.jsonl", run_task(ctx, env, "judge-adjudicate", "adjudicate", jobs, {}, policy))
+        write_lines(work / "egs.jsonl", run_task(ctx, env, "judge-score", "score", scores, {}, policy))
         return ["diag/arms.jsonl", "diag/egs.jsonl"], None
     if stage == "D_READ":
         summary, verdict, reason = read_diag(ctx, judge, records, t0pp, t0pp_records, replay, lam)
@@ -917,6 +1084,66 @@ def sgap_items(judge, records):
     return gap
 
 
+DECOMPOSITION_CLASSES = ("untriggered", "no_candidates", "gold_in_h", "gold_lost", "no_gold")
+
+
+def pool_class(pool, cands, correct):
+    """v1.2 (descriptive): untriggered; triggered without candidates; a gold key in H; a gold vote in P8 but not in H
+    (lost to the top 3); no gold vote in P8."""
+    correct = set(correct)
+    if not sel_core.is_triggered(pool):
+        return "untriggered"
+    if not cands:
+        return "no_candidates"
+    if any(cand["key"] in correct for cand in cands):
+        return "gold_in_h"
+    return "gold_lost" if sel_core.pass_indicator(pool, correct) else "no_gold"
+
+
+def outside_h(answer, cands):
+    """Whether an adjudication answer is none of the candidates of H (2.6 allows a new answer)."""
+    key = sel_core.normalize_answer(answer) if answer else ""
+    return bool(key) and key not in {cand["key"] for cand in cands}
+
+
+def decomposition(rows, arms):
+    """v1.2, descriptive only (never in a gate or the decision): per arm and class of question, the questions, the sum
+    of em - MAJ@8 credit and its share of the mean, the answers outside H, and how often a question whose MAJ@8 credit
+    is 1 becomes wrong or one whose credit is 0 becomes right. The class sums add up to the arm's mean difference."""
+    out, n = {}, len(rows)
+    for arm in arms:
+        classes = {}
+        for row in rows:
+            part = classes.setdefault(row["class"], {"questions": 0, "sum_minus_maj8": Fraction(0), "outside_h": 0,
+                                                     "right_made_wrong": 0, "wrong_made_right": 0})
+            difference = row["em"][arm] - row["maj8"]
+            part["questions"] += 1
+            part["sum_minus_maj8"] += difference
+            part["outside_h"] += int(bool(row["outside"].get(arm)))
+            part["right_made_wrong"] += int(row["maj8"] == 1 and row["em"][arm] == 0)
+            part["wrong_made_right"] += int(row["maj8"] == 0 and row["em"][arm] == 1)
+        total = sum((part["sum_minus_maj8"] for part in classes.values()), Fraction(0))
+        for part in classes.values():
+            part["share_of_mean"] = part["sum_minus_maj8"] / n
+        out[arm] = {"mean_minus_maj8": total / n if n else None,
+                    "classes": {name: classes[name] for name in DECOMPOSITION_CLASSES if name in classes}}
+    return out
+
+
+def forced_counts(table, arms):
+    """v1.2 (descriptive): per arm, the adjudications, how many needed the forced turn and how many forced turns gave
+    a search instead of an answer (read as bottom)."""
+    out = {}
+    for (arm, _item), row in table.items():
+        if arm in arms:
+            part = out.setdefault(arm, {"jobs": 0, "forced": 0, "forced_invalid": 0, "unanswered": 0})
+            part["jobs"] += 1
+            part["forced"] += int(bool(row.get("forced")))
+            part["forced_invalid"] += int(bool(row.get("forced_invalid")))
+            part["unanswered"] += int(not row.get("answered"))
+    return out
+
+
 def read_diag(ctx, judge, records, t0pp, t0pp_records, replay, lam):
     """(summary, verdict, reason) of D_READ: validity first, then H8, J1-J5, G1-G3 and the decision table."""
     work, sizes = ctx.work, ctx.sizes
@@ -924,22 +1151,29 @@ def read_diag(ctx, judge, records, t0pp, t0pp_records, replay, lam):
     arms = em_table(load_lines(work / "arms.jsonl"))
     deltas = {row["item"]: row["deltas"] for row in load_lines(work / "egs.jsonl")}
     closed = {row["item"]: row for row in load_lines(work / "closed.jsonl")}
+    missing = [entry["item"] for entry in judge if entry["item"] not in closed]
+    if missing:  # v1.2: a missing closed-book answer is never read as a wrong one
+        raise StageFailed("ROWS_MISMATCH", f"{len(missing)} judge questions have no closed-book answer, "
+                                           f"e.g. {missing[:3]}")
     rows, answers, examples = [], {arm: [] for arm in ("POOL", "HYP", "BOTH")}, []
     for entry in judge:
         pool, correct = pools[entry["item"]], correct_of(entry)
         cands = sel_core.candidates(pool)
         triggered = sel_core.is_triggered(pool)
-        em = {}
+        em, outside = {}, {}
         for arm in ("POOL", "HYP", "BOTH", "VERIFY"):
             em[arm], ok = arm_em(entry, pool, arms, arm)
             if arm in answers:
                 answers[arm].append(ok)
+            if triggered and cands:
+                outside[arm] = outside_h(arm_row(arms, arm, entry["item"]).get("answer"), cands)
         em["EGS"], _ok = egs_em(entry, pool, cands, deltas.get(entry["item"]), lam, arms.get(("POOL", entry["item"])))
         rows.append({"item": entry["item"], "dataset": entry["dataset"], "cell": entry["cell"], "em": em,
                      "maj8": sel_core.maj_credit(pool, correct), "pass8": sel_core.pass_indicator(pool, correct),
                      "triggered": triggered,
                      "s2": triggered and any(cand["key"] in correct for cand in cands),
-                     "closed_correct": bool(closed.get(entry["item"], {}).get("em"))})
+                     "closed_correct": bool(closed[entry["item"]]["em"]),
+                     "class": pool_class(pool, cands, correct), "outside": outside})
         if triggered and len(examples) < 20:
             examples.append({"item": entry["item"], "candidates": [cand["surface"] for cand in cands],
                              "gold": correct[:3], "answers": {arm: arms.get((arm, entry["item"]), {}).get("answer")
@@ -960,6 +1194,8 @@ def read_diag(ctx, judge, records, t0pp, t0pp_records, replay, lam):
     if not ok:
         return summary, "UNTESTABLE_NO_HEADROOM", "H8_BELOW_0.08"
     summary["readings"] = readings_j(ctx, judge, records, replay)
+    summary["decomposition"] = decomposition(rows, ("POOL", "HYP", "BOTH", "VERIFY", "EGS"))  # v1.2, descriptive
+    summary["forced_turns"] = forced_counts(arms, ("POOL", "HYP", "BOTH", "VERIFY"))  # v1.2, descriptive
     t0pools = pools_of(t0pp, t0pp_records, sel_core.K_POOL)
     t0arms = em_table(load_lines(work / "t0pp_arms.jsonl"))
     t0rows = [{"em": {"POOL": arm_em(entry, t0pools[entry["item"]], t0arms, "POOL")[0]},
@@ -985,27 +1221,39 @@ def readings_j(ctx, judge, records, replay):
     out["J1"] = {"sg16": sg, "sg16_upper": ub, "overturned": ub < Fraction(8, 100)}
     out["J2"] = sel_core.j2_share(keys64, corrects)
     greedy = {row["item"]: row for row in load_lines(ctx.work / "greedy.jsonl")}
+    missing = [entry["item"] for entry in judge if entry["item"] not in greedy]
+    if missing:  # v1.2: a missing greedy trajectory is never read as a wrong one
+        raise StageFailed("ROWS_MISMATCH", f"{len(missing)} judge questions have no greedy trajectory")
     greedy_em, maj64 = {}, {}
     for dataset in sel_core.JUDGE_DATASETS:
         items = [entry for entry in judge if entry["dataset"] == dataset]
-        greedy_em[dataset] = Fraction(sum(greedy.get(entry["item"], {}).get("em", 0) for entry in items), len(items))
+        greedy_em[dataset] = Fraction(sum(greedy[entry["item"]].get("em", 0) for entry in items), len(items))
         maj64[dataset] = sum((credit(keys64[entry["item"]], set(corrects[entry["item"]])) for entry in items),
                              Fraction(0)) / len(items)
     out["J3"] = sel_core.j3(greedy_em, maj64)
     hits = {(row["item"], row["rollout"]): row for row in replay if row["id"].startswith("judge|")}
     gap = sgap_items(judge, records)
-    counts = {"U": 0, "I": 0}
+    counts, full = {"U": 0, "I": 0}, {"U": 0, "I": 0}
     for entry in judge:
         if entry["item"] not in gap:
             continue
         correct = set(corrects[entry["item"]])
         for row in grouped[entry["item"]]:
             key = sel_core.vote_of(row)
+            if key is None or key in correct:
+                continue
             found = hits.get((row["item"], row["rollout"]))
-            if key is None or key in correct or not found or not found.get("eligible"):
+            if found is None:  # v1.2: every wrong valid sample of S_gap was replayed
+                raise StageFailed("ROWS_MISMATCH", f"{row['item']} rollout {row['rollout']}: not replayed")
+            if not found.get("eligible"):
                 continue
             counts["U" if found.get("hit") else "I"] += 1
-    out["J4"] = sel_core.j4(counts)
+            full["U" if found.get("hit_full") else "I"] += 1
+    out["J4"] = sel_core.j4(counts)  # v1.2: on what the agent saw (each observation cut to 500 tokens)
+    judged = [row for row in replay if row["id"].startswith("judge|")]
+    out["J4"]["descriptive"] = {"on_whole_documents": sel_core.j4(full),
+                                "observations": sum(len(row.get("shown") or []) for row in judged),
+                                "observations_cut": sum(row.get("turns_cut", 0) for row in judged)}
     return out
 
 
@@ -1015,10 +1263,10 @@ def backbone2_reading(ctx, env, judge):
         gpu_ready(env)
         policy = ctx.args["backbone2"]
         entries = [entry for entry in judge if entry["collection"] == "v2"]
-        records = [compact(row, "b2") for row in env.run_gpu(
-            ctx, "b2-sample", "sample", [{**entry, "id": entry["item"]} for entry in entries],
+        records = [compact(row, "b2") for row in run_task(
+            ctx, env, "b2-sample", "sample", [{**entry, "id": entry["item"]} for entry in entries],
             {"collection": "b2", "samples": sel_core.K_POOL, "greedy": False}, policy)]
-        replay = env.run_gpu(ctx, "b2-replay", "replay", [replay_job("b2", row) for row in records], {}, policy)
+        replay = run_task(ctx, env, "b2-replay", "replay", [replay_job("b2", row) for row in records], {}, policy)
         shown = shown_table(replay)
         pools = pools_of(entries, records, sel_core.K_POOL)
         jobs = []
@@ -1027,7 +1275,7 @@ def backbone2_reading(ctx, env, judge):
             if sel_core.is_triggered(pool):
                 jobs += arm_jobs("b2", entry, pool, sel_core.candidates(pool), shown, ("POOL", "HYP", "BOTH"))
         fill_hyp(ctx, env, "b2-retrieve", jobs, policy)
-        table = em_table(env.run_gpu(ctx, "b2-adjudicate", "adjudicate", jobs, {}, policy))
+        table = em_table(run_task(ctx, env, "b2-adjudicate", "adjudicate", jobs, {}, policy))
         means = {"MAJ8": Fraction(0), "POOL": Fraction(0), "HYP": Fraction(0), "BOTH": Fraction(0)}
         for entry in entries:
             pool = pools[entry["item"]]
@@ -1043,6 +1291,8 @@ def backbone2_reading(ctx, env, judge):
 # ----------------------------------------------------------------------------- main tables (2.11)
 
 MAIN_ARMS = ("POOL", "HYP", "BOTH", "VERIFY", "USC")
+DIAG_UPSTREAM = ("D_INPUTS", "D_LAMBDA", "D_READ")
+MAIN_UPSTREAM = ("M_INPUTS", "M_READ")
 
 
 def run_state(root, run_id):
@@ -1062,6 +1312,7 @@ def stage_main(ctx, env, stage):
     diag_dir = ctx.directory.parent / args["diag_run"]
     info_path = work / "inputs.json"
     if stage == "M_INPUTS":
+        verify_upstream(diag_dir, DIAG_UPSTREAM)  # v1.2: the diagnosis read is the one its stages recorded
         diag = read_json(diag_dir / "diag" / "inputs.json")
         judge = load_lines(diag_dir / "diag" / "judge.jsonl")
         exclude = {entry["qkey"] for entry in judge}
@@ -1074,6 +1325,7 @@ def stage_main(ctx, env, stage):
             rows, stats, _keys = env.read_rows(args, dataset, split)
             files[f"{dataset}/{split}"] = {key: value for key, value in stats.items() if key != "samples"}
             eval_rows[dataset] = rows
+        check_v1_files(files, diag["files"])  # v1.2: 2.2 holds for the main table too
         try:
             mt, counts = sel_core.build_mt(eval_rows, exclude, sizes.mt_cap)
         except sel_core.SetShort as error:
@@ -1091,14 +1343,14 @@ def stage_main(ctx, env, stage):
     mt = load_lines(work / "mt.jsonl")
     if stage == "M_SAMPLE":
         gpu_ready(env)
-        rows = env.run_gpu(ctx, "mt-sample", "sample", [{**entry, "id": entry["item"]} for entry in mt],
+        rows = run_task(ctx, env, "mt-sample", "sample", [{**entry, "id": entry["item"]} for entry in mt],
                            {"collection": "mt", "samples": sel_core.K_MAIN, "greedy": False, "logprobs": True}, policy)
         write_lines(work / "records.jsonl", [compact(row, "mt") for row in rows])
         return ["main/records.jsonl"], None
     records = load_lines(work / "records.jsonl")
     if stage == "M_REPLAY":
         gpu_ready(env)
-        rows = env.run_gpu(ctx, "mt-replay", "replay", [replay_job("mt", row) for row in records
+        rows = run_task(ctx, env, "mt-replay", "replay", [replay_job("mt", row) for row in records
                                                          if row["rollout"] < sel_core.K_POOL], {}, policy)
         write_lines(work / "replay.jsonl", rows)
         return ["main/replay.jsonl"], None
@@ -1120,12 +1372,12 @@ def stage_main(ctx, env, stage):
                 ext += arm_jobs("mt", entry, pool, cands, shown, ("EXT",))
         fill_hyp(ctx, env, "mt-retrieve", jobs + ext, policy)
         outputs = ["main/arms.jsonl"]
-        write_lines(work / "arms.jsonl", env.run_gpu(ctx, "mt-adjudicate", "adjudicate", jobs, {}, policy))
+        write_lines(work / "arms.jsonl", run_task(ctx, env, "mt-adjudicate", "adjudicate", jobs, {}, policy))
         if scores:
-            write_lines(work / "egs.jsonl", env.run_gpu(ctx, "mt-score", "score", scores, {}, policy))
+            write_lines(work / "egs.jsonl", run_task(ctx, env, "mt-score", "score", scores, {}, policy))
             outputs.append("main/egs.jsonl")
         if ext:
-            write_lines(work / "ext.jsonl", env.run_gpu(ctx, "mt-ext", "adjudicate", ext, {}, args["ext_judge"]))
+            write_lines(work / "ext.jsonl", run_task(ctx, env, "mt-ext", "adjudicate", ext, {}, args["ext_judge"]))
             outputs.append("main/ext.jsonl")
         return outputs, None
     if stage == "M_READ":
@@ -1141,13 +1393,72 @@ def stage_main(ctx, env, stage):
 
 
 def rgv_from_replay(pool, shown, correct):
+    """The RGV-weighted vote over P8 (weights from the replay, v1.2: on what each trajectory saw)."""
     keys = [sel_core.vote_of(row) for row in pool]
     weights = []
     for row, key in zip(pool, keys):
         found = shown.get((row["item"], row["rollout"]))
-        weights.append(Fraction(*found["rgv"]) if key is not None and found else Fraction(0))
+        if found is None:  # v1.2: a missing replay row is never read as weight 0
+            raise StageFailed("ROWS_MISMATCH", f"{row['item']} rollout {row['rollout']}: not replayed")
+        weights.append(Fraction(*found["rgv"]) if key is not None else Fraction(0))
     value = sel_core.weighted_credit(keys, weights, set(correct))
     return credit(keys, set(correct)) if value is None else value
+
+
+def baseline_credits(pool, shown, correct):
+    """v1.2 (2.4: on an untriggered question every method outputs the top key, exactly MAJ@8): RGV@8 and CONF@8 of the
+    frozen gate (rgv8, conf8) follow the trigger rule; the always-weighted votes are kept as descriptive columns."""
+    rgv_all, conf_all = rgv_from_replay(pool, shown, correct), sel_core.conf_credit(pool, correct)
+    if sel_core.is_triggered(pool):
+        return {"rgv8": rgv_all, "conf8": conf_all, "rgv8_all": rgv_all, "conf8_all": conf_all}
+    majority = sel_core.maj_credit(pool, correct)
+    return {"rgv8": majority, "conf8": majority, "rgv8_all": rgv_all, "conf8_all": conf_all}
+
+
+def main_costs(mt, pools, records, arms, egs_rows, method_arms):
+    """v1.2 (2.11, descriptive): per data set and arm the logical cost of running that method alone: adjudications,
+    prompt and generated tokens, forced turns and HYP template searches (one per candidate of H for HYP and BOTH, one
+    for VERIFY); EGS's teacher-forced scorings; MAJ@16's extra trajectories over P8. Beside them the searches the
+    shared batch actually ran (distinct template queries)."""
+    by_item = {entry["item"]: entry for entry in mt}
+    out = {}
+
+    def cell(dataset, arm):
+        return out.setdefault(dataset, {}).setdefault(arm, {"adjudications": 0, "prompt_tokens": 0, "gen_tokens": 0,
+                                                             "forced": 0, "hyp_searches": 0})
+
+    for (arm, item), row in arms.items():
+        if arm not in method_arms:
+            continue
+        part = cell(by_item[item]["dataset"], arm)
+        part["adjudications"] += 1
+        part["prompt_tokens"] += row.get("prompt_tokens", 0)
+        part["gen_tokens"] += row.get("gen_tokens", 0)
+        part["forced"] += int(bool(row.get("forced")))
+    shared = {}
+    for entry in mt:
+        pool = pools[entry["item"]]
+        cands = sel_core.candidates(pool) if sel_core.is_triggered(pool) else []
+        for arm, count in (("HYP", len(cands)), ("BOTH", len(cands)), ("VERIFY", min(1, len(cands)))):
+            if arm in method_arms and count:
+                cell(entry["dataset"], arm)["hyp_searches"] += count
+        shared.setdefault(entry["dataset"], set()).update(sel_prompts.hyp_query(entry["question"], cand["surface"])
+                                                          for cand in cands)
+    for row in egs_rows:
+        dataset = by_item[row["item"]]["dataset"]
+        part = out.setdefault(dataset, {}).setdefault("EGS", {"scored_questions": 0, "scorings": 0})
+        part["scored_questions"] += 1
+        part["scorings"] += sum(len(values) for values in (row.get("logprobs") or {}).values())
+    for row in records:
+        if sel_core.K_POOL <= row.get("rollout", -1) < sel_core.K_MAIN:
+            part = out.setdefault(by_item[row["item"]]["dataset"], {}).setdefault(
+                "MAJ16_extra", {"trajectories": 0, "gen_tokens": 0, "searches": 0})
+            part["trajectories"] += 1
+            part["gen_tokens"] += row.get("gen_tokens") or 0
+            part["searches"] += len(queries_of(row))
+    for dataset, queries in shared.items():
+        out.setdefault(dataset, {})["shared_hyp_searches_run"] = len(queries)
+    return {name: out[name] for name in sorted(out)}
 
 
 def read_main(ctx, mt, records, replay, lam):
@@ -1164,11 +1475,13 @@ def read_main(ctx, mt, records, replay, lam):
     for entry in mt:
         pool, correct = pools[entry["item"]], correct_of(entry)
         cands = sel_core.candidates(pool)
-        em = {}
+        em, outside = {}, {}
         for arm in MAIN_ARMS:
             em[arm], ok = arm_em(entry, pool, arms, arm)
             if arm == method:
                 answered.append(ok)
+            if sel_core.is_triggered(pool) and cands:
+                outside[arm] = outside_h(arm_row(arms, arm, entry["item"]).get("answer"), cands)
         if direction == "egs":
             em["EGS"], ok = egs_em(entry, pool, cands, egs.get(entry["item"]), lam, arms.get(("POOL", entry["item"])))
             answered.append(ok)
@@ -1176,8 +1489,8 @@ def read_main(ctx, mt, records, replay, lam):
             em["EXT"], _ok = arm_em(entry, pool, ext, "EXT")
         row = {"item": entry["item"], "dataset": entry["dataset"], "em": em,
                "maj8": sel_core.maj_credit(pool, correct), "maj16": sel_core.maj_credit(pools16[entry["item"]], correct),
-               "rgv8": rgv_from_replay(pool, shown, correct), "conf8": sel_core.conf_credit(pool, correct),
-               "triggered": sel_core.is_triggered(pool)}
+               **baseline_credits(pool, shown, correct), "triggered": sel_core.is_triggered(pool),
+               "class": pool_class(pool, cands, correct), "outside": outside}
         rows.append(row)
         pool_row = arms.get(("POOL", entry["item"]))
         saved.append({"item": entry["item"], "dataset": entry["dataset"], "question": entry["question"],
@@ -1199,7 +1512,7 @@ def read_main(ctx, mt, records, replay, lam):
             *sel_core.main_verdict(direction, False, None)
     table = {}
     names = sorted({row["dataset"] for row in rows})
-    columns = ["maj8", "maj16", "rgv8", "conf8"] + sorted(rows[0]["em"]) if rows else []
+    columns = ["maj8", "maj16", "rgv8", "conf8", "rgv8_all", "conf8_all"] + sorted(rows[0]["em"]) if rows else []
     for name in names:
         part = [row for row in rows if row["dataset"] == name]
         table[name] = {"questions": len(part), "triggered": sum(1 for row in part if row["triggered"])}
@@ -1210,23 +1523,25 @@ def read_main(ctx, mt, records, replay, lam):
     verdict, reason = sel_core.main_verdict(direction, True, gate)
     examples = [{"item": row["item"], "em": row["em"], "maj8": row["maj8"]} for row in rows if row["triggered"]][:20]
     (work / "examples.jsonl").write_bytes(ascii_lines(plain(examples)))
-    extra = {}
-    for arm in MAIN_ARMS:
-        extra[arm] = {"tokens": sum(row.get("gen_tokens", 0) + row.get("prompt_tokens", 0)
-                                    for (name, _item), row in arms.items() if name == arm),
-                      "searches": sum(len(row.get("kept", [])) for (name, _item), row in arms.items()
-                                      if name == arm and name in ("HYP", "BOTH", "VERIFY"))}
-    return {"questions": n, "method": method, "table": table, "gate": gate, "extra_cost": extra}, verdict, reason
+    egs_rows = load_lines(work / "egs.jsonl") if (work / "egs.jsonl").is_file() else []
+    costs = main_costs(mt, pools, records, arms, egs_rows, MAIN_ARMS)
+    notes = {"rgv8_conf8": "rgv8 and conf8 (in M3) equal MAJ@8 on untriggered questions (2.4); rgv8_all and conf8_all "
+                           "weight every question (descriptive)",
+             "maj16": "MAJ@16 votes over all 16 samples of every question, with no trigger rule (2.4, descriptive)",
+             "decomposition": "descriptive only (v1.2), never in a gate"}
+    return {"questions": n, "method": method, "table": table, "gate": gate, "costs": costs,
+            "decomposition": decomposition(rows, sorted(rows[0]["em"]) if rows else []),
+            "forced_turns": forced_counts(arms, MAIN_ARMS), "notes": notes}, verdict, reason
 
 
 def backbone2_main(ctx, env, mt):
     try:
         gpu_ready(env)
         policy = ctx.args["backbone2"]
-        records = [compact(row, "b2") for row in env.run_gpu(
-            ctx, "b2-sample", "sample", [{**entry, "id": entry["item"]} for entry in mt],
+        records = [compact(row, "b2") for row in run_task(
+            ctx, env, "b2-sample", "sample", [{**entry, "id": entry["item"]} for entry in mt],
             {"collection": "b2", "samples": sel_core.K_MAIN, "greedy": False, "logprobs": True}, policy)]
-        replay = env.run_gpu(ctx, "b2-replay", "replay", [replay_job("b2", row) for row in records
+        replay = run_task(ctx, env, "b2-replay", "replay", [replay_job("b2", row) for row in records
                                                            if row["rollout"] < sel_core.K_POOL], {}, policy)
         shown = shown_table(replay)
         pools = pools_of(mt, records, sel_core.K_POOL)
@@ -1236,7 +1551,7 @@ def backbone2_main(ctx, env, mt):
             if sel_core.is_triggered(pool):
                 jobs += arm_jobs("b2", entry, pool, sel_core.candidates(pool), shown, MAIN_ARMS)
         fill_hyp(ctx, env, "b2-retrieve", jobs, policy)
-        table = em_table(env.run_gpu(ctx, "b2-adjudicate", "adjudicate", jobs, {}, policy))
+        table = em_table(run_task(ctx, env, "b2-adjudicate", "adjudicate", jobs, {}, policy))
         out = {}
         for entry in mt:
             pool, part = pools[entry["item"]], out.setdefault(entry["dataset"], {"questions": 0})
@@ -1268,12 +1583,25 @@ def train_stages(direction):
     return first + middle + (f"{prefix}_EVAL", f"{prefix}_READ")
 
 
+CURVE_KEYS = ("reward_mean", "response_length_mean")
+
+
+def log_problems(label, rows):
+    """v1.2 (section 4, train_curves.json): every logged step carries a finite mean reward and response length."""
+    for row in rows:
+        for key in CURVE_KEYS:
+            if not finite(row.get(key)):
+                return [f"{label} step {row.get('step')}: {key} is {row.get(key)!r}"]
+    return []
+
+
 def smoke_problems(logs, sizes):
     problems = []
     for label, rows in logs.items():
         if [row.get("step") for row in rows] != list(range(1, sizes.smoke_steps + 1)):
             problems.append(f"{label}: steps {[row.get('step') for row in rows]}")
             continue
+        problems += log_problems(label, rows)
         for row in rows:
             if not row.get("grpo_check") or row.get("grpo_max_abs_diff", 1.0) > CHECK_TOLERANCE:
                 problems.append(f"{label} step {row['step']}: grpo recomputation differs")
@@ -1312,6 +1640,8 @@ def stage_train(ctx, env, stage):
     info_path = work / "inputs.json"
     ctx.files["backend"] = main_info["backend"]
     policy = main_info["backend"]["policy"]
+    verify_upstream(main_dir, MAIN_UPSTREAM)  # v1.2: pools, MT and the main verdict as the main table recorded them
+    verify_upstream(diag_dir, ("D_INPUTS",))
     pools = load_lines(main_dir / "main" / "pools.jsonl")
     if stage == "C_POOLS":
         gpu_ready(env)
@@ -1319,16 +1649,17 @@ def stage_train(ctx, env, stage):
         exclude |= {entry["qkey"] for entry in load_lines(diag_dir / "diag" / "t0pp.jsonl")}
         exclude |= {entry["qkey"] for entry in load_lines(diag_dir / "diag" / "judge.jsonl")}
         exclude |= {entry["qkey"] for entry in load_lines(main_dir / "main" / "mt.jsonl")}
-        train_rows = {dataset: env.read_rows(args, dataset, split)[0] for dataset, split in sel_core.TRAIN_FILES}
+        rows_by_file = recheck_files(env, args, main_info["files"])  # v1.2: the statistics are checked, not dropped
+        train_rows = {dataset: rows_by_file[f"{dataset}/{split}"] for dataset, split in sel_core.TRAIN_FILES}
         try:
             tq, _counts = sel_core.build_tq(train_rows, exclude, sizes.tq_per_set)
         except sel_core.SetShort as error:
             raise Infeasible("INFEASIBLE_TRAIN", "SET_SHORT", str(error)) from error
         write_lines(work / "tq.jsonl", tq)
-        records = [compact(row, "tq") for row in env.run_gpu(
-            ctx, "tq-sample", "sample", [{**entry, "id": entry["item"]} for entry in tq],
+        records = [compact(row, "tq") for row in run_task(
+            ctx, env, "tq-sample", "sample", [{**entry, "id": entry["item"]} for entry in tq],
             {"collection": "tq", "samples": sel_core.K_POOL, "greedy": False}, policy)]
-        replay = env.run_gpu(ctx, "tq-replay", "replay", [replay_job("tq", row) for row in records], {}, policy)
+        replay = run_task(ctx, env, "tq-replay", "replay", [replay_job("tq", row) for row in records], {}, policy)
         shown, grouped = shown_table(replay), pools_of(tq, records, sel_core.K_POOL)
         episodes = []
         for entry in sorted(tq, key=lambda entry: sel_core.sel_key("ep", entry["item"])):
@@ -1336,7 +1667,7 @@ def stage_train(ctx, env, stage):
             cands = sel_core.candidates(pool)
             if len(cands) >= 2:
                 episodes += arm_jobs("tq", entry, pool, cands, shown, ("chs",))
-        built = env.run_gpu(ctx, "tq-build", "build", episodes, {}, policy) if episodes else []
+        built = run_task(ctx, env, "tq-build", "build", episodes, {}, policy) if episodes else []
         kept = [row for row in built if row["tokens"] <= sel_train.CHS_START]
         if len(kept) < sizes.episodes_needed:
             raise Infeasible("INFEASIBLE_TRAIN", "EPISODES_SHORT",
@@ -1345,18 +1676,25 @@ def stage_train(ctx, env, stage):
                                               for row in kept])
         return ["train/tq.jsonl", "train/episodes.jsonl"], None
     if stage == "S_LABELS":
-        labels = []
+        recheck_files(env, args, main_info["files"])  # v1.2: the data files are those of the main table
+        labels, excluded = [], {"no_valid_votes": 0, "empty_sa_label": 0}
         for row in pools:
             ttrl = row["cands"][0]["surface"] if row["cands"] else None
-            if ttrl is None:
+            if ttrl is None:  # 2.13: questions without a valid vote leave both arms
+                excluded["no_valid_votes"] += 1
                 continue
             sa = row["pool_answer"] if row["triggered"] else row["majority"]
-            if not sa:
+            if not sa:  # no pseudo-label to train on; left out of both arms (same questions)
+                excluded["empty_sa_label"] += 1
                 continue
             labels.append({"item": row["item"], "dataset": row["dataset"], "question": row["question"],
                            "golden": row["golden"], "sa": sa, "ttrl": ttrl})
         write_lines(work / "labels.jsonl", labels)
-        return ["train/labels.jsonl"], None
+        # v1.2: the filter is for training only; S_EVAL and S_READ use the whole MT (2.13)
+        write_json(work / "labels_counts.json", {"mt_questions": len(pools), "training_questions": len(labels),
+                                                  "excluded_from_training": excluded,
+                                                  "evaluation": "the whole MT (2.13)"})
+        return ["train/labels.jsonl", "train/labels_counts.json"], None
     if stage in ("C_PREP", "S_PREP"):
         plan, warnings, extras = trainer_inventory(ctx, env, direction == "chs")
         count = sizes.batch * (sizes.steps + 4)
@@ -1421,10 +1759,12 @@ def stage_train(ctx, env, stage):
             result = env.train(ctx, label, work / "data" / f"{arm}-s{seed}", sel_core.trainer_seed("sa", arm, seed),
                                {}, False)
         problems = jia_diag.train_check(result["rows"], result["nan"], result["checkpoint"], sizes)
+        problems += log_problems(label, result["rows"])  # v1.2
         (work / f"train_log_{arm}_{seed}.txt").write_bytes(ascii_lines(result["rows"]))
         write_json(work / f"train_{arm}_{seed}.json", {"label": label, "problems": problems, "nan": result["nan"],
                                                         "checkpoints": result["steps"],
-                                                        "start_step": result["start_step"]})
+                                                        "start_step": result["start_step"],
+                                                        "overrides": result.get("overrides")})  # v1.2 (section 4)
         if problems:
             raise Infeasible("UNTESTABLE_TRAIN", "TRAIN_INVALID", f"{label}: " + "; ".join(problems))
         jia_diag.prune_checkpoints(work / label / "ckpt", sizes.steps)
@@ -1451,19 +1791,19 @@ def stage_train(ctx, env, stage):
                     jobs.append({**entry, "id": job_id(f"{arm}-{seed}", row["item"]), "arm": f"{arm}-{seed}",
                                  "mode": "nocand", "nocand_docs": row["nocand_docs"]})
             name = f"eval_{arm}_{seed}.jsonl"
-            write_lines(work / name, env.run_gpu(ctx, f"eval-{arm}-{seed}", "adjudicate", jobs, {}, model))
+            write_lines(work / name, run_task(ctx, env, f"eval-{arm}-{seed}", "adjudicate", jobs, {}, model))
             outputs.append(f"train/{name}")
         return outputs, None
     if stage == "S_EVAL":
         env.stop_services()
         gpu_ready(env)
-        labels = load_lines(work / "labels.jsonl")
+        # v1.2 (2.13): every model answers the whole MT, not only the questions with training labels
         entries = [{"id": row["item"], "item": row["item"], "dataset": row["dataset"], "question": row["question"],
-                    "golden": row["golden"]} for row in labels]
+                    "golden": row["golden"]} for row in pools]
         outputs = []
         for arm, seed in [("init", 0)] + train_labels("sa", sizes):
             model = policy if arm == "init" else env.export(ctx, f"train-{arm}-{seed}")
-            rows = env.run_gpu(ctx, f"eval-{arm}-{seed}", "sample", entries,
+            rows = run_task(ctx, env, f"eval-{arm}-{seed}", "sample", entries,
                                {"collection": f"eval-{arm}", "samples": 0, "greedy": True}, model)
             name = f"eval_{arm}_{seed}.jsonl"
             write_lines(work / name, [compact(row, arm) for row in rows])
@@ -1489,7 +1829,7 @@ def read_train(ctx, pools):
             correct = set(sel_core.gold_keys(row["golden"]))
             for name, table in results.items():
                 if row["triggered"]:
-                    found = table[(name, row["item"])]
+                    found = arm_row(table, name, row["item"])
                     em[name] = found["em"]
                     rates.setdefault(name, []).append(found["answered"])
                 else:
@@ -1502,17 +1842,22 @@ def read_train(ctx, pools):
                                      for name, values in rates.items()}}, "UNTESTABLE_TRAIN", "METHOD_ANSWER_RATE"
         gate, verdict = sel_core.gate_chs_train(rows)
         return {"questions": len(rows), "gate": gate}, verdict, "T_GATES"
-    labels = load_lines(work / "labels.jsonl")
+    # v1.2 (2.13): the denominators are the whole MT; a bottom answer counts as wrong, a missing record stops
+    items = [row["item"] for row in pools]
     tables = {}
     for arm, seed in [("init", 0)] + train_labels("sa", ctx.sizes):
-        tables[arm if arm == "init" else f"{arm}-{seed}"] = {row["item"]: row["em"]
-                                                            for row in load_lines(work / f"eval_{arm}_{seed}.jsonl")}
-    for row in labels:
-        rows.append({"dataset": row["dataset"], "em": {name: table.get(row["item"], 0)
-                                                       for name, table in tables.items()}})
+        name = arm if arm == "init" else f"{arm}-{seed}"
+        tables[name] = {row["item"]: row["em"] for row in load_lines(work / f"eval_{arm}_{seed}.jsonl")}
+        if set(tables[name]) != set(items):
+            raise StageFailed("ROWS_MISMATCH", f"{name}: answers for {len(set(tables[name]) & set(items))} of "
+                                               f"{len(set(items))} MT questions")
+    for row in pools:
+        rows.append({"dataset": row["dataset"], "em": {name: table[row["item"]] for name, table in tables.items()}})
     gate, verdict = sel_core.gate_sa_train(rows)
     descriptive = {"gold-1": sel_core.macro_of(rows, lambda row: Fraction(row["em"]["gold-1"]))}
-    return {"questions": len(rows), "gate": gate, "gold_reference": descriptive}, verdict, "T_GATES"
+    per_dataset = dict(sorted(Counter(row["dataset"] for row in rows).items()))
+    return {"questions": len(rows), "questions_by_dataset": per_dataset, "gate": gate,
+            "gold_reference": descriptive}, verdict, "T_GATES"
 
 
 # ----------------------------------------------------------------------------- one run
@@ -1546,10 +1891,17 @@ def precheck(kind, direction, args, root):
     if kind == "train":
         if direction not in ("chs", "sa"):
             raise Refused("NO_TRAINING: direction egs has no training stage")
-        verdict, _ = run_state(root, args.get("main_run"))
+        verdict, main_dir = run_state(root, args.get("main_run"))
         if verdict != f"{direction.upper()}_MAIN_PASS":
             raise Refused(f"MAIN_NOT_PASSED: {args.get('main_run')!r} read {verdict}; training needs "
                           f"{direction.upper()}_MAIN_PASS")
+        # v1.2 (2.10 row 5): after CHS_GO_NOMECH every stage of direction two needs --approve-nomech, training too
+        with suppress(OSError, ValueError):
+            diag_run = read_json(main_dir / "main" / "inputs.json").get("diag_run")
+            diag_verdict, _ = run_state(root, diag_run)
+            if diag_verdict == "CHS_GO_NOMECH" and not args.get("approve_nomech"):
+                raise Refused(f"NOMECH_NOT_APPROVED: {diag_run!r} read CHS_GO_NOMECH; training needs --approve-nomech "
+                              "(the user's decision)")
 
 
 def execute(run_id, args, env=None, sizes=None, resume=False, root=None):
@@ -1650,6 +2002,7 @@ def bundle_sections(ctx):
     else:
         names += [("train_inputs.json", work / "inputs.json"), ("trainer_inventory.json",
                                                                 work / "trainer_inventory.json"),
+                  ("labels_counts.json", work / "labels_counts.json"),
                   ("smoke.json", work / "smoke.json"), ("eval_summary.json", work / "summary.json")]
         for arm, seed in train_labels(ctx.args["direction"], ctx.sizes):
             names += [(f"train_{arm}_{seed}.json", work / f"train_{arm}_{seed}.json"),
@@ -1659,11 +2012,26 @@ def bundle_sections(ctx):
 
 
 def curve(data):
-    """Every 10th step of a training log (step, reward, response length), ASCII JSON lines."""
+    """Every 10th step of a training log (step, reward, score, response length), ASCII JSON lines."""
     rows = json_lines(data.decode("utf-8", errors="replace"))
-    keep = [{key: row.get(key) for key in ("step", "reward_mean", "response_length_mean", "groups", "adv_finite")}
+    keep = [{key: row.get(key) for key in ("step", "reward_mean", "score_mean", "response_length_mean", "groups",
+                                           "adv_finite")}
             for row in rows if row.get("step") and (row["step"] % 10 == 0 or row["step"] == 1)]
     return ascii_lines(keep)
+
+
+TAIL_LINES = 200
+
+
+def log_tails(directory):
+    """v1.2 (section 4, train_log_tail.txt): the last 200 lines of every trainer log of a training run, ASCII."""
+    parts = []
+    for path in sorted((Path(directory) / "logs").glob("*.log")):
+        if not (path.name.startswith("train-") or path.name.startswith("smoke-")):
+            continue
+        lines = path.read_bytes().decode("utf-8", errors="replace").splitlines()[-TAIL_LINES:]
+        parts.append(f"== logs/{path.name} (last {len(lines)} lines) ==\n" + "\n".join(lines) + "\n")
+    return "".join(parts).encode("ascii", errors="backslashreplace")
 
 
 def finish(ctx, verdict, reason, code, started):
@@ -1684,6 +2052,10 @@ def finish(ctx, verdict, reason, code, started):
             elif not data.isascii():
                 data = ascii_lines(json_lines(data.decode("utf-8")))
             sections.append((name, data))
+        if ctx.kind == "train":
+            tails = log_tails(directory)
+            if tails:
+                sections.append(("train_log_tail.txt", tails))
         failures = sorted(directory.glob("FAILED_*.txt"))
         if failures:
             sections.append(("failures.txt", b"".join(path.read_bytes() for path in failures)))
@@ -1843,7 +2215,7 @@ def chain(namespace, execute_one=None):
     prefix, stop = namespace.id_prefix, namespace.stop_after
     lines = []
     args = build_args(namespace)
-    diag_id = getattr(namespace, "diag_id", None) or f"{prefix}-diag-run3"  # v1.1: run1 and run2 stay as they are
+    diag_id = getattr(namespace, "diag_id", None) or f"{prefix}-diag-run4"  # v1.2: run1-run3 stay as they are
     line, code = execute_one(diag_id, args)
     lines.append(line)
     verdict = line.get("verdict")
@@ -1881,11 +2253,12 @@ def main(argv=None):
     add_paths(two)
     two.add_argument("--id", required=True)
     two.add_argument("--main-run", required=True)
+    two.add_argument("--approve-nomech", action="store_true")  # v1.2: 2.10 row 5 holds for training too
     three = commands.add_parser("chain")
     add_paths(three)
     three.add_argument("--id-prefix", default="sel")
     three.add_argument("--stop-after", choices=("diag", "main"), default=None)
-    three.add_argument("--diag-id", default=None, help="the diagnosis run name (default <prefix>-diag-run3)")
+    three.add_argument("--diag-id", default=None, help="the diagnosis run name (default <prefix>-diag-run4)")
     resume = commands.add_parser("resume")
     resume.add_argument("--id", required=True)
     resources = resume.add_argument_group("resource overrides (v1.1; nothing else can change on resume)")

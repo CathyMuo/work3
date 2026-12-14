@@ -24,7 +24,8 @@ class FakeBackend:
     def encode_prompt(self, content):
         return self.encode("<user>" + content + "<assistant>")
 
-    def generate(self, active, t, seeds, limits):
+    def generate(self, active, t, seeds, limits, stops=None):
+        self.stops = getattr(self, "stops", []) + [stops]
         out = []
         for req in active:
             index = self.seen.get(req.item, 0)

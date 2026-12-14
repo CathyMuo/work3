@@ -163,7 +163,13 @@ class Wrapper:
             out.batch["returns"] = replaced
             finite = finite and all(math.isfinite(value) for value in majority)
         digest, questions = questions_sha256(step["prompts"])
+        lengths = [sum(1 for keep in row if keep) for row in step["mask"]]
+        count = len(step["uids"])
         line = {"step": self.step, "objective": self.objective, "questions_sha256": digest, "questions": questions,
+                "reward_mean": sum(step["rewards"]) / count if count else None,
+                "score_mean": sum(step["scores"]) / count if count else None,
+                "response_length_mean": sum(lengths) / count if count else None,
+                "response_length_max": max(lengths, default=None),
                 "samples": len(step["uids"]), "groups": stats["groups"],
                 "grpo_signal_groups": stats["grpo_signal_groups"], "high_k_groups": stats["high_k_groups"],
                 "sign_flips": stats["sign_flips"], "key_mismatch": stats["key_mismatch"],

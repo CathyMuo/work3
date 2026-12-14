@@ -124,16 +124,18 @@ class _Req:
 
 
 def forced_answer(reqs, backend):
-    """Append "\\n<answer>" and generate at most 64 greedy tokens; the text before </answer>, stripped."""
+    """Append "\\n<answer>" and generate at most 64 greedy tokens with the stop string </answer> only (v1.2: never the
+    contract's </search>); the text before </answer>, stripped. A search instead of an answer is no answer (v1.2)."""
     for req in reqs:
         req.context += list(backend.encode(sel_prompts.FORCED_PREFIX))
     outputs = backend.generate(reqs, 0, [None] * len(reqs),
-                               [min(sel_prompts.FORCED_TOKENS, max_tokens_for(req)) for req in reqs])
+                               [min(sel_prompts.FORCED_TOKENS, max_tokens_for(req)) for req in reqs],
+                               stops=[sel_prompts.FORCED_STOP])
     answers = []
     for req, output in zip(reqs, outputs):
-        text = output[0]
         req.forced_tokens = output[1]
-        answers.append(text.split("</answer>")[0].strip())
+        answer, req.forced_invalid = sel_prompts.forced_answer_text(output[0])
+        answers.append(answer)
     return answers
 
 
@@ -160,21 +162,71 @@ def top3(backend, queries):
     return {query: [doc for doc, _ in found[query][0][:K_SHOW]] for query in found}
 
 
+def common_prefix(left, right):
+    count = 0
+    for a, b in zip(left, right):
+        if a != b:
+            break
+        count += 1
+    return count
+
+
+def visible_contents(contents_list, backend):
+    """v1.2: what the agent saw of one observation. The block information_block(contents) was cut to its first
+    MAX_OBS_TOKENS tokens (_observe); returns (the visible part of every document as "title\\ntext", in rank order,
+    without the documents of which nothing was visible; whether the block was cut)."""
+    block = information_block(contents_list)
+    ids = list(backend.encode(block))
+    if len(ids) <= MAX_OBS_TOKENS:
+        return list(contents_list), False
+    if hasattr(backend, "visible_chars"):
+        seen = backend.visible_chars(block, MAX_OBS_TOKENS)
+    else:
+        seen = common_prefix(block, backend.decode(ids[:MAX_OBS_TOKENS]))
+    out, cursor = [], len("\n\n<information>")
+    for j, contents in enumerate(contents_list, 1):
+        lines = contents.split("\n")
+        title, text = lines[0], "\n".join(lines[1:])
+        title_start = cursor + len(f"Doc {j}(Title: ")
+        text_start = title_start + len(title) + len(") ")
+        if block[title_start:title_start + len(title)] != title:
+            raise ValueError("the information block does not have the expected layout")
+        if title_start < seen:
+            part = title[:seen - title_start]
+            if text_start < seen:
+                part += "\n" + text[:seen - text_start]
+            out.append(part)
+        cursor = text_start + len(text) + 1
+    return out, True
+
+
 def task_replay(jobs, backend, plan):
-    """jobs: {"id", "item", "rollout", "answer", "queries", "golden" (only when J4 hits are wanted)}."""
+    """jobs: {"id", "item", "rollout", "answer", "queries", "golden" (only when J4 hits are wanted)}. v1.2: the RGV
+    weight and the J4 hit read only what the agent saw (each observation cut to MAX_OBS_TOKENS tokens); the readings on
+    the whole documents are kept as rgv_full and hit_full, with the number of cut observations."""
     shown = top3(backend, [query for job in jobs for query in job["queries"]])
     rows = []
     for job in jobs:
         per_turn = [shown[query] for query in job["queries"]]
-        docs = [backend.contents_of(doc) for turn in per_turn for doc in turn]
-        weight = sel_core.rgv_weight(job.get("answer"), docs)
+        full, visible, cut = [], [], 0
+        for turn in per_turn:
+            contents = [backend.contents_of(doc) for doc in turn]
+            seen, was_cut = visible_contents(contents, backend)
+            full += contents
+            visible += seen
+            cut += int(was_cut)
+        weight = sel_core.rgv_weight(job.get("answer"), visible)
+        whole = sel_core.rgv_weight(job.get("answer"), full)
         row = {"id": job["id"], "item": job["item"], "rollout": job["rollout"], "shown": per_turn,
-               "rgv": [weight.numerator, weight.denominator]}
+               "rgv": [weight.numerator, weight.denominator], "rgv_full": [whole.numerator, whole.denominator],
+               "turns_cut": cut}
         if job.get("golden") is not None:
             aliases = classify_answers(job["golden"])
             row["eligible"] = aliases["eligible"]
             row["hit"] = aliases["eligible"] and any(doc_hit(doc_token_string(doc), aliases["matchable"])
-                                                     for doc in docs)
+                                                     for doc in visible)
+            row["hit_full"] = aliases["eligible"] and any(doc_hit(doc_token_string(doc), aliases["matchable"])
+                                                          for doc in full)
         rows.append(row)
     return rows
 
@@ -283,7 +335,8 @@ def run_adjudication(jobs, backend):
         correct = set(sel_core.gold_keys(req.job["golden"]))
         rows.append({"id": req.job["id"], "item": req.job["item"], "arm": req.job["arm"], "answer": req.answer,
                      "answered": sel_core.answered(req.answer), "em": sel_core.em_of(req.answer, correct),
-                     "forced": req.forced, "kept": req.kept, "searches": req.searches,
+                     "forced": req.forced, "forced_invalid": bool(getattr(req, "forced_invalid", False)),
+                     "kept": req.kept, "searches": req.searches,
                      "prompt_tokens": req.prompt_tokens, "gen_tokens": req.gen_tokens})
     return rows
 
@@ -401,6 +454,11 @@ class SelBackend:
     def decode(self, ids):
         return self.tokenizer.decode(ids, skip_special_tokens=True)
 
+    def visible_chars(self, text, limit):
+        """v1.2: how many characters of `text` its first `limit` tokens cover (fast tokenizer offsets)."""
+        offsets = self.tokenizer(text, add_special_tokens=False, return_offsets_mapping=True)["offset_mapping"]
+        return len(text) if len(offsets) <= limit else offsets[limit - 1][1]
+
     def encode_prompt(self, content):
         return self.encode(self.chat_text(content))
 
@@ -408,8 +466,22 @@ class SelBackend:
         return self.tokenizer.apply_chat_template([{"role": "user", "content": content}], tokenize=False,
                                                   add_generation_prompt=True, **self.plan.get("chat_kwargs", {}))
 
-    def generate(self, active, t, seeds, limits):
-        return self.inner.generate(active, t, seeds, limits)
+    def generate(self, active, t, seeds, limits, stops=None):
+        """mv_t3.GpuBackend.generate; v1.2: with `stops` the same greedy request ends only at those stop strings (the
+        forced turn of 2.6: </answer>), so the shared mv_t3 module stays unchanged."""
+        if stops is None:
+            return self.inner.generate(active, t, seeds, limits)
+        inner = self.inner
+        params = [inner.sampling(n=1, temperature=0.0 if req.greedy else 1.0, top_p=1.0, top_k=-1, min_p=0.0,
+                                 repetition_penalty=1.0, presence_penalty=0.0, frequency_penalty=0.0,
+                                 max_tokens=limit, stop=list(stops), include_stop_str_in_output=True,
+                                 stop_token_ids=inner.stops, skip_special_tokens=True, seed=seed, logprobs=None)
+                  for req, limit, seed in zip(active, limits, seeds)]
+        outputs = inner.engine.generate([{"prompt_token_ids": list(req.context)} for req in active],
+                                        sampling_params=params, use_tqdm=False)
+        return [(output.outputs[0].text, len(output.outputs[0].token_ids), output.outputs[0].finish_reason,
+                 output.outputs[0].stop_reason if isinstance(output.outputs[0].stop_reason, str) else None)
+                for output in outputs]
 
     def retrieve(self, queries):
         return self.searcher.pools(queries)

@@ -11,6 +11,8 @@ PROMPT_TOKENS = 6144  # the whole adjudication prompt
 NOCAND_DOCS = 6
 FORCED_PREFIX = "\n<answer>"
 FORCED_TOKENS = 64
+FORCED_STOP = "</answer>"  # v1.2: the forced turn stops only at </answer> (2.6), never at </search>
+FORCED_NOT_ANSWER = ("<search>", "</search>", "<information>", "</information>")  # v1.2: a search is no answer
 FREE_TOKENS = 500
 CHS_SEARCHES = 2
 POOL_DOCS_CHS = 2
@@ -59,13 +61,30 @@ def doc_lines(contents_list):
 
 def clip_docs(contents_list, count, clip_tokens, limit=BLOCK_TOKENS):
     """Drop documents from the end until the block fits `limit` tokens; a single document longer than the limit is
-    cut to its first `limit` tokens (clip_tokens(text, n) -> text)."""
+    cut to its first tokens (clip_tokens(text, n) -> text). v1.2: the length is that of the rendered block (with its
+    "Doc 1(Title: ...)" head), so the block itself never exceeds `limit`."""
     docs = list(contents_list)
     while len(docs) > 1 and count(doc_lines(docs)) > limit:
         docs.pop()
     if docs and count(doc_lines(docs)) > limit:
-        docs = [clip_tokens(docs[0], limit)]
+        keep = limit
+        while True:
+            clipped = clip_tokens(docs[0], keep)
+            excess = count(doc_lines([clipped])) - limit
+            if excess <= 0 or keep <= 1:
+                break
+            keep = max(1, keep - excess)
+        docs = [clipped]
     return docs
+
+
+def forced_answer_text(text):
+    """v1.2: the answer of the forced turn (2.6): the generation before </answer>, stripped; a generation that is a
+    search (or an observation) instead of an answer counts as no answer (bottom)."""
+    answer = text.split(FORCED_STOP)[0].strip()
+    if any(tag in answer for tag in FORCED_NOT_ANSWER):
+        return "", True
+    return answer, False
 
 
 def adjudication_prompt(question, cands, evidence, count, clip_tokens, template=ADJ, limit=PROMPT_TOKENS):

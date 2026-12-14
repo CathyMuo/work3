@@ -183,7 +183,8 @@ class FakeEnv:
             rows = []
             for job in jobs:
                 correct = set(sel_core.gold_keys(job.get("golden") or self.golden_of(ctx, job["item"])))
-                deltas = {cand["key"]: [(5.0 if cand["key"] in correct else -5.0) if world.egs_good else 0.0]
+                searched = sel_diag.searched_trajectories(job)  # one delta per trajectory with a search
+                deltas = {cand["key"]: [(5.0 if cand["key"] in correct else -5.0) if world.egs_good else 0.0] * searched
                           for cand in job["cands"]}
                 rows.append({"id": job["id"], "item": job["item"], "logprobs": {}, "deltas": deltas})
             return rows
@@ -246,7 +247,8 @@ class FakeEnv:
     def train(self, ctx, label, data_dir, seed, extras, smoke, stub_level=None):
         steps = ctx.sizes.smoke_steps if smoke else ctx.sizes.steps
         rows = [{"step": step, "grpo_check": not self.world.bad_smoke, "grpo_max_abs_diff": 0.0, "adv_finite": True,
-                 "groups": ctx.sizes.batch, "questions_sha256": f"q{step}", "reward_mean": 0.5}
+                 "groups": ctx.sizes.batch, "questions_sha256": f"q{step}", "reward_mean": 0.5,
+                 "score_mean": 0.5, "response_length_mean": 120.0}
                 for step in range(1, steps + 1)]
         directory = ctx.work / label / "ckpt" / f"global_step_{steps}"
         directory.mkdir(parents=True, exist_ok=True)
@@ -335,6 +337,12 @@ def scenario_results(base):
     check("main/nomech_refused", line["verdict"], "REFUSED", line.get("reason"))
     line, _ = follow(root, nomech, "main", "sel-chs-main-run2", {"diag_run": "sel-diag-run1", "approve_nomech": True})
     check("main/nomech_approved", line["verdict"], "CHS_MAIN_PASS", line.get("reason"))
+    # v1.2 (2.10 row 5): training after CHS_GO_NOMECH needs --approve-nomech too
+    line, _ = follow(root, nomech, "train", "sel-chs-train-run1", {"main_run": "sel-chs-main-run2"})
+    check("train/nomech_refused", line["verdict"], "REFUSED", line.get("reason"))
+    line, _ = follow(root, nomech, "train", "sel-chs-train-run2", {"main_run": "sel-chs-main-run2",
+                                                                    "approve_nomech": True})
+    check("train/nomech_approved", line["verdict"] != "REFUSED", True, line.get("reason"))
     # CHS training
     half = replace(chs, main_correct=set(), main_half={"BOTH"})
     for name, world, want, sizes in (
