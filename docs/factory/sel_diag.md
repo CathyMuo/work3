@@ -1,17 +1,31 @@
 # 厂内运行指南：`sel_diag_v1`（选择差三方向：诊断、主表、训练）
 
-协议：[research/protocols/sel_diag_v1.md](../../research/protocols/sel_diag_v1.md) 加增量 [sel_diag_v1.1](../../research/protocols/sel_diag_v1.1.md)（只改实现）。入口：`scripts/run_sel_diag.sh`。
+协议：[research/protocols/sel_diag_v1.md](../../research/protocols/sel_diag_v1.md) 加增量 [sel_diag_v1.1](../../research/protocols/sel_diag_v1.1.md) 与 [sel_diag_v1.2](../../research/protocols/sel_diag_v1.2.md)（都只改实现）。入口：`scripts/run_sel_diag.sh`。
 
-> **v1.1（`sel-diag-run1` 之后）**：`sel-diag-run1` 因 8 小时上限与续跑时的检索编码器 OOM 没有跑完，没有产生任何判定。
+> **本次交付（v1.2）**
+> - 代码提交 `6f2b476b4ab526d79b36fc2063e85451336c34a3`；本指南所在的提交只在它之上改了这份指南。
+> - 代码指纹 `4b19c01dd7a5bbbe1ed98c41c86ad48437dff4bb8c5d698209a832e5679b092c`，即 preflight 输出里的 `code_fingerprint`，必须与此相同。
 >
-> v1.1 做了这些改动：
+> **v1.2 改了什么**：外部复审找出一批实现与协议原文不一致的缺陷，v1.2 把它们修好，门槛、题集、种子与决策表一字不改。逐条见 [v1.2 第二节](../../research/protocols/sel_diag_v1.2.md)。要点如下：
+> - 结果缺行即停，只出 `INCOMPLETE`；
+> - J4 与 RGV 只读智能体实际看到的文本；
+> - 未触发的题上，RGV、CONF 等于 MAJ@8；
+> - 主表与训练核对数据文件和上游运行的散列；
+> - SA 训练版在完整 MT 上评测；
+> - 强制轮只在 `</answer>` 停；
+> - 诊断判 `CHS_GO_NOMECH` 之后，训练也要 `--approve-nomech`；
+> - 训练日志补写奖励与长度。
+>
+> **诊断改用新运行名 `sel-diag-run4`。**
+> - `sel-diag-run1`、`run2`、`run3` 都原样保留，不要续跑，也不要删除：代码已变，续跑会被 `CODE_CHANGED` 拒绝。
+> - **先核实 `run2`、`run3` 有没有写出判定**，即最后一行的 `verdict` 不是 `INCOMPLETE` 或 `REFUSED`。
+>   - 如果有，先不要跑 `run4`：回传那份判定，由研究负责人决定是以它为准，还是按 v1.2 重跑。
+>   - 如果都没有判定，按第三、四节跑 `run4`。
+
+> **v1.1（仍然有效）**：
 > - 检索全部改为成批，打分改用 transformers；
 > - `resume` 可以覆盖资源参数；
-> - **不再设任何墙钟上限**：阶段跑多久都不会被截断。12 小时没有新产出时只写 STALL 警告，见第七节。
->
-> **诊断改用新运行名 `sel-diag-run3`。**
-> - `sel-diag-run1` 与 `sel-diag-run2`（如果开跑过）都原样保留，不要续跑，也不要删除。
-> - 例外：如果 `sel-diag-run2` 已经写出判定（`verdict` 不是 `INCOMPLETE` 或 `REFUSED`），以它为准，不跑 `run3`，直接按决策表走下一步。
+> - **不设任何墙钟上限**：阶段跑多久都不会被截断。12 小时没有新产出时只写 STALL 警告，见第七节。
 
 退出码：
 - 0：研究判定；
@@ -27,7 +41,7 @@
 - 本协议随代码推送公开 `main` 时冻结。厂内只拉公开仓库，不在厂内改代码。发现缺陷就停下回报，由我们修好、推送后再拉。
 - 每个运行名只能用一次：判定写盘后不得换名重跑；技术中断用 `resume`。
 - 运行名固定如下：
-  - 诊断：`sel-diag-run3`（v1.1，不设墙钟上限；`run1`、`run2` 保留不动，例外见文首）；
+  - 诊断：`sel-diag-run4`（v1.2；`run1`–`run3` 保留不动，先核实 `run2`、`run3`，见文首）；
   - 主表：`sel-chs-main-run1`、`sel-sa-main-run1`、`sel-egs-main-run1`，只跑被选中的那一个；
   - 训练：`sel-chs-train-run1` 或 `sel-sa-train-run1`。
 
@@ -46,7 +60,7 @@
 
 ```
 git fetch origin refs/heads/main && git merge --ff-only FETCH_HEAD
-git rev-parse HEAD                 # 应等于交付的提交号
+git rev-parse HEAD                 # 应等于本指南所在的提交（代码提交 6f2b476b4ab526d79b36fc2063e85451336c34a3 加本指南）
 export MV_PYTHON=<推理环境的 python>
 export WIKI_RSI_ROOT="$PWD/outputs/wiki_rsi"
 "$MV_PYTHON" -m unittest discover -s tests -p 'test_sel_*.py'
@@ -60,8 +74,8 @@ bash scripts/run_sel_diag.sh preflight --searchr1-ckpt <与 jia-g0-run1b 相同>
 
 **验收**
 - 单测全部 `OK`。
-- selftest 最后一行 `"selftest": "PASS"`，32 个场景。
-- preflight 最后一行 `"ok": true`。其中：
+- selftest 最后一行 `"selftest": "PASS"`，34 个场景。
+- preflight 最后一行 `"ok": true`，`code_fingerprint` 等于文首的代码指纹。其中：
   - `jia_runs` 为两次运行的重算核对，v1、v2 的 `pass@64`、`maj@64` 应与各自的 `summary.json` 一致；
   - `evaluation_files` 列出七个评测文件的散列与行数；
   - `trainer` 给出训练器清点（`chs_ready` 为真表示 CHS 训练所需的键都在）；
@@ -74,7 +88,7 @@ bash scripts/run_sel_diag.sh preflight --searchr1-ckpt <与 jia-g0-run1b 相同>
 2. 执行：
 
 ```
-bash scripts/run_sel_diag.sh diag --id sel-diag-run3 <与 preflight 相同的路径参数>
+bash scripts/run_sel_diag.sh diag --id sel-diag-run4 <与 preflight 相同的路径参数>
 ```
 
 3. 跑完（估计 1.5–2.5 小时四卡；没有上限，超出估计也不要停）看最后一行的 `verdict`，再恢复检索服务与保活训练。
@@ -86,7 +100,7 @@ bash scripts/run_sel_diag.sh diag --id sel-diag-run3 <与 preflight 相同的路
 | `CHS_GO` | 跑方向二主表 |
 | `SA_GO` | 跑方向三主表 |
 | `EGS_GO` | 跑方向一主表 |
-| `CHS_GO_NOMECH` | 先停，回传，等研究负责人确认后才带 `--approve-nomech` 跑方向二主表 |
+| `CHS_GO_NOMECH` | 先停，回传，等研究负责人确认后才带 `--approve-nomech` 跑方向二主表（v1.2 起训练也要带） |
 | `SEL_STOP`、`UNTESTABLE_NO_HEADROOM` | 结束，回传 |
 | `INFEASIBLE_DIAG` | 技术问题；回传 `failures.txt` 与终端最后 50 行 |
 | `UNTESTABLE_DIAG` | 技术问题；回传 `failures.txt` 与终端最后 50 行 |
@@ -102,7 +116,7 @@ bash scripts/run_sel_diag.sh chain --id-prefix sel <路径参数>
 - 任何一个门槛不过就停，只写判定。
 - 遇 `CHS_GO_NOMECH` 在诊断后停。
 - `--stop-after diag` 或 `--stop-after main` 可提前停。
-- 诊断的运行名缺省为 `<前缀>-diag-run3`，可用 `--diag-id` 指定。
+- 诊断的运行名缺省为 `<前缀>-diag-run4`，可用 `--diag-id` 指定。
 - 跑训练要连续数天，`chain` 期间保活训练须一直暂停。
 
 ## 五、按判定推进
@@ -110,7 +124,7 @@ bash scripts/run_sel_diag.sh chain --id-prefix sel <路径参数>
 **主表**（以 CHS 为例；SA、EGS 把 `chs` 换成 `sa`、`egs`）：
 
 ```
-bash scripts/run_sel_diag.sh main --id sel-chs-main-run1 --diag-run sel-diag-run3 <路径参数>
+bash scripts/run_sel_diag.sh main --id sel-chs-main-run1 --diag-run sel-diag-run4 <路径参数>
 ```
 
 - 估计 2–3 小时四卡；EGS 再加 1–2 小时。
@@ -124,7 +138,9 @@ bash scripts/run_sel_diag.sh train --id sel-chs-train-run1 --main-run sel-chs-ma
 
 - CHS：6 次训练（2 臂 × 3 种子 × 150 步）加评测，估计 30–50 小时四卡。
 - SA：7 次训练加评测，估计 30–55 小时。
-- 训练前有清点与两步冒烟，不过即 `INFEASIBLE_TRAIN`，不会开长训练。
+- 训练前有清点与两步冒烟，不过即 `INFEASIBLE_TRAIN`，不会开长训练。冒烟还要求每步日志带有限的平均奖励与回复长度（v1.2）。
+- 诊断判 `CHS_GO_NOMECH`、经研究负责人确认后跑的方向二，训练也要带 `--approve-nomech`（v1.2，协议 2.10 第 5 行），否则启动前拒绝。
+- 训练开始时会重读九个数据文件，核对主表与诊断的产物散列；任何一个对不上即 `INFEASIBLE_TRAIN`（v1.2）。
 - 中断后用 `resume --id <运行名>`，会从最近的检查点接着训。
 
 **续跑时可以改的只有资源参数**（v1.1）：`resume --id <运行名> --gpu-memory 0.55`（以及 `--max-num-seqs`、`--max-batched-tokens`、`--search-doc-block`、`--search-query-block`）。每次覆盖记在运行目录的 `resume_overrides.jsonl`。路径、协议值都不能改：`resume` 只接受 `--id` 与这五个资源参数，其他参数一律报参数错误退出（退出码 2）。代码一变 `resume` 就会拒绝（`CODE_CHANGED`）。
@@ -163,9 +179,9 @@ bash scripts/run_sel_diag.sh unpack --bundle <运行目录>/return_bundle*.txt -
 
 | 运行 | 内容 |
 | --- | --- |
-| 诊断 | `diag_summary.json`（J1–J5、有效性、G1–G3 与判定）、`diag_inputs.json`、`lambda.json`、`replay_check.json`、`diag_examples.jsonl` |
-| 主表 | `main_summary.json`（全部臂 × 七集与门槛 M）、`main_inputs.json` |
-| 训练 | `train_inputs.json`、`trainer_inventory.json`、`smoke.json`、每次训练的记录与曲线、`eval_summary.json`（门槛 T 与判定） |
+| 诊断 | `diag_summary.json`（J1–J5、有效性、G1–G3 与判定；v1.2 加 `decomposition`、`forced_turns`）、`diag_inputs.json`、`lambda.json`、`replay_check.json`、`diag_examples.jsonl` |
+| 主表 | `main_summary.json`（全部臂 × 七集与门槛 M；v1.2 加每集每臂成本 `costs`、增益分解 `decomposition`、强制轮统计 `forced_turns`）、`main_inputs.json` |
+| 训练 | `train_inputs.json`（含 parquet 散列）、`trainer_inventory.json`、`labels_counts.json`（SA）、`smoke.json`、每次训练的记录（含覆盖项）与曲线、`train_log_tail.txt`（各训练日志末 200 行）、`eval_summary.json`（门槛 T 与判定） |
 
 块文件、`pools.jsonl` 与检查点留在厂内，不回传。
 
@@ -187,5 +203,9 @@ bash scripts/run_sel_diag.sh unpack --bundle <运行目录>/return_bundle*.txt -
   - `NOT_SELECTED`：诊断没有选中该方向；
   - `MAIN_NOT_PASSED`：主表没过；
   - `GPU_BUSY`：显卡没空出来；
-  - `CODE_CHANGED`：代码变了，换运行名。
+  - `CODE_CHANGED`：代码变了，换运行名；
+  - `NOMECH_NOT_APPROVED`：诊断判 `CHS_GO_NOMECH`，未带 `--approve-nomech`（v1.2 起训练也需要）。
+- v1.2 新增的技术停止原因（都不是读数）：
+  - `UNIT_MISMATCH`、`ROWS_MISMATCH`、`SCORES_MISSING`：结果缺行或不完整，运行记 `INCOMPLETE`。出错的分块已被挪开（`*.rejected`），先 `resume`；仍然出现就回传。
+  - `INPUTS_CHANGED`、`MT_INPUTS_CHANGED`、`UPSTREAM_CHANGED`：数据文件或上游运行的产物被改过，判 `INFEASIBLE_*`。不要续跑，回传。
 - 退出码 3 或 4：回传 `failures.txt`（在回传包里）与终端最后 50 行。不要改代码，不要换门槛，不要换题。
