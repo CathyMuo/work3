@@ -3,8 +3,8 @@
 协议：[research/protocols/reach_diag_v1.md](../../research/protocols/reach_diag_v1.md)。入口：`scripts/run_reach_diag.sh`。
 
 > **本次交付**
-> - 代码提交 `0127d25ce72da499a2554d3f9c724b632226aa0b`；本指南所在的提交只在它之上加了这份指南。
-> - 代码指纹 `5d104f91f528390d8fd11c32606a8266b58c7e592b69e746c87735f148e000c3`，即 preflight 与每次运行最后一行里的 `code_fingerprint`，必须与此相同。
+> - 代码提交 `2f08d7bc598b14bd45fc7d4602e3d2af5c1f211f`；本指南所在的提交只在它之上加了这份指南。
+> - 代码指纹 `02a88c7ef764b1ebdd7fc1051eb824b2a8ae12dfddb8317f6c146f6d819986ba`，即 preflight 与每次运行最后一行里的 `code_fingerprint`，必须与此相同。
 > - 运行名：诊断 `reach-diag-run1`，探针 `reach-probe-run1`。都是第一次使用，已授权，preflight 通过后直接执行。
 > - 不需要新装任何包（LoRA 用 torch 自行实现，不用 `peft`），不联网。
 
@@ -34,7 +34,7 @@
 
 ```
 git fetch origin refs/heads/main && git merge --ff-only FETCH_HEAD
-git rev-parse HEAD                 # 应等于本指南所在的提交（代码提交 0127d25 加本指南）
+git rev-parse HEAD                 # 应等于本指南所在的提交（代码提交 2f08d7b 加本指南）
 export MV_PYTHON=<推理环境的 python>
 export WIKI_RSI_ROOT="$PWD/outputs/wiki_rsi"
 "$MV_PYTHON" -m unittest discover -s tests -p 'test_reach_*.py'
@@ -47,9 +47,10 @@ bash scripts/run_reach_diag.sh preflight --searchr1-ckpt <与 sel-diag-run4 相�
 可选：preflight 另收 `--desc-policy base3b=<Qwen2.5-3B-Instruct 检查点>`、`--desc-policy q4b=<Qwen3-4B 检查点>`（可重复）与 `--alt-train <MuSiQue 训练文件>`，只报告这些可选项在不在，不影响 `ok`。
 
 **验收**
-- 单测全部 `OK`（76 条）。
-- selftest 最后一行 `"selftest": "PASS"`，51 个场景。
+- 单测全部 `OK`（86 条）。
+- selftest 最后一行 `"selftest": "PASS"`，55 个场景。
 - preflight 最后一行 `"ok": true`，`code_fingerprint` 等于文首的代码指纹。其中：
+  - `settings`：`gpu_memory` 0.92、`max_num_seqs` 1024、`max_batched_tokens` 131072、`search_doc_block` 131072、`search_query_block` 1024、`search_only_doc_block` 2097152、`search_only_query_block` 4096（协议第五节 O1、O2）；
   - `sets.files`：五个数据文件的散列与行数；
   - `sets.old_sets`：六组旧题集的重建散列，`same` 全为 `true`；
   - `sets.sets`：四个新题集的题数为 `d1` 2,000、`d3` 4,000、`d2` 20,000、`p` 4,000；
@@ -82,7 +83,23 @@ bash scripts/run_reach_diag.sh probe --id reach-probe-run1 --diag-run reach-diag
 
 3. 跑完看最后一行的 `verdict`（`chain` 的最后一行列出每个运行的判定），回传（第七节），再恢复检索服务与保活训练。
 
-**资源参数**（缺省与 `sel_diag` 相同）：`--gpu-memory 0.65`（生成引擎与 E5 检索同卡，0.72 曾经显存不足）、`--max-num-seqs 1024`、`--max-batched-tokens 131072`、`--search-doc-block`、`--search-query-block`。续跑时只有这五个可以改：`resume --id <运行名> --gpu-memory 0.55`，每次覆盖记在运行目录的 `resume_overrides.jsonl`。代码一变 `resume` 就拒绝（`CODE_CHANGED`）。
+**资源参数**（协议第五节 O1、O2；缺省即满载，不用另加）：
+- 生成引擎 `--gpu-memory 0.92`、`--max-num-seqs 1024`、`--max-batched-tokens 131072`；
+- 与生成同卡的检索 `--search-query-block 1024`、`--search-doc-block 131072`；
+- 不载生成引擎的检索（`R_VERIFY`、`P_VERIFY` 与 V1）`--search-only-query-block 4096`、`--search-only-doc-block 2097152`。
+
+续跑时只有这七个可以改，例如 `resume --id <运行名> --gpu-memory 0.88`，每次覆盖记在运行目录的 `resume_overrides.jsonl`。代码一变 `resume` 就拒绝（`CODE_CHANGED`）。
+
+以前 0.72 显存不足，是因为检索进程把用过的显存留在缓存里不还，生成引擎要扩激活时没有空间。现在每次检索后都会交还；检索自己遇到显存不足时会自动减半分块重做，记在 `throughput.json` 的 `oom_fallbacks`，不会因此停下。
+
+**核实满载**（协议第五节 O7）：
+- 运行时另开一个终端看（只读，不影响运行）：
+  ```
+  nvidia-smi --query-gpu=index,utilization.gpu,power.draw,power.limit,memory.used,memory.total --format=csv -l 5
+  ```
+- 程序自己也在每个显卡阶段每秒采样一次，原始数据在运行目录的 `logs/gpu-*.csv`，汇总在回传包的 `gpu_usage.json`：每个阶段每张卡的平均与中位利用率、利用率 ≥ 90% 的时间占比、平均与最大功率、功率上限、最大显存。`throughput.json` 记每个阶段花在生成与检索上的时间、每秒生成的 token 数、检索所占比例。
+- 怎么读（估计，以实测为准）：生成为主的阶段（`R_SAMPLE`、`R_CONT`、`P_SAMPLE`、`P_CONT`、`P_EVAL`）每张卡的已用显存约 75,000–79,000 MiB，四张卡都有活；`P_TRAIN` 四张卡各训一个臂（两个方向都存活时第二波只用两张卡，约 5–10 分钟）；检索为主的阶段（`R_VERIFY`、`P_VERIFY`）利用率与功率偏低是预期的，时间主要花在把索引从内存搬上显卡。
+- 若生成阶段某张卡长时间闲着、或四张卡里只有一两张有活，把那一段的 `nvidia-smi` 输出截下来随回传一起发回。
 
 ## 五、预期完成数与用时（估计；没有墙钟上限，超出估计不要停）
 
@@ -164,8 +181,8 @@ bash scripts/run_reach_diag.sh unpack --bundle <运行目录>/return_bundle*.txt
 
 | 运行 | 节 |
 | --- | --- |
-| 诊断 | `inputs.json`（提交号、代码指纹、参数）、`data_inputs.json`（数据文件与检查点的散列、旧题集核对、新题集题数与散列、软件版本）、`smoke.json`、`v1.json`、`validity.json`、`stage1.json`、`examples.jsonl`、`verdict.json`、`timings.json`，以及（如有）`failures.txt`、`incomplete.json`、`stall.json` |
-| 探针 | `inputs.json`、`probe_inputs.json`、`smoke.json`、`sft_counts.json`、`train.json`、`eval.json`、`stage2.json`、`verdict.json`、`timings.json`，以及（如有）`failures.txt`、`incomplete.json`、`stall.json` |
+| 诊断 | `inputs.json`（提交号、代码指纹、参数）、`data_inputs.json`（数据文件与检查点的散列、旧题集核对、新题集题数与散列、软件版本）、`smoke.json`、`v1.json`、`validity.json`、`stage1.json`、`examples.jsonl`、`verdict.json`、`timings.json`、`gpu_usage.json`、`throughput.json`，以及（如有）`failures.txt`、`incomplete.json`、`stall.json` |
+| 探针 | `inputs.json`、`probe_inputs.json`、`smoke.json`、`sft_counts.json`、`train.json`、`eval.json`、`stage2.json`、`verdict.json`、`timings.json`、`gpu_usage.json`、`throughput.json`，以及（如有）`failures.txt`、`incomplete.json`、`stall.json` |
 | 描述性 | 同诊断（没有 `smoke.json`），`stage1.json` 带 `descriptive: true` |
 
 分块文件、轨迹全文、训练集与模型留在厂内，不回传。
@@ -183,4 +200,5 @@ bash scripts/run_reach_diag.sh unpack --bundle <运行目录>/return_bundle*.txt
 - 技术停止的原因码（都不是读数）：
   - `UNIT_MISMATCH`、`ROWS_MISMATCH`、`UNIT_MISSING`、`WORKER_CRASH`：结果缺行或进程退出，运行记 `INCOMPLETE`。出错的分块已被挪开（`*.rejected`），先 `resume`；仍然出现就回传。评测阶段缺行判 `INVALID_PROBE`（V6）。
   - `INPUTS_CHANGED`、`SET_MISMATCH`、`SET_SHORT`、`UPSTREAM_CHANGED`、`MISSING_INPUTS`、`SOFTWARE`、`SMOKE_FAILED`：判 `INFEASIBLE*`，不要续跑，回传。
+  - 生成引擎自己显存不足（日志里 `CUDA out of memory` 出在生成时，运行记 `INCOMPLETE`）：`resume --id <运行名> --gpu-memory 0.88` 续跑；再不行用 0.85，并把日志末尾回传。
 - 不要做的事：不改代码，不换门槛，不换题集，不改运行名的含义；研究判定写出之后不换名重跑；不为可选项联网下载。
