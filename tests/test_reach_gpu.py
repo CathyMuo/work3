@@ -193,5 +193,55 @@ class Evaluation(unittest.TestCase):
         self.assertEqual(rows[0]["em"], 0)
 
 
+class Operational(unittest.TestCase):
+    """O1-O4, O7 without a GPU: the fallback ladder, the timing proxy and V1's two searches."""
+
+    def test_shrink_ladder(self):
+        setting = {"query_block": 1024, "doc_block": 131072, "encode_budget": 16384}
+        seen = [setting]
+        while True:
+            smaller = reach_gpu.shrink(seen[-1])
+            if smaller is None:
+                break
+            seen.append(smaller)
+        self.assertEqual(seen[1], {"query_block": 512, "doc_block": 131072, "encode_budget": 16384})
+        self.assertEqual(seen[-1], reach_gpu.FLOOR)
+        self.assertEqual(len(seen), 1 + 2 + 2 + 2)
+
+    def test_timed_counts_and_passes_through(self):
+        backend, timing = Scripted(), {}
+        timed = reach_gpu.Timed(backend, timing)
+        req = reach_gpu.Req("i", timed.encode_prompt("q"), greedy=True, golden=["x"])
+        reach_gpu.run_turns([req], timed, lambda r, t: 0)
+        self.assertEqual(backend.turns, [1, 2, 3, 4, 5])
+        self.assertEqual((timing["gen_calls"], timing["sequences"], timing["gen_tokens"], timing["search_calls"],
+                          timing["queries"], backend.retrievals), (5, 5, 25, 4, 4, 4))
+        self.assertGreaterEqual(timing["gen_s"], 0.0)
+        self.assertFalse(hasattr(timed, "searcher"))
+
+    def test_replaycheck_second_search(self):
+        class Twice(FakeBackend):
+            def __init__(self, world, differ):
+                super().__init__(world, "/fake/policy", "replaycheck")
+                self.differ, self.used = differ, False
+
+            def reference_retrieve(self, queries):
+                self.used = True
+                found = self.retrieve(queries)
+                if self.differ:
+                    found = {query: (list(reversed(pool)), tie) for query, (pool, tie) in found.items()}
+                return found
+
+        jobs = [{"id": "q1", "query": "alpha topic"}, {"id": "q2", "query": "beta topic"}]
+        for differ in (False, True):
+            backend = Twice(World(), differ)
+            rows = reach_gpu.process_unit("replaycheck", jobs, backend, {}, {})
+            self.assertTrue(backend.used)
+            self.assertEqual([row["same"] for row in rows], [not differ] * 2)
+            self.assertEqual([row["pool_same"] for row in rows], [not differ] * 2)
+        rows = reach_gpu.task_replaycheck(jobs, FakeBackend(World(), "/fake/policy", "replaycheck"), {})
+        self.assertTrue(all(row["same"] and row["pool_same"] for row in rows))
+
+
 if __name__ == "__main__":
     unittest.main()

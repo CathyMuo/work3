@@ -8,7 +8,10 @@ One process per GPU claims units of jobs and writes one chunk per unit (mv_core.
   eval         2.12: greedy end-to-end trajectories and greedy continuations from recorded states
   smokegen     2.11: one greedy turn of a merged model (the smoke test)
 The functions take a backend object (encode, decode, encode_prompt, generate, retrieve, contents_of), so the tests and
-the self-test drive them with a fake one; the real backend is sel_gpu.SelBackend.
+the self-test drive them with a fake one; the real backend is sel_gpu.SelBackend with the searcher of the operational
+changes O1-O4 (protocol section 5): the generation engine at the plan's memory share, the searcher next to it with
+small blocks that release their memory after every search, and without the engine (verify, replaycheck) with large
+blocks. The same exact float32 inner products either way.
 """
 
 import argparse
@@ -24,7 +27,7 @@ from work3.rspo_episode import max_tokens_for
 from work3.rspo_text import (INVALID_MESSAGE, K_SHOW, MAX_OBS_TOKENS, MAX_PROMPT_TOKENS, MAX_SEARCH_TURNS,
                              classify_answers, doc_hit, doc_token_string, extract_answer, information_block,
                              normalize_answer, parse_action)
-from work3.sel_gpu import task_replay_check, visible_contents
+from work3.sel_gpu import visible_contents
 from work3.sel_prompts import agent_prompt
 
 LAST_TURN = MAX_SEARCH_TURNS + 1
@@ -388,15 +391,217 @@ def task_smokegen(jobs, backend, plan):
     return [{"id": job["id"], "text": output[0], "tokens": output[1]} for job, output in zip(jobs, outputs)]
 
 
-TASKS = {"rsample": task_rsample, "replaycheck": task_replay_check, "verify": task_verify, "cont": task_cont,
+def task_replaycheck(jobs, backend, plan):
+    """V1: the same queries searched twice, every top 3 (ids and order) must agree; with the real backend the second
+    search is the original implementation with the same blocks (O4). pool_same (report only): the whole pools agree."""
+    queries = sorted({job["query"] for job in jobs})
+    first = backend.retrieve(queries) if queries else {}
+    if hasattr(backend, "searcher") and hasattr(backend.searcher, "cache"):
+        backend.searcher.cache.clear()
+    again = getattr(backend, "reference_retrieve", None) or backend.retrieve
+    second = again(queries) if queries else {}
+
+    def top(found, query):
+        return [doc for doc, _ in found[query][0][:K_SHOW]]
+
+    return [{"id": job["id"], "query": job["query"], "first": top(first, job["query"]),
+             "second": top(second, job["query"]), "same": top(first, job["query"]) == top(second, job["query"]),
+             "pool_same": first[job["query"]] == second[job["query"]]} for job in jobs]
+
+
+TASKS = {"rsample": task_rsample, "replaycheck": task_replaycheck, "verify": task_verify, "cont": task_cont,
          "eval": task_eval, "smokegen": task_smokegen}
 MODES = {"rsample": "full", "replaycheck": "search", "verify": "search", "cont": "full", "eval": "full",
          "smokegen": "full"}
 
 
+# ----------------------------------------------------------------------------- the real searcher and backend (O1-O4)
+
+ENCODE_BUDGET = {"coresident": 16384, "solo": 262144}  # padded E5 tokens per encoder batch (solo = the shared default)
+FLOOR = {"query_block": 256, "doc_block": 32768, "encode_budget": 4096}
+
+
+def shrink(setting):
+    """The next smaller retrieval setting after an out-of-memory error: the query block, then the doc block, then the
+    encoder batch, each halved down to FLOOR; None at the floor. Resource only (the same exact search)."""
+    for key in ("query_block", "doc_block", "encode_budget"):
+        if setting[key] > FLOOR[key]:
+            return {**setting, key: max(FLOOR[key], setting[key] // 2)}
+    return None
+
+
+def searcher_class():
+    from work3.rspo_noise import make_pool
+    from work3.rspo_workers import Searcher
+
+    class ReachSearcher(Searcher):
+        """rspo_workers.Searcher: the same exact float32 inner products over the stored shards, the same pools; plus
+        O1 the encoder batch of the plan and, after every search, the cached GPU memory handed back (the engine on the
+        same card must always be able to grow back to its profiled peak: the 0.72 failure); O3 every block staged
+        through one reusable pinned host buffer (the same bytes as np.array, then a synchronous copy to the GPU);
+        after an out-of-memory error the call is redone with a smaller setting (shrink), recorded in `fallbacks`."""
+
+        def __init__(self, search, e5, shards, expected):
+            super().__init__(e5, shards, expected, cand=search["cand"], doc_block=search["doc_block"],
+                             query_block=search["query_block"])
+            self.encode_budget, self.staging, self.pinned, self.fallbacks = search["encode_budget"], None, True, []
+
+        def setting(self):
+            return {"query_block": self.query_block, "doc_block": self.doc_block, "encode_budget": self.encode_budget}
+
+        def _search(self, queries):
+            torch = self.torch
+            try:
+                while True:
+                    failed = None
+                    try:
+                        self._exact(queries)
+                    except torch.cuda.OutOfMemoryError as error:
+                        failed = str(error)[:300]
+                    if failed is None:
+                        return
+                    torch.cuda.empty_cache()
+                    smaller = shrink(self.setting())
+                    if smaller is None:
+                        raise RuntimeError(f"retrieval out of memory at the smallest setting: {failed}")
+                    self.fallbacks.append({"from": self.setting(), "to": smaller, "queries": len(queries),
+                                           "error": failed})
+                    self.query_block, self.doc_block = smaller["query_block"], smaller["doc_block"]
+                    self.encode_budget, self.staging = smaller["encode_budget"], None
+            finally:
+                torch.cuda.empty_cache()
+
+        def reference(self, queries):
+            """V1's second search (O4): rspo_workers.Searcher._search itself with this searcher's blocks; the cache
+            is left as it was."""
+            saved, self.cache = self.cache, {}
+            try:
+                Searcher._search(self, list(dict.fromkeys(queries)))
+                return {query: self.cache[query] for query in queries}
+            finally:
+                self.cache = saved
+                self.torch.cuda.empty_cache()
+
+        def _block(self, stored, start):
+            """Rows [start, start + doc_block) of a memory-mapped shard on the GPU, in their stored precision."""
+            import warnings
+
+            import numpy as np
+
+            torch = self.torch
+            rows = np.asarray(stored[start:start + self.doc_block])
+            if not self.pinned:
+                return torch.from_numpy(np.array(rows)).to("cuda")
+            dtype = torch.from_numpy(np.zeros(1, dtype=rows.dtype)).dtype
+            if self.staging is None or self.staging.dtype != dtype or tuple(self.staging.shape[1:]) != rows.shape[1:]:
+                try:
+                    self.staging = torch.empty((self.doc_block,) + rows.shape[1:], dtype=dtype, pin_memory=True)
+                except RuntimeError:  # no pinned memory: the original path
+                    self.pinned, self.staging = False, None
+                    return torch.from_numpy(np.array(rows)).to("cuda")
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)  # a read-only memory map, only read from
+                source = torch.from_numpy(rows)
+            part = self.staging[:len(rows)]
+            part.copy_(source)
+            return part.to("cuda")
+
+        def _exact(self, queries):
+            import numpy as np
+
+            from work3.answer_prior_encode import Encoder, shard_docs
+
+            torch = self.torch
+            if self.encoder is None:
+                self.encoder = Encoder("e5", self.e5_path, dtype="float16", max_tokens=256)
+            vectors = self.encoder.encode(queries, query=True, budget=self.encode_budget)  # fp32, unit norm
+            total = len(queries)
+            with torch.inference_mode():
+                best_scores = torch.full((total, self.cand), -float("inf"), device="cuda")
+                best_ids = torch.full((total, self.cand), -1, dtype=torch.long, device="cuda")
+                for shard, manifest in zip(self.shards, self.manifests):
+                    docs = shard_docs(manifest["docs"])
+                    stored = np.load(shard["vectors"], mmap_mode="r")
+                    if stored.shape != (len(docs), manifest["dim"]):
+                        raise ValueError(f"shard {shard['vectors']} has shape {stored.shape}, expected "
+                                         f"{(len(docs), manifest['dim'])}")
+                    doc_ids = torch.from_numpy(docs).to("cuda")
+                    for start in range(0, len(docs), self.doc_block):
+                        block = self._block(stored, start).float()
+                        positions = doc_ids[start:start + len(block)]
+                        for first in range(0, total, self.query_block):
+                            part = slice(first, first + self.query_block)
+                            scores = vectors[part] @ block.T
+                            top_scores, top_index = scores.topk(min(self.cand, scores.shape[1]), dim=1)
+                            merged_scores = torch.cat([best_scores[part], top_scores], dim=1)
+                            merged_ids = torch.cat([best_ids[part], positions[top_index]], dim=1)
+                            keep_scores, keep = merged_scores.topk(self.cand, dim=1)
+                            best_scores[part] = keep_scores
+                            best_ids[part] = merged_ids.gather(1, keep)
+                            del scores, top_scores, top_index, merged_scores, merged_ids, keep_scores, keep
+                        del block, positions
+                    del doc_ids
+            ids, scores = best_ids.cpu().tolist(), best_scores.cpu().tolist()  # float32 -> Python float is exact
+            del vectors, best_scores, best_ids
+            for query, row_ids, row_scores in zip(queries, ids, scores):
+                self.cache[query] = make_pool(list(zip(row_ids, row_scores)), self.pool_size)
+
+    return ReachSearcher
+
+
+def backend_class():
+    from work3.sel_gpu import SelBackend
+
+    class ReachBackend(SelBackend):
+        """sel_gpu.SelBackend (the vLLM engine is created first, at the plan's memory share) with ReachSearcher."""
+
+        def __init__(self, plan, mode="full"):
+            super().__init__(plan, mode=mode)
+            if self.searcher is not None:
+                searcher = searcher_class()(plan["search"], plan["e5"], plan["shards"], plan["expected_manifest"])
+                self.searcher = searcher
+                if self.inner is not None:
+                    self.inner.searcher = searcher
+
+        def reference_retrieve(self, queries):
+            return self.searcher.reference(queries)
+
+    return ReachBackend
+
+
+class Timed:
+    """A backend whose generate and retrieve calls are counted into `timing` (O7: throughput.json); every other
+    attribute passes through."""
+
+    def __init__(self, backend, timing):
+        self._backend, self._timing = backend, timing
+
+    def __getattr__(self, name):
+        return getattr(self._backend, name)
+
+    def _add(self, **values):
+        for key, value in values.items():
+            self._timing[key] = self._timing.get(key, 0) + value
+
+    def generate(self, active, t, seeds, limits, *rest, **named):
+        start = time.monotonic()
+        outputs = self._backend.generate(active, t, seeds, limits, *rest, **named)
+        self._add(gen_s=time.monotonic() - start, gen_calls=1, sequences=len(active),
+                  gen_tokens=sum(output[1] for output in outputs))
+        return outputs
+
+    def retrieve(self, queries):
+        start = time.monotonic()
+        found = self._backend.retrieve(queries)
+        self._add(search_s=time.monotonic() - start, search_calls=1, queries=len(queries))
+        return found
+
+
 # ----------------------------------------------------------------------------- the worker
 
-def process_unit(task, jobs, backend, plan):
+def process_unit(task, jobs, backend, plan, timing=None):
+    if timing is not None:
+        backend = Timed(backend, timing)
     rows = TASKS[task](jobs, backend, plan)
     if hasattr(backend, "searcher") and hasattr(backend.searcher, "cache"):
         backend.searcher.cache.clear()
@@ -404,13 +609,12 @@ def process_unit(task, jobs, backend, plan):
 
 
 def worker(args):
-    from work3.sel_gpu import SelBackend
-
     plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
     if plan["rank"] != args.rank:
         raise ValueError(f"--rank {args.rank} differs from the plan's rank {plan['rank']}")
     jobs = {job["id"]: job for job in json_lines(Path(plan["jobs"]).read_text(encoding="utf-8"))}
     status, done = Path(plan["status"]), 0
+    timings = status.with_suffix(".timing.jsonl")  # O7: one line per unit
 
     def write_status(unit):
         write_json(status, {"rank": plan["rank"], "units_done": done, "unit": unit, "updated_at": int(time.time())})
@@ -422,10 +626,18 @@ def worker(args):
             if read_chunk(unit["path"]) is not None or not claim(plan["claims"], unit["name"]):
                 continue
             if backend is None:
-                backend = SelBackend(plan, mode=MODES[plan["task"]])
+                backend = backend_class()(plan, mode=MODES[plan["task"]])
             write_status(unit["name"])
-            rows = process_unit(plan["task"], [jobs[job_id] for job_id in unit["ids"]], backend, plan)
+            timing, started = {"unit": unit["name"], "task": plan["task"], "jobs": len(unit["ids"])}, time.monotonic()
+            seen = len(getattr(backend.searcher, "fallbacks", []) or [])
+            rows = process_unit(plan["task"], [jobs[job_id] for job_id in unit["ids"]], backend, plan, timing)
             write_chunk(Path(unit["path"]), rows)
+            timing["wall_s"] = time.monotonic() - started
+            if backend.searcher is not None:
+                timing["search"] = backend.searcher.setting()
+                timing["oom_fallbacks"] = backend.searcher.fallbacks[seen:]
+            with open(timings, "a", encoding="ascii") as stream:
+                stream.write(json.dumps(timing, ensure_ascii=True) + "\n")
             done += 1
             write_status(None)
     finally:

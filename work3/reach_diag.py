@@ -14,6 +14,7 @@ import random
 import re
 import shutil
 import signal
+import subprocess
 import sys
 import time
 from collections import Counter, defaultdict
@@ -34,7 +35,19 @@ REACH_FILES = ("scripts/run_reach_diag.sh", "work3/reach_text.py", "work3/reach_
                "work3/reach_train.py", "work3/reach_diag.py", "work3/reach_selftest.py")
 CODE_FILES = REACH_FILES + tuple(path for path in sel_diag.CODE_FILES if path not in REACH_FILES)
 TEXT_FILE = "work3/reach_text.py"
-UNIT = {"rsample": 250, "replaycheck": 200, "verify": 300, "cont": 400, "eval": 500, "smokegen": 8}
+# O5: jobs per unit at most UNIT_CAP; a unit is what one generate call sees (rsample: 5 trajectories per job, cont: 2
+# continuations per job), so every call has about 2 x max_num_seqs sequences; BALANCED tasks are cut into equal units,
+# a multiple of the four GPUs (verify: at most about 20,000 queries per unit)
+UNIT_CAP = {"rsample": 500, "replaycheck": 200, "verify": 600, "cont": 1250, "eval": 2500, "smokegen": 8}
+BALANCED = ("rsample", "verify", "cont", "eval")
+GPUS = 4
+# O1, O2: the generation engine at 0.92 of the card; the searcher next to it with small blocks (and the small encoder
+# batch of reach_gpu.ENCODE_BUDGET), without it (verify, replaycheck) with the large blocks 4,096 x 2M
+DEFAULT_SETTINGS = {"gpu_memory": 0.92, "max_num_seqs": jia_diag.MAX_NUM_SEQS,
+                    "max_batched_tokens": jia_diag.MAX_BATCHED_TOKENS, "search_doc_block": 1 << 17,
+                    "search_query_block": 1024, "search_only_doc_block": 1 << 21, "search_only_query_block": 4096}
+RESOURCE_KEYS = tuple(DEFAULT_SETTINGS)
+GPU_QUERY = "timestamp,index,utilization.gpu,memory.used,memory.total,power.draw,power.limit,clocks.sm"
 MIN_FREE_BYTES = 60 * 2**30
 STAGES = {"diag": ("R_INPUTS", "R_SMOKE", "R_SAMPLE", "R_VERIFY", "R_CONT", "R_READ"),
           "desc": ("R_INPUTS", "R_SAMPLE", "R_VERIFY", "R_CONT", "R_READ"),
@@ -79,7 +92,7 @@ class Sizes:
     steps: int = reach_train.STEPS
     warmup: int = reach_train.WARMUP
     half: int = reach_train.HALF_BATCH
-    micro: int = reach_train.MICRO
+    token_budget: int = reach_train.TOKEN_BUDGET
     reps: int = reach_core.BOOT_REPS
     examples: int = 30
     smoke_examples: int = 16
@@ -128,6 +141,17 @@ def say_progress(ctx, stage, state, **extra):
 
 
 # ----------------------------------------------------------------------------- units of GPU jobs
+
+def unit_size(n, task, gpus=GPUS):
+    """Jobs per unit (O5): UNIT_CAP[task]; for a BALANCED task the smallest equal cut into a multiple of `gpus` units
+    that respects the cap (fewer jobs than GPUs: one job per unit)."""
+    cap = UNIT_CAP[task]
+    if task not in BALANCED or n <= 0:
+        return cap
+    units = max(gpus, -(-n // cap))
+    units = -(-units // gpus) * gpus
+    return max(1, -(-n // units))
+
 
 def plan_units(directory, jobs, size):
     return [{"name": f"{Path(directory).name}-{index:04d}", "path": str(Path(directory) / f"chunk-{index:04d}.jsonl"),
@@ -208,6 +232,125 @@ def run_task(ctx, env, phase, task, jobs, extra=None, policy=None, chat_kwargs=N
     return checked(task, jobs, env.run_gpu(ctx, phase, task, jobs, extra, policy, chat), extra)
 
 
+# ----------------------------------------------------------------------------- O7: GPU samples and throughput
+
+class GpuSampler:
+    """nvidia-smi once a second for every GPU while a GPU phase runs (O7), appended to `path`; without nvidia-smi
+    nothing is written and nothing fails."""
+
+    def __init__(self, path, interval_ms=1000):
+        self.path, self.interval, self.process, self.stream = Path(path), interval_ms, None, None
+
+    def __enter__(self):
+        if shutil.which("nvidia-smi") is None:
+            return self
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.stream = open(self.path, "ab")
+            self.process = subprocess.Popen(["nvidia-smi", f"--query-gpu={GPU_QUERY}", "--format=csv,noheader,nounits",
+                                             "-lms", str(self.interval)], stdout=self.stream,
+                                            stderr=subprocess.DEVNULL)
+        except OSError:
+            self.process = None
+        return self
+
+    def __exit__(self, *exc):
+        if self.process is not None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+        if self.stream is not None:
+            self.stream.close()
+        return False
+
+
+def _number(cell):
+    try:
+        return float(cell)
+    except ValueError:
+        return None
+
+
+def _middle(values):
+    ordered = sorted(values)
+    return ordered[(len(ordered) - 1) // 2] if ordered else None
+
+
+def _mean(values):
+    return round(math.fsum(values) / len(values), 1) if values else None
+
+
+def gpu_summary(lines):
+    """{GPU index: utilisation, power and memory} of nvidia-smi samples (GPU_QUERY, csv, no header, no units);
+    unreadable fields ([N/A]) are skipped."""
+    found = defaultdict(lambda: defaultdict(list))
+    for line in lines:
+        cells = [cell.strip() for cell in line.split(",")]
+        if len(cells) != len(GPU_QUERY.split(",")):
+            continue
+        for key, cell in zip(("util", "mem_used", "mem_total", "power", "power_limit", "sm_clock"), cells[2:]):
+            value = _number(cell)
+            if value is not None:
+                found[cells[1]][key].append(value)
+    out = {}
+    for index, values in sorted(found.items()):
+        util, power, limit = values["util"], values["power"], values["power_limit"]
+        out[index] = {"samples": len(util), "util_mean": _mean(util), "util_p50": _middle(util),
+                      "util_ge90_share": round(sum(1 for value in util if value >= 90) / len(util), 3) if util else None,
+                      "power_mean_w": _mean(power), "power_p50_w": _middle(power),
+                      "power_max_w": max(power) if power else None, "power_limit_w": max(limit) if limit else None,
+                      "power_mean_share_of_limit": round(_mean(power) / max(limit), 3) if power and limit and max(limit)
+                      else None, "mem_used_max_mib": max(values["mem_used"]) if values["mem_used"] else None,
+                      "mem_total_mib": max(values["mem_total"]) if values["mem_total"] else None,
+                      "sm_clock_mean_mhz": _mean(values["sm_clock"])}
+    return out
+
+
+def throughput_summary(rows):
+    """One phase's per-unit timings (reach_gpu.worker): time in generation and in retrieval, generated tokens per
+    second of generation, the retrieval share of the wall time, the retrieval settings seen and the fallbacks."""
+    total = defaultdict(float)
+    for row in rows:
+        for key in ("wall_s", "gen_s", "search_s", "gen_tokens", "sequences", "queries", "jobs", "gen_calls",
+                    "search_calls"):
+            total[key] += row.get(key) or 0
+    settings = sorted({json.dumps(row["search"], sort_keys=True) for row in rows if row.get("search")})
+    return {"units": len(rows), **{key: round(value, 1) for key, value in sorted(total.items())},
+            "gen_tokens_per_gen_s": round(total["gen_tokens"] / total["gen_s"], 1) if total["gen_s"] else None,
+            "search_share_of_wall": round(total["search_s"] / total["wall_s"], 3) if total["wall_s"] else None,
+            "search_settings": [json.loads(text) for text in settings],
+            "oom_fallbacks": sum(len(row.get("oom_fallbacks") or []) for row in rows)}
+
+
+def read_timings(path):
+    rows = []
+    for line in Path(path).read_text(encoding="ascii", errors="replace").splitlines():
+        with suppress(ValueError):
+            rows.append(json.loads(line))
+    return rows
+
+
+def write_usage(directory):
+    """gpu_usage.json and throughput.json (O7) from logs/gpu-*.csv and status/*.timing.jsonl; neither without data."""
+    directory = Path(directory)
+    with suppress(Exception):
+        usage = {path.stem[len("gpu-"):]: gpu_summary(path.read_text(encoding="ascii", errors="replace").splitlines())
+                 for path in sorted((directory / "logs").glob("gpu-*.csv"))}
+        if usage:
+            write_json(directory / "gpu_usage.json", {"protocol": PROTOCOL, "interval_ms": 1000, "query": GPU_QUERY,
+                                                      "phases": usage})
+    with suppress(Exception):
+        rows = defaultdict(list)
+        for path in sorted((directory / "status").glob("*.timing.jsonl")):
+            rows[path.name[:-len(".timing.jsonl")].rsplit("-", 1)[0]] += read_timings(path)
+        if rows:
+            write_json(directory / "throughput.json", {"protocol": PROTOCOL, "phases": {
+                phase: throughput_summary(found) for phase, found in sorted(rows.items())}})
+
+
 # ----------------------------------------------------------------------------- the factory environment
 
 class RealEnv(sel_diag.RealEnv):
@@ -216,13 +359,20 @@ class RealEnv(sel_diag.RealEnv):
     name = "factory"
 
     def run_gpu(self, ctx, phase, task, jobs, extra, policy, chat_kwargs):
+        from work3 import reach_gpu
+
         directory = ctx.work / "units" / phase
-        units = plan_units(directory, jobs, UNIT[task])
+        units = plan_units(directory, jobs, unit_size(len(jobs), task))
         jobs_path = directory / "jobs.jsonl"
         if not jobs_path.is_file():
             write_lines(jobs_path, jobs)
         if any(read_chunk(unit["path"]) is None for unit in units):
-            backend, settings = ctx.cache["backend"], ctx.args["settings"]
+            backend, settings = ctx.cache["backend"], {**DEFAULT_SETTINGS, **ctx.args["settings"]}
+            solo = reach_gpu.MODES[task] == "search"
+            search = {"placement": "solo" if solo else "coresident",
+                      "doc_block": settings["search_only_doc_block" if solo else "search_doc_block"],
+                      "query_block": settings["search_only_query_block" if solo else "search_query_block"],
+                      "encode_budget": reach_gpu.ENCODE_BUDGET["solo" if solo else "coresident"], "cand": 64}
             claims = directory / "claims"
             reset_claims(claims)
             processes = []
@@ -236,14 +386,14 @@ class RealEnv(sel_diag.RealEnv):
                         "vllm": {"gpu_memory_utilization": settings["gpu_memory"],
                                  "max_num_seqs": settings["max_num_seqs"],
                                  "max_num_batched_tokens": settings["max_batched_tokens"]},
-                        "search": {"doc_block": settings["search_doc_block"],
-                                   "query_block": settings["search_query_block"], "cand": 64}, **extra}
+                        "search": search, **extra}
                 path = ctx.directory / "plans" / f"{phase}-{rank}.json"
                 write_json(path, plan)
                 processes.append(spawn("work3.reach_gpu", path, rank, device,
                                        ctx.directory / "logs" / f"worker-{phase}-{rank}.log"))
-            wait_all(processes, phase.upper(), StallWatch(phase.upper(), [directory, ctx.directory / "status"],
-                                                          ctx.directory))
+            with GpuSampler(ctx.directory / "logs" / f"gpu-{phase}.csv"):
+                wait_all(processes, phase.upper(), StallWatch(phase.upper(), [directory, ctx.directory / "status"],
+                                                              ctx.directory))
         return collect(units, task, extra)
 
     def train(self, ctx, plans):
@@ -252,15 +402,16 @@ class RealEnv(sel_diag.RealEnv):
         devices = self.devices()
         todo = [plan for plan in plans if not (Path(plan["out"]) / "result.json").is_file() or
                 not (Path(plan["merged"]) / reach_train.MERGED_MARK).is_file()]
-        for start in range(0, len(todo), len(devices)):
+        for wave, start in enumerate(range(0, len(todo), len(devices))):
             processes = []
             for plan, device in zip(todo[start:start + len(devices)], devices):
                 path = ctx.directory / "plans" / f"train-{plan['arm']}.json"
                 write_json(path, plan)
                 processes.append(spawn("work3.reach_train", path, 0, device,
                                        ctx.directory / "logs" / f"train-{plan['arm']}.log"))
-            wait_all(processes, "TRAIN", StallWatch("TRAIN", [Path(plan["out"]) for plan in todo],
-                                                    ctx.directory))
+            with GpuSampler(ctx.directory / "logs" / f"gpu-train-{wave}.csv"):
+                wait_all(processes, "TRAIN", StallWatch("TRAIN", [Path(plan["out"]) for plan in todo],
+                                                        ctx.directory))
         return {plan["arm"]: read_json(Path(plan["out"]) / "result.json") for plan in plans}
 
     def merge(self, ctx, plan):
@@ -268,7 +419,8 @@ class RealEnv(sel_diag.RealEnv):
         write_json(path, {**plan, "action": "merge"})
         process = spawn("work3.reach_train", path, 0, self.devices()[0],
                         ctx.directory / "logs" / f"merge-{plan['arm']}.log")
-        wait_all([process], "MERGE", StallWatch("MERGE", [Path(plan["merged"])], ctx.directory))
+        with GpuSampler(ctx.directory / "logs" / f"gpu-merge-{plan['arm'].lower()}.csv"):
+            wait_all([process], "MERGE", StallWatch("MERGE", [Path(plan["merged"])], ctx.directory))
 
     def software(self):
         """The versions of the inference environment (CPU only); InputsFailed when one of them does not import."""
@@ -434,7 +586,7 @@ def train_plan(ctx, arm, family, retain, target, out, merged, steps=None):
     return {"action": "train", "arm": arm, "family": family, "policy": backend["policy"],
             "retain": str(retain) if retain else None, "target": str(target) if target else None, "out": str(out),
             "merged": str(merged), "steps": steps or sizes.steps, "warmup": min(sizes.warmup, steps or sizes.warmup),
-            "half": sizes.half, "micro": sizes.micro, "lr": reach_train.PEAK_LR, "rank": reach_train.RANK,
+            "half": sizes.half, "token_budget": sizes.token_budget, "lr": reach_train.PEAK_LR, "rank": reach_train.RANK,
             "alpha": reach_train.ALPHA, "clip": reach_train.CLIP, "seed": reach_core.reach_seed("lora"),
             "corpus": backend["corpus"], "offsets": backend["offsets"],
             "chat_kwargs": ctx.cache.get("chat_kwargs", {})}
@@ -511,7 +663,8 @@ def stage_diag(ctx, env, stage):
                                                                                         len(queries)))
         check = run_task(ctx, env, "replaycheck", "replaycheck",
                          [{"id": str(index), "query": query} for index, query in enumerate(chosen)])
-        write_json(work / "v1.json", {"queries": len(check), "same": sum(1 for row in check if row["same"])})
+        write_json(work / "v1.json", {"queries": len(check), "same": sum(1 for row in check if row["same"]),
+                                      "pool_same": sum(1 for row in check if row.get("pool_same"))})
         rows = run_task(ctx, env, f"{label}-verify", "verify", verify_jobs(label, entries, records, True))
         write_lines(work / f"{label}_verify.jsonl", rows)
         return ["v1.json", f"{label}_verify.jsonl"], None
@@ -1201,6 +1354,8 @@ def bundle_sections(ctx):
                   ("sft_counts.json", work / "sft_counts.json"), ("train.json", work / "train.json"),
                   ("eval.json", work / "eval.json"), ("stage2.json", work / "stage2.json")]
     return names + [("verdict.json", ctx.directory / "verdict.json"), ("timings.json", ctx.directory / "timings.json"),
+                    ("gpu_usage.json", ctx.directory / "gpu_usage.json"),
+                    ("throughput.json", ctx.directory / "throughput.json"),
                     ("incomplete.json", ctx.directory / "incomplete.json"),
                     ("stall.json", ctx.directory / "stall.json")]
 
@@ -1211,6 +1366,7 @@ def finish(ctx, verdict, reason, code, started):
     try:
         write_json(directory / "timings.json", {"stages": ctx.stages.timings if ctx.stages else {},
                                                 "seconds": round(time.time() - started, 1)})
+        write_usage(directory)
         sections = []
         for name, path in bundle_sections(ctx):
             if not path.is_file():
@@ -1245,7 +1401,8 @@ def preflight(namespace, env=None, sizes=None, root=None):
     started = time.time()
     fingerprint, _ = code_fingerprint(files=CODE_FILES)
     args = build_args(namespace)
-    result = {"protocol": PROTOCOL, "head": repo_head(), "code_fingerprint": fingerprint, "created_utc": utc_now()}
+    result = {"protocol": PROTOCOL, "head": repo_head(), "code_fingerprint": fingerprint, "created_utc": utc_now(),
+              "settings": args["settings"]}
 
     def part(name, function):
         try:
@@ -1291,6 +1448,8 @@ def preflight(namespace, env=None, sizes=None, root=None):
 
 def build_args(namespace):
     args = jia_diag.build_args(namespace)
+    args["settings"] = {key: DEFAULT_SETTINGS[key] if getattr(namespace, key, None) is None else getattr(namespace, key)
+                        for key in RESOURCE_KEYS}
     for key in ("diag_run", "label"):
         if hasattr(namespace, key):
             args[key] = getattr(namespace, key)
@@ -1308,6 +1467,16 @@ def build_args(namespace):
 
 def add_paths(parser):
     jia_diag.add_paths(parser)
+    parser.set_defaults(search_doc_block=DEFAULT_SETTINGS["search_doc_block"],
+                        search_query_block=DEFAULT_SETTINGS["search_query_block"])
+    for action in parser._actions:
+        if action.dest == "gpu_memory":
+            action.help = f"generation engine share of the card (default {DEFAULT_SETTINGS['gpu_memory']}, O1)"
+        elif action.dest in ("search_doc_block", "search_query_block"):
+            action.help = "retrieval next to the generation engine (O1)"
+    gpu = parser.add_argument_group("retrieval without the generation engine (verify, replaycheck; O2)")
+    gpu.add_argument("--search-only-doc-block", type=int, default=DEFAULT_SETTINGS["search_only_doc_block"])
+    gpu.add_argument("--search-only-query-block", type=int, default=DEFAULT_SETTINGS["search_only_query_block"])
     extra = parser.add_argument_group("reach_diag_v1")
     extra.add_argument("--alt-train", type=Path, default=None,
                        help="MuSiQue training file (default <data-root>/musique/train.jsonl)")
@@ -1320,6 +1489,18 @@ def run_one(run_id, args, resume=False):
         return {"run": run_id, "verdict": "REFUSED", "exit_code": EXIT_REFUSED, "reason": str(error)}, EXIT_REFUSED
 
 
+def resume_args(recorded, namespace, directory):
+    """sel_diag.resume_args with this protocol's resource keys: only they can change on resume; every override is
+    appended to resume_overrides.jsonl."""
+    args = json.loads(json.dumps(recorded["args"]))
+    overrides = {key: getattr(namespace, key) for key in RESOURCE_KEYS if getattr(namespace, key, None) is not None}
+    if overrides:
+        args["settings"] = {**args.get("settings", {}), **overrides}
+        with open(Path(directory) / "resume_overrides.jsonl", "a", encoding="ascii") as stream:
+            stream.write(json.dumps({"utc": utc_now(), "overrides": overrides}) + "\n")
+    return args
+
+
 def command_resume(namespace, execute_one=None):
     directory = jia_diag.run_root() / namespace.id
     try:
@@ -1327,7 +1508,7 @@ def command_resume(namespace, execute_one=None):
     except (OSError, ValueError):
         return {"run": namespace.id, "verdict": "REFUSED", "exit_code": EXIT_REFUSED,
                 "reason": f"no inputs.json under {directory}"}, EXIT_REFUSED
-    args = sel_diag.resume_args(recorded, namespace, directory)
+    args = resume_args(recorded, namespace, directory)
     if execute_one:
         return execute_one(namespace.id, args, True)
     return run_one(namespace.id, args, resume=True)
@@ -1417,6 +1598,8 @@ def main(argv=None):
     resources.add_argument("--max-batched-tokens", type=int, default=None)
     resources.add_argument("--search-doc-block", type=int, default=None)
     resources.add_argument("--search-query-block", type=int, default=None)
+    resources.add_argument("--search-only-doc-block", type=int, default=None)
+    resources.add_argument("--search-only-query-block", type=int, default=None)
     status = commands.add_parser("status")
     status.add_argument("--id", required=True)
     unpack = commands.add_parser("unpack")

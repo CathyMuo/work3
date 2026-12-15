@@ -253,7 +253,7 @@ class FakeEnv:
             self.crashed = True
             raise StageFailed("WORKER_CRASH", f"injected crash in {phase} (self-test)")
         backend = FakeBackend(self.world, policy, task)
-        rows, size = [], reach_diag.UNIT[task]
+        rows, size = [], reach_diag.unit_size(len(jobs), task)
         for start in range(0, len(jobs), size):
             rows += reach_gpu.process_unit(task, jobs[start:start + size], backend, dict(extra))
         if self.world.v6_bad and task == "eval" and "eval-base" not in phase:
@@ -496,6 +496,15 @@ def scenario_results(base):
     # the bundle is ASCII and unpacks
     bundle = sorted((base / "probe_both" / "reach-probe-run1").glob("return_bundle*.txt"))
     check("bundle/ascii", bool(bundle) and all(path.read_bytes().isascii() for path in bundle), True)
+    # operational changes O1, O2, O5, O6 (protocol section 5): the recorded resource settings and the unit cut
+    recorded = read_json(base / "probe_both" / "reach-diag-run1" / "inputs.json")["args"]["settings"]
+    check("resources/defaults", recorded, reach_diag.DEFAULT_SETTINGS)
+    check("resources/engine_0.92_search_only_4096x2M",
+          (recorded["gpu_memory"], recorded["search_only_query_block"], recorded["search_only_doc_block"]),
+          (0.92, 4096, 1 << 21))
+    check("resources/units", [reach_diag.unit_size(n, task) for n, task in ((8000, "eval"), (20000, "rsample"),
+                                                                             (1500, "cont"))], [2000, 500, 375])
+    check("resources/train_batch", (reach_train.HALF_BATCH, reach_train.TOKEN_BUDGET), (8, 32768))
     return results
 
 

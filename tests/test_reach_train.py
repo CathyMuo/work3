@@ -81,6 +81,38 @@ class Steps(unittest.TestCase):
         self.assertEqual(reach_train.TARGETS, ("q_proj", "k_proj", "v_proj", "o_proj"))
 
 
+class Passes(unittest.TestCase):
+    """O6: a step is cut into passes by padded tokens; the token weights keep 2.11's objective."""
+
+    def test_weights_are_the_two_group_means(self):
+        take = [([1] * 10, 6), ([1] * 8, 2)]
+        more = [([1] * 20, 15), ([1] * 5, 1), ([1] * 7, 4)]
+        found = reach_train.step_sequences(take, more)
+        self.assertEqual([label for *_, label in found], ["retain"] * 2 + ["target"] * 3)
+        for label, group in (("retain", take), ("target", more)):
+            total = sum((len(ids) - prefix) * weight for ids, prefix, weight, name in found if name == label)
+            self.assertAlmostEqual(total, 1.0)
+        self.assertEqual(reach_train.step_sequences(take, []), reach_train.step_sequences(take, [])[:2])
+        self.assertEqual(len(reach_train.step_sequences([], more)), 3)
+
+    def test_passes_cover_the_step_within_the_budget(self):
+        items = [([0] * length, 1) for length in (4096, 300, 1200, 2500, 800, 4096, 60, 3000, 1500, 200, 900, 2200,
+                                                  1000, 3900, 100, 700)]
+        for budget in (reach_train.TOKEN_BUDGET, 8192, 4096, 1):
+            passes = reach_train.micro_batches(items, budget)
+            self.assertEqual(sorted(len(ids) for part in passes for ids, _ in part),
+                             sorted(len(ids) for ids, _ in items))
+            for part in passes:
+                self.assertTrue(len(part) == 1 or len(part) * max(len(ids) for ids, _ in part) <= budget)
+        self.assertEqual(len(reach_train.micro_batches(items, 1)), len(items))
+        self.assertLessEqual(len(reach_train.micro_batches(items, reach_train.TOKEN_BUDGET)), 4)
+        self.assertEqual(reach_train.micro_batches([], 10), [])
+
+    def test_protocol_batch_unchanged(self):
+        self.assertEqual((reach_train.HALF_BATCH, reach_train.STEPS, reach_train.TOKEN_BUDGET), (8, 600, 32768))
+        self.assertFalse(hasattr(reach_train, "MICRO"))
+
+
 class Examples(unittest.TestCase):
     def test_retain_turn_is_reproducible(self):
         record = {"item": "nq:a", "rollout": 3, "turns": [{"t": 1, "action": "search"}, {"t": 2, "action": "invalid"},

@@ -2,7 +2,7 @@
 
 Pure helpers (standard library): which examples an arm keeps, the learning-rate schedule and what every step feeds.
 The trainer (torch and transformers, imported inside functions only; no peft): a LoRA of rank 16 on q, k, v and o of
-every attention layer, 600 steps of 8 retain plus 8 target examples, the merge into a complete bfloat16 checkpoint
+every attention layer, 600 steps of 8 retain plus 8 target examples (each step cut into passes by padded tokens), the merge into a complete bfloat16 checkpoint
 that vLLM loads, and the three self-checks of V5. One GPU per process, started by the orchestrator as `worker --plan P`; the plan's action is
   train   train one arm (or the smoke test), merge, check, write result.json
   merge   merge the saved LoRA weights again (when the merged checkpoint was removed before evaluation)
@@ -23,7 +23,7 @@ from work3 import reach_core
 RANK, ALPHA = 16, 32
 STEPS, WARMUP, PEAK_LR = 600, 30, 1e-4
 HALF_BATCH = 8
-MICRO = 4
+TOKEN_BUDGET = 32768  # padded tokens per forward pass (operational change O6: resource only)
 CLIP = 1.0
 TARGETS = ("q_proj", "k_proj", "v_proj", "o_proj")
 CHECK_EXAMPLES = 8
@@ -72,6 +72,35 @@ def shuffled(examples, label):
     out = list(examples)
     random.Random(reach_core.reach_seed("order", label)).shuffle(out)
     return out
+
+
+def step_sequences(take, more):
+    """[(ids, prefix, weight, label)] of one step. weight = 1 / (target tokens of its group), so the summed loss is the
+    retain group's token mean plus the target group's: 2.11's objective, however the step is cut into passes."""
+    out = []
+    for label, group in (("retain", take), ("target", more)):
+        count = sum(len(ids) - prefix for ids, prefix in group)
+        if count:
+            out += [(ids, prefix, 1.0 / count, label) for ids, prefix in group]
+    return out
+
+
+def micro_batches(items, budget=TOKEN_BUDGET):
+    """Forward passes of one step (O6): the sequences (item[0] = ids) by length, shortest first (ties keep their
+    order), cut so that a pass holds at most `budget` padded tokens and at least one sequence. Only the throughput
+    depends on the cut: every target token keeps its weight."""
+    order = sorted(range(len(items)), key=lambda index: len(items[index][0]))
+    passes, current, longest = [], [], 0
+    for index in order:
+        size = len(items[index][0])
+        if current and max(longest, size) * (len(current) + 1) > budget:
+            passes.append(current)
+            current, longest = [], 0
+        current.append(items[index])
+        longest = max(longest, size)
+    if current:
+        passes.append(current)
+    return passes
 
 
 def step_items(retain, target, step, half=HALF_BATCH):
@@ -203,13 +232,40 @@ def sequence_loss(model, batch, pad_id):
     return loss, len(rows)
 
 
+def pass_loss(model, batch, pad_id):
+    """(sum over the target tokens of weight * cross-entropy, {label: that sum as a float}) of one pass
+    [(ids, prefix, weight, label)]; the output layer is applied at the target positions only."""
+    import torch
+
+    width = max(len(ids) for ids, _, _, _ in batch)
+    device = next(model.parameters()).device
+    tokens = torch.full((len(batch), width), pad_id, dtype=torch.long, device=device)
+    mask = torch.zeros((len(batch), width), dtype=torch.long, device=device)
+    rows, cols, weights, labels = [], [], [], []
+    names = sorted({label for _, _, _, label in batch})
+    for row, (ids, prefix, weight, label) in enumerate(batch):
+        tokens[row, :len(ids)] = torch.tensor(ids, device=device)
+        mask[row, :len(ids)] = 1
+        rows += [row] * (len(ids) - prefix)
+        cols += list(range(prefix, len(ids)))
+        weights += [weight] * (len(ids) - prefix)
+        labels += [names.index(label)] * (len(ids) - prefix)
+    hidden = model.model(input_ids=tokens, attention_mask=mask).last_hidden_state
+    rows_t, cols_t = torch.tensor(rows, device=device), torch.tensor(cols, device=device)
+    logits = model.get_output_embeddings()(hidden[rows_t, cols_t - 1]).float()
+    each = torch.nn.functional.cross_entropy(logits, tokens[rows_t, cols_t], reduction="none")
+    weighted = each * torch.tensor(weights, dtype=torch.float32, device=device)
+    codes, detached = torch.tensor(labels, device=device), weighted.detach()
+    return weighted.sum(), {name: float(detached[codes == index].sum()) for index, name in enumerate(names)}
+
+
 def mean_loss(model, batch, pad_id):
     import torch
 
     total, count = 0.0, 0
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
-        for start in range(0, len(batch), MICRO):
-            loss, n = sequence_loss(model, batch[start:start + MICRO], pad_id)
+        for part in micro_batches(batch, TOKEN_BUDGET):
+            loss, n = sequence_loss(model, part, pad_id)
             total += float(loss)
             count += n
     return total / count if count else float("nan")
@@ -308,6 +364,7 @@ def train(plan):
     params = [p for _, module in wrapped for p in (module.A, module.B)]
     optimizer = torch.optim.AdamW(params, lr=plan["lr"], betas=(0.9, 0.999), weight_decay=0.0, eps=1e-8)
     steps, half = plan["steps"], plan["half"]
+    budget, fallbacks = plan.get("token_budget", TOKEN_BUDGET), []
     check = step_items(retain, target, 0, half)[1 if target else 0][:CHECK_EXAMPLES]
     log, losses = [], []
     for step in range(1, steps + 1):
@@ -315,19 +372,29 @@ def train(plan):
         for group in optimizer.param_groups:
             group["lr"] = rate
         take, more = step_items(retain, target, step - 1, half)
-        optimizer.zero_grad(set_to_none=True)
-        parts = {}
-        for label, group in (("retain", take), ("target", more)):
-            if not group:
-                continue
-            count = sum(len(ids) - prefix for ids, prefix in group)
-            value = 0.0
-            for start in range(0, len(group), plan["micro"]):
-                with torch.autocast("cuda", dtype=torch.bfloat16):
-                    loss, _n = sequence_loss(model, group[start:start + plan["micro"]], pad_id)
-                (loss / count).backward()
-                value += float(loss) / count
-            parts[label] = value
+        sequences = step_sequences(take, more)
+        while True:  # O6: out of memory -> the same step again with half the token budget per pass
+            optimizer.zero_grad(set_to_none=True)
+            parts, failed = {}, None
+            try:
+                for part in micro_batches(sequences, budget):
+                    with torch.autocast("cuda", dtype=torch.bfloat16):
+                        loss, got = pass_loss(model, part, pad_id)
+                    loss.backward()
+                    for label, value in got.items():
+                        parts[label] = parts.get(label, 0.0) + value
+                    loss = got = None
+            except torch.cuda.OutOfMemoryError as error:
+                failed = str(error)[:300]
+            if failed is None:
+                break
+            loss = got = None
+            optimizer.zero_grad(set_to_none=True)
+            torch.cuda.empty_cache()
+            if budget <= 1:
+                raise RuntimeError(f"out of memory with one sequence per pass at step {step}: {failed}")
+            budget = max(1, budget // 2)
+            fallbacks.append({"step": step, "token_budget": budget})
         norm = float(torch.nn.utils.clip_grad_norm_(params, plan["clip"]))
         optimizer.step()
         total = sum(parts.values())
@@ -360,7 +427,8 @@ def train(plan):
               "losses_finite": all(math.isfinite(value) for value in losses), "changed_matrices": changed,
               "target_matrices": len(deltas), "L_b": loss_b, "L_u": loss_u, "L_m": loss_m, "tolerance": tolerance,
               "merge_kept": bool(finite and abs(loss_m - loss_u) <= tolerance),
-              "lora_sha256": digest_file(out / "lora.pt"), "seconds": round(time.time() - started, 1)}
+              "lora_sha256": digest_file(out / "lora.pt"), "token_budget": budget, "oom_fallbacks": fallbacks,
+              "seconds": round(time.time() - started, 1)}
     result["v5"] = result["losses_finite"] and changed > 0 and result["merge_kept"]
     (out / "result.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
     return result
