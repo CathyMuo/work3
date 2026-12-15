@@ -3,9 +3,10 @@
 协议：[research/protocols/reach_diag_v1.md](../../research/protocols/reach_diag_v1.md)。入口：`scripts/run_reach_diag.sh`。
 
 > **本次交付**
-> - 代码提交 `2f08d7bc598b14bd45fc7d4602e3d2af5c1f211f`；本指南所在的提交只在它之上加了这份指南。
-> - 代码指纹 `02a88c7ef764b1ebdd7fc1051eb824b2a8ae12dfddb8317f6c146f6d819986ba`，即 preflight 与每次运行最后一行里的 `code_fingerprint`，必须与此相同。
-> - 运行名：诊断 `reach-diag-run1`，探针 `reach-probe-run1`。都是第一次使用，已授权，preflight 通过后直接执行。
+> - 代码提交 `4f5e3b95111507fd2ecce1ebdc3c1448e5d64954`；本指南所在的提交只在它之上加了这份指南。
+> - 代码指纹 `56460b30bd8e3b6572aea660cf48bb44bc3e6d79f951abd8ec1cc0da728b42a7`，即 preflight 与每次运行最后一行里的 `code_fingerprint`，必须与此相同。
+> - 运行名：诊断 `reach-diag-run2`，探针 `reach-probe-run2`（`chain` 按诊断名自动取）。都是第一次使用，已授权，preflight 通过后直接执行。
+> - **已知问题（已修复）**：代码 `2f08d7b`（指纹 `02a88c7e…986ba`）的有效性检查 V4，把以分解形式（NFD）存放重音的标题判成提示不完整，`reach-diag-run1` 因此判 `INVALID`，没有写出任何门槛读数。修复版本就是上面的代码提交与指纹：比较前两侧都做 NFC（协议第六节 F1），模型输入不变。`reach-diag-run1` 的目录原样保留，不续跑、不删除；用新名 `reach-diag-run2` 重跑。
 > - 不需要新装任何包（LoRA 用 torch 自行实现，不用 `peft`），不联网。
 
 退出码：
@@ -34,7 +35,7 @@
 
 ```
 git fetch origin refs/heads/main && git merge --ff-only FETCH_HEAD
-git rev-parse HEAD                 # 应等于本指南所在的提交（代码提交 2f08d7b 加本指南）
+git rev-parse HEAD                 # 应等于本指南所在的提交（代码提交 4f5e3b9 加本指南）
 export MV_PYTHON=<推理环境的 python>
 export WIKI_RSI_ROOT="$PWD/outputs/wiki_rsi"
 "$MV_PYTHON" -m unittest discover -s tests -p 'test_reach_*.py'
@@ -47,13 +48,13 @@ bash scripts/run_reach_diag.sh preflight --searchr1-ckpt <与 sel-diag-run4 相�
 可选：preflight 另收 `--desc-policy base3b=<Qwen2.5-3B-Instruct 检查点>`、`--desc-policy q4b=<Qwen3-4B 检查点>`（可重复）与 `--alt-train <MuSiQue 训练文件>`，只报告这些可选项在不在，不影响 `ok`。
 
 **验收**
-- 单测全部 `OK`（86 条）。
-- selftest 最后一行 `"selftest": "PASS"`，55 个场景。
+- 单测全部 `OK`（89 条）。
+- selftest 最后一行 `"selftest": "PASS"`，58 个场景。
 - preflight 最后一行 `"ok": true`，`code_fingerprint` 等于文首的代码指纹。其中：
   - `settings`：`gpu_memory` 0.92、`max_num_seqs` 1024、`max_batched_tokens` 131072、`search_doc_block` 131072、`search_query_block` 1024、`search_only_doc_block` 2097152、`search_only_query_block` 4096（协议第五节 O1、O2）；
   - `sets.files`：五个数据文件的散列与行数；
   - `sets.old_sets`：六组旧题集的重建散列，`same` 全为 `true`；
-  - `sets.sets`：四个新题集的题数为 `d1` 2,000、`d3` 4,000、`d2` 20,000、`p` 4,000；
+  - `sets.sets`：四个新题集的题数为 `d1` 2,000、`d3` 4,000、`d2` 20,000、`p` 4,000；每个题集另有 `golden_not_nfc`（金标别名不是 NFC 形式的题数，只报告，协议第五节 O9）；
   - `inputs`：检查点目录大小与存储精度（`checkpoint_dtype`）；
   - `software`：torch、transformers、vllm、safetensors、numpy 的版本；
   - `disk.ok` 为 `true`；`gpus` 只报告不判定。
@@ -65,20 +66,20 @@ bash scripts/run_reach_diag.sh preflight --searchr1-ckpt <与 sel-diag-run4 相�
 2. 一条命令跑完诊断与探针：
 
 ```
-bash scripts/run_reach_diag.sh chain --id reach-diag-run1 <与 preflight 相同的路径参数>
+bash scripts/run_reach_diag.sh chain --id reach-diag-run2 <与 preflight 相同的路径参数>
 ```
 
 `chain` 的行为：
-- 先跑诊断 `reach-diag-run1`。结论为 `REACH_STOP` 时到此为止。
-- 结论为 `REACH_STAGE1_PASS`、且诊断里的冒烟（`smoke.json` 的 `ok`）成功时，接着跑探针 `reach-probe-run1`，只为存活的方向取数据、训练与评测。
+- 先跑诊断 `reach-diag-run2`。结论为 `REACH_STOP` 时到此为止。
+- 结论为 `REACH_STAGE1_PASS`、且诊断里的冒烟（`smoke.json` 的 `ok`）成功时，接着跑探针 `reach-probe-run2`，只为存活的方向取数据、训练与评测。
 - 诊断里的冒烟失败时，诊断的结论照常写出，`chain` 不启动探针，退出码 4。回传后等我们修好再单独跑探针。
 - 同一条 `chain` 命令再执行一次，会续跑没跑完的运行，已写出判定的不再重跑。
 
 也可以分两步跑：
 
 ```
-bash scripts/run_reach_diag.sh diag --id reach-diag-run1 <路径参数>
-bash scripts/run_reach_diag.sh probe --id reach-probe-run1 --diag-run reach-diag-run1 <路径参数>
+bash scripts/run_reach_diag.sh diag --id reach-diag-run2 <路径参数>
+bash scripts/run_reach_diag.sh probe --id reach-probe-run2 --diag-run reach-diag-run2 <路径参数>
 ```
 
 3. 跑完看最后一行的 `verdict`（`chain` 的最后一行列出每个运行的判定），回传（第七节），再恢复检索服务与保活训练。
@@ -92,29 +93,30 @@ bash scripts/run_reach_diag.sh probe --id reach-probe-run1 --diag-run reach-diag
 
 以前 0.72 显存不足，是因为检索进程把用过的显存留在缓存里不还，生成引擎要扩激活时没有空间。现在每次检索后都会交还；检索自己遇到显存不足时会自动减半分块重做，记在 `throughput.json` 的 `oom_fallbacks`，不会因此停下。
 
-**核实满载**（协议第五节 O7）：
+**核实满载**（协议第五节 O7、O9）：
 - 运行时另开一个终端看（只读，不影响运行）：
   ```
   nvidia-smi --query-gpu=index,utilization.gpu,power.draw,power.limit,memory.used,memory.total --format=csv -l 5
   ```
-- 程序自己也在每个显卡阶段每秒采样一次，原始数据在运行目录的 `logs/gpu-*.csv`，汇总在回传包的 `gpu_usage.json`：每个阶段每张卡的平均与中位利用率、利用率 ≥ 90% 的时间占比、平均与最大功率、功率上限、最大显存。`throughput.json` 记每个阶段花在生成与检索上的时间、每秒生成的 token 数、检索所占比例。
+- 程序自己也在每个显卡阶段每秒采样一次，原始数据在运行目录的 `logs/gpu-*.csv`，汇总在回传包的 `gpu_usage.json`：每个阶段每张卡的平均与中位利用率、利用率 ≥ 90% 的时间占比、平均与最大功率、功率上限、最大显存。`throughput.json` 记每个阶段花在生成与检索上的时间、每秒生成的 token 数、检索所占比例，以及工作进程从启动到就绪的用时（`startup_s_mean`、`startup_s_max`）、检索里编码查询、主机拷贝、上传显卡各自的用时（`search_encode_s`、`search_stage_s`、`search_upload_s`），以及每次生成调用的记录（`gen_log`）与填充率（`gen_fill`）。
 - 怎么读（估计，以实测为准）：生成为主的阶段（`R_SAMPLE`、`R_CONT`、`P_SAMPLE`、`P_CONT`、`P_EVAL`）每张卡的已用显存约 75,000–79,000 MiB，四张卡都有活；`P_TRAIN` 四张卡各训一个臂（两个方向都存活时第二波只用两张卡，约 5–10 分钟）；检索为主的阶段（`R_VERIFY`、`P_VERIFY`）利用率与功率偏低是预期的，时间主要花在把索引从内存搬上显卡。
 - 若生成阶段某张卡长时间闲着、或四张卡里只有一两张有活，把那一段的 `nvidia-smi` 输出截下来随回传一起发回。
+- 第一次诊断的实测：生成阶段每张卡的平均利用率 11–23%，平均功率 150–220 W。诊断每个阶段只有几分钟的活，工作进程启动约占一半，检索与生成又是交替进行的，所以平均值低是已知的，不用处理。照常回传 `gpu_usage.json` 与 `throughput.json`，我们据此决定探针前要不要再改。
 
 ## 五、预期完成数与用时（估计；没有墙钟上限，超出估计不要停）
 
-**诊断 `reach-diag-run1`**（合计约 30–50 分钟）
+**诊断 `reach-diag-run2`**（合计约 15–20 分钟；第一次运行实测 12.5 分钟）
 
 | 阶段 | 内容 | 预期完成数 | 用时（估计） |
 | --- | --- | --- | --- |
 | `R_INPUTS` | 核对输入；重建旧题集；抽 D1、D3、D2、P | 5 个数据文件、6 组旧题集散列、4 个新题集 | 约 1 分钟，只用 CPU |
-| `R_SMOKE` | 训练一侧的冒烟：LoRA 2 步、合并、存盘、加载、贪心 8 条 | 1 个冒烟模型（用完即删） | 约 5 分钟，一张卡 |
-| `R_SAMPLE` | D1 采样 | 10,000 条轨迹（定数） | 约 8–12 分钟 |
-| `R_VERIFY` | V1 的 200 条查询各搜两次；D1 缺证据样本建候选并核验 | 缺证据样本约 2,000–3,500 条；查询约 4–10 万条 | 约 5–10 分钟 |
-| `R_CONT` | 重标与安慰剂续写各 2 条；带提示的一轮 2 条 | 约 3,000–8,000 次生成 | 约 5–10 分钟 |
+| `R_SMOKE` | 训练一侧的冒烟：LoRA 2 步、合并、存盘、加载、贪心 8 条 | 1 个冒烟模型（用完即删） | 约 4 分钟，一张卡 |
+| `R_SAMPLE` | D1 采样 | 10,000 条轨迹（定数） | 约 4 分钟 |
+| `R_VERIFY` | V1 的 200 条查询各搜两次；D1 缺证据样本建候选并核验 | 缺证据样本约 2,000–3,500 条；查询约 4–10 万条 | 约 2 分钟 |
+| `R_CONT` | 重标与安慰剂续写各 2 条；带提示的一轮 2 条 | 约 3,000–8,000 次生成 | 约 3 分钟 |
 | `R_READ` | 有效性、门槛、状态、样例 | — | 约 1 分钟 |
 
-**探针 `reach-probe-run1`**（两个方向都存活时合计约 3.5–5.5 小时）
+**探针 `reach-probe-run2`**（两个方向都存活时合计约 3.5–5.5 小时）
 
 | 阶段 | 内容 | 预期完成数 | 用时（估计） |
 | --- | --- | --- | --- |
