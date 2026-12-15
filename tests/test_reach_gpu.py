@@ -1,5 +1,6 @@
 """reach_diag_v1: the GPU-side tasks against a fake backend (reach_gpu)."""
 
+import unicodedata
 import unittest
 
 from work3 import reach_core, reach_gpu, reach_text
@@ -121,6 +122,32 @@ class Verify(unittest.TestCase):
         self.assertFalse(row["r1"])
         self.assertNotIn("star", row)
 
+    def test_batched_blocks_same_rows(self):
+        """O10: the observation blocks of the pools are tokenized in batches; the rows are the same as one call per
+        block, also when the batches are smaller than the pools."""
+        class Many(FakeBackend):
+            batches = []
+
+            def encode_many(self, texts):
+                self.batches.append(len(texts))
+                return [st.encode(text) for text in texts]
+
+        jobs = []
+        for kind in ("R1", "R2", "R0E"):
+            job, record = job_of(kind), sample(kind)[0]
+            jobs.append({"id": kind, "item": job["item"], "rollout": 0, "question": job["question"],
+                         "golden": job["golden"], "turns": record["turns"]})
+        plain = reach_gpu.task_verify(jobs, FakeBackend(World(), "/fake/policy", "verify"), {})
+        saved = reach_gpu.ENCODE_CHUNK
+        try:
+            reach_gpu.ENCODE_CHUNK = 2
+            many = Many(World(), "/fake/policy", "verify")
+            self.assertEqual(reach_gpu.task_verify(jobs, many, {}), plain)
+        finally:
+            reach_gpu.ENCODE_CHUNK = saved
+        self.assertGreater(len(Many.batches), 1)
+        self.assertTrue(all(size <= 2 for size in Many.batches))
+
 
 class Continuations(unittest.TestCase):
     def relabel_job(self, t, k=2, kind="R1"):
@@ -171,6 +198,48 @@ class Continuations(unittest.TestCase):
         row = reach_gpu.task_cont([hint], FakeBackend(World(v4_break=True), "/fake/policy", "cont"), {})[0]
         self.assertFalse(row["v4"])
 
+    def uncut_hint(self):
+        """An R0E hint whose gold page is not cut in the observation (its title reaches the hint line whole)."""
+        for skip in range(20):
+            job = job_of("R0E", skip)
+            if st.code_of(job["item"])[1] >= "m":
+                record = sample("R0E")[0] if skip == 0 else reach_gpu.task_rsample(
+                    [job], FakeBackend(World(), "/fake/policy", "rsample"),
+                    {"label": "d1", "samples": 1, "greedy": False})[0]
+                return job, record
+        raise AssertionError("no uncut gold page")
+
+    def test_v4_with_decomposed_and_plain_titles(self):
+        """F1: a title stored decomposed (NFD) comes back composed from decode; V4 compares in NFC and passes, for a
+        decomposable title and for one without a decomposition (o with stroke), and the hinted ids are unchanged."""
+        for word, decomposable in (("Go\u0301mez Rus\u030ce", True), ("Troms\u00f8", False)):
+            world = World(title_word=word)
+            job, _ = self.uncut_hint()
+            record = reach_gpu.task_rsample([job], FakeBackend(world, "/fake/policy", "rsample"),
+                                            {"label": "d1", "samples": 1, "greedy": False})[0]
+            hint = {"id": "h", "kind": "hint", "hint": "r0", "T": record["T"], "k": 1, **trajectory(job, record)}
+            backend = FakeBackend(world, "/fake/policy", "cont")
+            row = reach_gpu.task_cont([hint], backend, {})[0]
+            self.assertIn(word, row["title"])
+            self.assertEqual((row["v3"], row["v4"]), (True, True), word)
+            ids, starts, blocks, _ = reach_gpu.checked_rebuild(hint, backend)
+            state, _, _, _ = reach_gpu.hinted_state(hint, backend, ids, starts, blocks)
+            line = reach_text.hint_r0(row["g"], row["title"])
+            self.assertEqual(line in st.decode(state), not decomposable)  # the old plain substring test
+            self.assertEqual(state[len(state) - len(st.encode(line + reach_text.INFO_CLOSE)):],
+                             st.encode(line + reach_text.INFO_CLOSE))  # the ids of encode(line), as before
+
+    def test_hint_intact(self):
+        nfd = reach_text.hint_r0("Zorbin Abcdef", "Lima - Peru\u0301")
+        decoded = "Doc 1(Title: x) text" + unicodedata.normalize("NFC", nfd) + "</information>"
+        self.assertNotIn(nfd, decoded)
+        self.assertTrue(reach_gpu.hint_intact(nfd, decoded))
+        plain = reach_text.hint_r0("Zorbin Abcdef", "Troms\u00f8")
+        self.assertEqual(unicodedata.normalize("NFD", plain), plain)
+        self.assertTrue(reach_gpu.hint_intact(plain, "x" + plain + "y"))
+        self.assertFalse(reach_gpu.hint_intact(nfd, decoded.replace("Hint:", "")))
+        self.assertFalse(reach_gpu.hint_intact("", decoded))
+
     def test_ungated_hint(self):
         job = job_of("R2")
         record = sample("R2")[0]
@@ -217,6 +286,8 @@ class Operational(unittest.TestCase):
         self.assertEqual((timing["gen_calls"], timing["sequences"], timing["gen_tokens"], timing["search_calls"],
                           timing["queries"], backend.retrievals), (5, 5, 25, 4, 4, 4))
         self.assertGreaterEqual(timing["gen_s"], 0.0)
+        # O9: sequences, generated tokens and the longest output of every call
+        self.assertEqual([[call[0], call[2], call[3]] for call in timing["gen_log"]], [[1, 5, 5]] * 5)
         self.assertFalse(hasattr(timed, "searcher"))
 
     def test_replaycheck_second_search(self):

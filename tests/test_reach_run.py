@@ -135,8 +135,7 @@ class Placement(Base):
         self.assertEqual([size(n, "eval") for n in (8000, 4000, 3, 0)], [2000, 1000, 1, 2500])
         self.assertEqual([size(n, "rsample") for n in (2000, 20000, 4000, 30)], [500, 500, 500, 8])
         self.assertEqual(size(1500, "cont"), 375)
-        self.assertEqual(size(3000, "verify"), 375)
-        self.assertEqual(size(3100, "verify"), 388)
+        self.assertEqual([size(n, "verify") for n in (2742, 3000, 3100, 50000)], [686, 750, 775, 2500])  # O8
         self.assertEqual((size(8, "smokegen"), size(200, "replaycheck")), (8, 200))
         for task in reach_diag.BALANCED:
             for n in (1, 5, 999, 2501, 12345, 100000):
@@ -174,6 +173,7 @@ class Placement(Base):
                                                                           "encode_budget")},
                          {"placement": "solo", "doc_block": 2097152, "query_block": 4096, "encode_budget": 262144})
         self.assertEqual(len(found["eval"]["units"]), 4)
+        self.assertTrue(all(isinstance(plan["spawned_at"], float) for plan in found.values()))  # O9
 
     def test_usage_summaries(self):
         """O7: nvidia-smi samples and per-unit timings become gpu_usage.json and throughput.json."""
@@ -185,9 +185,12 @@ class Placement(Base):
             "2026/12/15 10:00:01.000, 0, 80, 76100, 81559, [N/A], 700.00, 1980\n"
             "2026/12/15 10:00:01.000, 1, 95, 70000, 81559, 500.0, 700.00, 1900\nbroken line\n", encoding="ascii")
         rows = [{"unit": "u0", "wall_s": 100.0, "gen_s": 80.0, "search_s": 20.0, "gen_tokens": 40000, "sequences": 2500,
-                 "queries": 1000, "jobs": 500, "search": {"query_block": 1024}, "oom_fallbacks": [{"to": 1}]},
+                 "queries": 1000, "jobs": 500, "search": {"query_block": 1024}, "oom_fallbacks": [{"to": 1}],
+                 "startup_s": 90.0, "search_encode_s": 1.0, "search_stage_s": 12.0, "search_upload_s": 3.0,
+                 "gen_log": [[100, 2.0, 5000, 500], [50, 1.0, 1000, 100]]},
                 {"unit": "u1", "wall_s": 50.0, "gen_s": 40.0, "search_s": 10.0, "gen_tokens": 20000,
-                 "search": {"query_block": 1024}}]
+                 "search": {"query_block": 1024}, "search_stage_s": 6.0},
+                {"unit": "u2", "wall_s": 0.0, "startup_s": 110.0}]
         (run / "status" / "r_sample-0.timing.jsonl").write_text(
             "".join(json.dumps(row) + "\n" for row in rows) + "{partial", encoding="ascii")
         reach_diag.write_usage(run)
@@ -196,8 +199,11 @@ class Placement(Base):
                           usage["0"]["mem_used_max_mib"], usage["1"]["util_ge90_share"]), (2, 90.0, 600.5, 76100.0, 1.0))
         phase = read_json(run / "throughput.json")["phases"]["r_sample"]
         self.assertEqual((phase["units"], phase["gen_s"], phase["gen_tokens_per_gen_s"], phase["search_share_of_wall"],
-                          phase["oom_fallbacks"], phase["search_settings"]), (2, 120.0, 500.0, 0.2, 1,
+                          phase["oom_fallbacks"], phase["search_settings"]), (3, 120.0, 500.0, 0.2, 1,
                                                                              [{"query_block": 1024}]))
+        self.assertEqual((phase["workers"], phase["startup_s_mean"], phase["startup_s_max"], phase["search_stage_s"],
+                          phase["search_upload_s"], phase["search_encode_s"]), (2, 100.0, 110.0, 18.0, 3.0, 1.0))
+        self.assertEqual((phase["gen_fill"], len(phase["gen_log"])), (round(6000 / 55000, 3), 2))
         empty = self.root / "reach-diag-run8"
         empty.mkdir()
         reach_diag.write_usage(empty)
@@ -211,6 +217,9 @@ class CommandLine(Base):
         self.assertEqual((result["ok"], code), (True, 0), json.dumps(result)[:2000])
         self.assertEqual({label: value["questions"] for label, value in result["sets"]["sets"].items()},
                          {"d1": 60, "d3": 60, "d2": 80, "p": 60})
+        self.assertEqual({value["golden_not_nfc"] for value in result["sets"]["sets"].values()}, {0})
+        self.assertEqual(reach_diag.not_nfc([{"golden": ["Go\u0301mez", "Gomez"]}, {"golden": ["G\u00f3mez"]},
+                                             {"golden": ["Troms\u00f8"]}, {}]), 1)
         self.assertEqual(result["optional"]["desc_policies"], "not given")
         self.assertFalse(list(self.root.glob("reach-*")))  # no run directory
         result, code = reach_diag.preflight(namespace, env=FakeEnv(World(missing_file=True)), sizes=SIZES,

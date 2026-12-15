@@ -11,6 +11,7 @@ import argparse
 import json
 import re
 import shutil
+import unicodedata
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -53,6 +54,7 @@ class World:
     invalid_actions: bool = False  # V2
     v3_break: bool = False  # V3
     v4_break: bool = False  # V4
+    title_word: str = ""  # before the code in the titles of uncut gold pages (V4 with NFD titles: "Go\u0301mez")
     v5_bad: set = field(default_factory=set)  # arms whose training self-check fails (V5)
     v6_bad: bool = False  # an evaluation row goes missing (V6)
     smoke_bad: set = field(default_factory=set)  # "diag" and/or "probe"
@@ -83,8 +85,10 @@ def fake_rows(dataset, split, count):
 
 
 def encode(text):
+    """Word-level ids of the NFC form of the text: like the real tokenizer, it composes decomposed characters, so a
+    decomposed title comes back composed from decode."""
     out = []
-    for piece in PIECE.findall(text):
+    for piece in PIECE.findall(unicodedata.normalize("NFC", text)):
         index = VOCAB.get(piece)
         if index is None:
             index = VOCAB[piece] = len(PIECES)
@@ -142,7 +146,10 @@ class FakeBackend:
         return encode("<|im_start|>user\n" + content + drift + "<|im_end|>\n<|im_start|>assistant\n")
 
     def contents_of(self, doc):
-        return contents(doc)
+        text = contents(doc)
+        if self.world.title_word and doc.startswith("gold:") and "filler" not in text:
+            text = text.replace('"Gold page ', f'"Gold page {self.world.title_word} ', 1)
+        return text
 
     def retrieve(self, queries):
         self.calls += 1
@@ -362,6 +369,17 @@ def scenario_results(base):
         failed = read_json(work / "validity.json")[name]["pass"] if (work / "validity.json").is_file() else None
         check(f"validity/{name}", (line["verdict"], code, failed, (work / "stage1.json").exists()),
               ("INVALID", 1, False, False), line.get("reason"))
+    # V4 with decomposed (NFD) titles that the tokenizer composes, and with a title that has no decomposition
+    for name, word in (("nfd_titles", "Go\u0301mez Rus\u030ce"), ("plain_accent", "Troms\u00f8")):
+        root = fresh(f"v4_{name}")
+        line, code = go(root, World(title_word=word), "reach-diag-run1")
+        work = root / "reach-diag-run1" / "diag"
+        validity = read_json(work / "validity.json") if (work / "validity.json").is_file() else {}
+        titles = [row.get("title") or "" for row in json_lines((work / "d1_cont.jsonl").read_text(encoding="utf-8"))
+                  if row.get("kind") == "hint"] if (work / "d1_cont.jsonl").is_file() else []
+        check(f"validity/V4_{name}", (line["verdict"], validity.get("V4", {}).get("pass"),
+                                      any(word in title for title in titles)),
+              (reach_core.STAGE1_PASS, True, True), line.get("reason"))
     # 3. stage one
     for name, world, want in (
             ("p1_p1", World(r1_off=True, r0e_off=True), ("REACH_STOP", "H_FAIL_P1", "E_FAIL_P1")),
@@ -505,6 +523,7 @@ def scenario_results(base):
     check("resources/units", [reach_diag.unit_size(n, task) for n, task in ((8000, "eval"), (20000, "rsample"),
                                                                              (1500, "cont"))], [2000, 500, 375])
     check("resources/train_batch", (reach_train.HALF_BATCH, reach_train.TOKEN_BUDGET), (8, 32768))
+    check("resources/search_units", [reach_diag.unit_size(n, "verify") for n in (2742, 50000)], [686, 2500])
     return results
 
 

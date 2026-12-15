@@ -11,7 +11,8 @@ The functions take a backend object (encode, decode, encode_prompt, generate, re
 the self-test drive them with a fake one; the real backend is sel_gpu.SelBackend with the searcher of the operational
 changes O1-O4 (protocol section 5): the generation engine at the plan's memory share, the searcher next to it with
 small blocks that release their memory after every search, and without the engine (verify, replaycheck) with large
-blocks. The same exact float32 inner products either way.
+blocks. The same exact float32 inner products either way. V4 compares the hint line with the decoded block in Unicode
+NFC (hint_intact, protocol section 6, F1).
 """
 
 import argparse
@@ -19,6 +20,7 @@ import hashlib
 import json
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 from work3 import reach_core, reach_text
@@ -31,6 +33,7 @@ from work3.sel_gpu import visible_contents
 from work3.sel_prompts import agent_prompt
 
 LAST_TURN = MAX_SEARCH_TURNS + 1
+ENCODE_CHUNK = 4096  # O10: observation blocks per batched tokenizer call in verify
 
 
 def context_sha(ids):
@@ -215,10 +218,13 @@ def task_verify(jobs, backend, plan):
             all_queries += [query["q"] for query in found]
         prepared.append((job, aliases, points))
     pools = backend.retrieve(sorted(set(all_queries))) if all_queries else {}
-    reach = {}
-    for query, (pool, _tie) in pools.items():
-        contents = [backend.contents_of(doc) for doc, _ in pool[:K_SHOW]]
-        reach[query] = visible_contents(contents, backend)[0]
+    reach, found = {}, list(pools.items())
+    for first in range(0, len(found), ENCODE_CHUNK):  # O10: the observation blocks tokenized in batches
+        shown = [(query, [backend.contents_of(doc) for doc, _ in pool[:K_SHOW]]) for query, (pool, _tie)
+                 in found[first:first + ENCODE_CHUNK]]
+        memo = Memo(backend, [information_block(contents) for _, contents in shown])
+        for query, contents in shown:
+            reach[query] = visible_contents(contents, memo)[0]
     rows = []
     for job, aliases, points in prepared:
         def hit(query, key="matchable"):
@@ -273,6 +279,14 @@ def relabel_reqs(jobs, backend):
     return out
 
 
+def hint_intact(line, decoded):
+    """V4 (2.9): the hint line lies in the decoded block, both sides in Unicode NFC (protocol section 6, F1). The
+    tokenizer composes characters (NFC) when it encodes, so a corpus title stored decomposed (NFD, e.g. "o" followed
+    by U+0301) comes back composed from decode; the plain substring test failed on every such title although the ids
+    were complete. Only the comparison changes: the ids, and so the model input, are those of encode(line) as before."""
+    return bool(line) and unicodedata.normalize("NFC", line) in unicodedata.normalize("NFC", decoded)
+
+
 def hinted_state(job, backend, ids, starts, blocks):
     """(the state s_T with the hint inside its last observation block, the hint line, the hit parts, V4)."""
     T = job["T"]
@@ -297,7 +311,7 @@ def hinted_state(job, backend, ids, starts, blocks):
     block_ids = reach_text.hinted_block(last["contents"], last["cut"], ids[last["start"]:last["end"]], line,
                                         backend.encode)
     state = ids[:last["start"]] + block_ids + ids[last["end"]:starts[T]]
-    return state, {"g": alias, "title": title}, hit_parts, filled and line in backend.decode(block_ids)
+    return state, {"g": alias, "title": title}, hit_parts, filled and hint_intact(line, backend.decode(block_ids))
 
 
 def task_cont(jobs, backend, plan):
@@ -439,12 +453,15 @@ def searcher_class():
         O1 the encoder batch of the plan and, after every search, the cached GPU memory handed back (the engine on the
         same card must always be able to grow back to its profiled peak: the 0.72 failure); O3 every block staged
         through one reusable pinned host buffer (the same bytes as np.array, then a synchronous copy to the GPU);
-        after an out-of-memory error the call is redone with a smaller setting (shrink), recorded in `fallbacks`."""
+        after an out-of-memory error the call is redone with a smaller setting (shrink), recorded in `fallbacks`; O9
+        the seconds spent encoding the queries, copying index rows into the host buffer and moving them to the GPU
+        (`io`, report only)."""
 
         def __init__(self, search, e5, shards, expected):
             super().__init__(e5, shards, expected, cand=search["cand"], doc_block=search["doc_block"],
                              query_block=search["query_block"])
             self.encode_budget, self.staging, self.pinned, self.fallbacks = search["encode_budget"], None, True, []
+            self.io = {"encode_s": 0.0, "stage_s": 0.0, "upload_s": 0.0}
 
         def setting(self):
             return {"query_block": self.query_block, "doc_block": self.doc_block, "encode_budget": self.encode_budget}
@@ -489,22 +506,31 @@ def searcher_class():
             import numpy as np
 
             torch = self.torch
+            started = time.monotonic()
             rows = np.asarray(stored[start:start + self.doc_block])
             if not self.pinned:
-                return torch.from_numpy(np.array(rows)).to("cuda")
+                return self._upload(torch.from_numpy(np.array(rows)), started)
             dtype = torch.from_numpy(np.zeros(1, dtype=rows.dtype)).dtype
             if self.staging is None or self.staging.dtype != dtype or tuple(self.staging.shape[1:]) != rows.shape[1:]:
                 try:
                     self.staging = torch.empty((self.doc_block,) + rows.shape[1:], dtype=dtype, pin_memory=True)
                 except RuntimeError:  # no pinned memory: the original path
                     self.pinned, self.staging = False, None
-                    return torch.from_numpy(np.array(rows)).to("cuda")
+                    return self._upload(torch.from_numpy(np.array(rows)), started)
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", UserWarning)  # a read-only memory map, only read from
                 source = torch.from_numpy(rows)
             part = self.staging[:len(rows)]
             part.copy_(source)
-            return part.to("cuda")
+            return self._upload(part, started)
+
+        def _upload(self, host, started):
+            """The host rows on the GPU; O9: the host copy until now and the (synchronous) upload are timed apart."""
+            staged = time.monotonic()
+            self.io["stage_s"] += staged - started
+            on_gpu = host.to("cuda")
+            self.io["upload_s"] += time.monotonic() - staged
+            return on_gpu
 
         def _exact(self, queries):
             import numpy as np
@@ -514,7 +540,9 @@ def searcher_class():
             torch = self.torch
             if self.encoder is None:
                 self.encoder = Encoder("e5", self.e5_path, dtype="float16", max_tokens=256)
+            started = time.monotonic()
             vectors = self.encoder.encode(queries, query=True, budget=self.encode_budget)  # fp32, unit norm
+            self.io["encode_s"] += time.monotonic() - started
             total = len(queries)
             with torch.inference_mode():
                 best_scores = torch.full((total, self.cand), -float("inf"), device="cuda")
@@ -566,7 +594,31 @@ def backend_class():
         def reference_retrieve(self, queries):
             return self.searcher.reference(queries)
 
+        def encode_many(self, texts):
+            """encode of every text in one call of the fast tokenizer (O10; each text is encoded on its own)."""
+            return self.tokenizer(list(texts), add_special_tokens=False)["input_ids"] if texts else []
+
     return ReachBackend
+
+
+class Memo:
+    """A backend whose encode answers the given texts from one batched tokenizer call (O10: the same ids as one call
+    per text; the fake backend has no encode_many and encodes one text at a time); every other attribute passes
+    through."""
+
+    def __init__(self, backend, texts):
+        self._backend = backend
+        texts = list(dict.fromkeys(texts))
+        many = getattr(backend, "encode_many", None)
+        ids = many(texts) if many is not None else [backend.encode(text) for text in texts]
+        self._ids = dict(zip(texts, ids))
+
+    def __getattr__(self, name):
+        return getattr(self._backend, name)
+
+    def encode(self, text):
+        found = self._ids.get(text)
+        return list(found) if found is not None else self._backend.encode(text)
 
 
 class Timed:
@@ -586,8 +638,11 @@ class Timed:
     def generate(self, active, t, seeds, limits, *rest, **named):
         start = time.monotonic()
         outputs = self._backend.generate(active, t, seeds, limits, *rest, **named)
-        self._add(gen_s=time.monotonic() - start, gen_calls=1, sequences=len(active),
-                  gen_tokens=sum(output[1] for output in outputs))
+        seconds, lengths = time.monotonic() - start, [output[1] for output in outputs]
+        self._add(gen_s=seconds, gen_calls=1, sequences=len(active), gen_tokens=sum(lengths))
+        # O9: [sequences, seconds, generated tokens, longest output] per call (a long tail shows as a low fill)
+        self._timing.setdefault("gen_log", []).append([len(active), round(seconds, 2), sum(lengths),
+                                                       max(lengths, default=0)])
         return outputs
 
     def retrieve(self, queries):
@@ -613,7 +668,7 @@ def worker(args):
     if plan["rank"] != args.rank:
         raise ValueError(f"--rank {args.rank} differs from the plan's rank {plan['rank']}")
     jobs = {job["id"]: job for job in json_lines(Path(plan["jobs"]).read_text(encoding="utf-8"))}
-    status, done = Path(plan["status"]), 0
+    status, done, entered = Path(plan["status"]), 0, time.time()
     timings = status.with_suffix(".timing.jsonl")  # O7: one line per unit
 
     def write_status(unit):
@@ -625,17 +680,23 @@ def worker(args):
         for unit in plan["units"]:
             if read_chunk(unit["path"]) is not None or not claim(plan["claims"], unit["name"]):
                 continue
+            timing = {"unit": unit["name"], "task": plan["task"], "jobs": len(unit["ids"])}
             if backend is None:
                 backend = backend_class()(plan, mode=MODES[plan["task"]])
+                # O9: from the spawn (or, without it, this function) until the backend is ready, once per worker
+                timing["startup_s"] = round(time.time() - plan.get("spawned_at", entered), 1)
             write_status(unit["name"])
-            timing, started = {"unit": unit["name"], "task": plan["task"], "jobs": len(unit["ids"])}, time.monotonic()
+            started = time.monotonic()
             seen = len(getattr(backend.searcher, "fallbacks", []) or [])
+            io = dict(getattr(backend.searcher, "io", {}) or {})
             rows = process_unit(plan["task"], [jobs[job_id] for job_id in unit["ids"]], backend, plan, timing)
             write_chunk(Path(unit["path"]), rows)
             timing["wall_s"] = time.monotonic() - started
             if backend.searcher is not None:
                 timing["search"] = backend.searcher.setting()
                 timing["oom_fallbacks"] = backend.searcher.fallbacks[seen:]
+                for key, value in (getattr(backend.searcher, "io", {}) or {}).items():
+                    timing[f"search_{key}"] = round(value - io.get(key, 0.0), 3)
             with open(timings, "a", encoding="ascii") as stream:
                 stream.write(json.dumps(timing, ensure_ascii=True) + "\n")
             done += 1

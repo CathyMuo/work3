@@ -17,6 +17,7 @@ import signal
 import subprocess
 import sys
 import time
+import unicodedata
 from collections import Counter, defaultdict
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
@@ -37,8 +38,9 @@ CODE_FILES = REACH_FILES + tuple(path for path in sel_diag.CODE_FILES if path no
 TEXT_FILE = "work3/reach_text.py"
 # O5: jobs per unit at most UNIT_CAP; a unit is what one generate call sees (rsample: 5 trajectories per job, cont: 2
 # continuations per job), so every call has about 2 x max_num_seqs sequences; BALANCED tasks are cut into equal units,
-# a multiple of the four GPUs (verify: at most about 20,000 queries per unit)
-UNIT_CAP = {"rsample": 500, "replaycheck": 200, "verify": 600, "cont": 1250, "eval": 2500, "smokegen": 8}
+# a multiple of the four GPUs. O8: verify (retrieval only) reads the whole index once per unit, so its cap is 2,500
+# samples (about 34,000 queries; the D1 verification is one unit per GPU)
+UNIT_CAP = {"rsample": 500, "replaycheck": 200, "verify": 2500, "cont": 1250, "eval": 2500, "smokegen": 8}
 BALANCED = ("rsample", "verify", "cont", "eval")
 GPUS = 4
 # O1, O2: the generation engine at 0.92 of the card; the searcher next to it with small blocks (and the small encoder
@@ -311,14 +313,24 @@ def gpu_summary(lines):
 
 def throughput_summary(rows):
     """One phase's per-unit timings (reach_gpu.worker): time in generation and in retrieval, generated tokens per
-    second of generation, the retrieval share of the wall time, the retrieval settings seen and the fallbacks."""
+    second of generation, the retrieval share of the wall time, the retrieval settings seen and the fallbacks; O9 the
+    workers' start-up (spawn until the backend is ready) and the retrieval time spent encoding queries, copying index
+    rows into the host buffer and moving them to the GPU (sums over the units, like the other times); every generate
+    call as [sequences, seconds, generated tokens, longest output] and the fill, generated tokens over sequences times
+    the longest output summed over the calls (low: most sequences finish long before the last one)."""
     total = defaultdict(float)
     for row in rows:
         for key in ("wall_s", "gen_s", "search_s", "gen_tokens", "sequences", "queries", "jobs", "gen_calls",
-                    "search_calls"):
+                    "search_calls", "search_encode_s", "search_stage_s", "search_upload_s"):
             total[key] += row.get(key) or 0
+    startup = [row["startup_s"] for row in rows if row.get("startup_s") is not None]
+    calls = [call for row in rows for call in row.get("gen_log") or []]
+    slots = sum(call[0] * call[3] for call in calls)
     settings = sorted({json.dumps(row["search"], sort_keys=True) for row in rows if row.get("search")})
     return {"units": len(rows), **{key: round(value, 1) for key, value in sorted(total.items())},
+            "workers": len(startup), "startup_s_mean": round(sum(startup) / len(startup), 1) if startup else None,
+            "startup_s_max": max(startup) if startup else None,
+            "gen_fill": round(sum(call[2] for call in calls) / slots, 3) if slots else None, "gen_log": calls,
             "gen_tokens_per_gen_s": round(total["gen_tokens"] / total["gen_s"], 1) if total["gen_s"] else None,
             "search_share_of_wall": round(total["search_s"] / total["wall_s"], 3) if total["wall_s"] else None,
             "search_settings": [json.loads(text) for text in settings],
@@ -386,7 +398,7 @@ class RealEnv(sel_diag.RealEnv):
                         "vllm": {"gpu_memory_utilization": settings["gpu_memory"],
                                  "max_num_seqs": settings["max_num_seqs"],
                                  "max_num_batched_tokens": settings["max_batched_tokens"]},
-                        "search": search, **extra}
+                        "search": search, **extra, "spawned_at": round(time.time(), 3)}  # O9: start-up time
                 path = ctx.directory / "plans" / f"{phase}-{rank}.json"
                 write_json(path, plan)
                 processes.append(spawn("work3.reach_gpu", path, rank, device,
@@ -493,9 +505,18 @@ def read_inputs(ctx, env):
     return {"files": files, "old_sets": old, "sets": sets, "counts": counts, "train_qkeys": train_qkeys}
 
 
+def not_nfc(entries):
+    """F1 (report only): the questions of a set with a gold alias that is not in Unicode NFC. Exact match compares
+    the answer with the aliases without Unicode normalisation (Search-R1's rule, unchanged), and a generated answer
+    comes from NFC token ids, so these are the questions where that rule can read a copied alias as different."""
+    return sum(1 for entry in entries if any(isinstance(alias, str) and unicodedata.normalize("NFC", alias) != alias
+                                             for alias in entry.get("golden") or []))
+
+
 def set_record(sets, counts):
     return {label: {"questions": len(entries), "sha256": reach_core.set_sha256(label, entries),
-                    "counts": counts.get(label)} for label, entries in sets.items()}
+                    "counts": counts.get(label), "golden_not_nfc": not_nfc(entries)}
+            for label, entries in sets.items()}
 
 
 def stage_inputs(ctx, env):
