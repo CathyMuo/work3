@@ -2,7 +2,7 @@
 
 协议：[research/protocols/mixread_v1.md](../../research/protocols/mixread_v1.md)。入口：`scripts/run_mixread.sh`（模块 `work3.mix_run`）。
 
-> - 代码提交 `待填`，代码指纹 `待填`（49 个文件，`preflight` 与每次运行都会写出）。
+> - 代码提交 `66faf19`，代码指纹 `5cec0a6a21d10e89d21e470704b52222cd067333d135b49f714c88be9f78d7cb`（49 个文件，`preflight` 与每次运行都会写出）。
 > - 协议随本指南所在的提交推送公开 `main` 时冻结。以公开 `main` 上的版本为准。
 > - 单测与 selftest 只在没有 GPU 的机器上跑过（见第三节的条数）。所有用到 GPU 的部分（检索、打分、训练、解码、容量测定）都还没有在厂内运行过。
 > - 不需要新装任何包：LoRA 用 torch 自行实现，不用 `peft`；全程不起外部推理引擎；不联网。
@@ -40,7 +40,7 @@
 
 ```
 git fetch origin refs/heads/main && git merge --ff-only FETCH_HEAD
-git rev-parse HEAD                 # 应等于本指南所在的提交（代码提交 待填 加本指南）
+git rev-parse HEAD                 # 应等于本指南所在的提交（代码提交 66faf19 加本指南）
 export MV_PYTHON=<推理环境的 python>
 export WIKI_RSI_ROOT="$PWD/outputs/wiki_rsi"
 "$MV_PYTHON" -m unittest discover -s tests -p 'test_mix_*.py'
