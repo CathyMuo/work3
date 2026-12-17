@@ -148,6 +148,47 @@ class ReportOnly(Base):
         self.assertTrue((Path(REPO) / "research" / "protocols" / "mixread_v2.md").is_file())
 
 
+class BatchEquivalence(unittest.TestCase):
+    """V5 (2.11): batched scoring and greedy decoding equal one by one on the toy model, through the layouts and the
+    length batches of the GPU code; the float32 evaluation path (revision r1) in the GPU source."""
+
+    def test_toy_batched_equals_single(self):
+        for seed in (1, 2, 3, 1217):
+            for cap in (8, 12, 25, 40, 1 << 20):
+                s_ok, p_ok, differ = st.toy_equivalence(cap, seed=seed)
+                self.assertTrue(s_ok and p_ok, (seed, cap, differ))
+
+    def test_toy_catches_wrong_layouts(self):
+        self.assertFalse(st.toy_equivalence(40, score_layout=st.wrong_score_layout)[0])
+        self.assertFalse(st.toy_equivalence(40, decode_layout=st.wrong_decode_layout)[1])
+
+    def test_float32_evaluation_path(self):
+        import ast
+
+        tree = ast.parse((Path(REPO) / "work3" / "mix_gpu.py").read_text(encoding="utf-8"))
+        functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+
+        def names(name):
+            return {node.attr if isinstance(node, ast.Attribute) else node.id
+                    for node in ast.walk(functions[name]) if isinstance(node, (ast.Attribute, ast.Name))}
+
+        def calls(name, callee):
+            return [node for node in ast.walk(functions[name]) if isinstance(node, ast.Call) and
+                    getattr(node.func, "id", getattr(node.func, "attr", None)) == callee]
+
+        for name in ("score_many", "decode_many", "eval_probe"):
+            self.assertNotIn("autocast", names(name), name)
+            self.assertIn("require_float32", names(name), name)
+        for name in ("run_update", "train_probe", "check_logprobs"):
+            self.assertIn("autocast", names(name), name)
+        self.assertTrue(any(keyword.arg == "evaluate" for call in calls("model_for", "load_model")
+                            for keyword in call.keywords))
+        self.assertTrue(any(keyword.arg == "evaluate" for call in calls("job_rehearse", "load_model")
+                            for keyword in call.keywords))
+        self.assertTrue(calls("job_cap", "float"))
+        self.assertEqual(mix_core.REVISION, "r1")
+
+
 class Slots(Base):
     def test_linked_failure_stops_every_job(self):
         ctx = self.context()

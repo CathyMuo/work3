@@ -39,7 +39,7 @@ from work3.mv_core import (EXIT_INPUTS, EXIT_INVALID, EXIT_OK, EXIT_REFUSED, EXI
                            Refused, StageFailed, Stages, ascii_json, ascii_lines, code_fingerprint, disk_free,
                            json_lines, read_chunk, read_json, run_root, sha256_bytes, sha256_file, stop_processes,
                            utc_now, write_bundle, write_bytes, write_failure, write_json)
-from work3.mix_core import PROTOCOL, TRAIN_DATASETS
+from work3.mix_core import PROTOCOL, REVISION, TRAIN_DATASETS
 from work3.sel_diag import StallWatch, repo_head
 
 EXIT_FULL_LOAD, EXIT_WAIT = 5, 6
@@ -1417,9 +1417,15 @@ def stage_score(ctx, env):
     diffs = [abs(a - b) for a, b in zip(v5["s_batched"], v5["s_single"])]
     ok = len(v5["batched"]) == len(v5["single"]) == sizes.v5 and agree >= sizes.v5_agree and \
         len(diffs) == len(v5_rows) and all(value <= sizes.v5_tolerance for value in diffs)
+    largest = sorted(range(len(diffs)), key=lambda index: -diffs[index])[:5]
     validity_part(ctx, "V5", {"pass": bool(ok), "questions": len(v5["batched"]), "agree": agree,
                               "needed": sizes.v5_agree, "scored": len(diffs),
-                              "max_abs_s_diff": max(diffs) if diffs else None, "tolerance": sizes.v5_tolerance})
+                              "max_abs_s_diff": max(diffs) if diffs else None, "tolerance": sizes.v5_tolerance,
+                              "differ_at": [index for index, (a, b) in enumerate(zip(v5["batched"], v5["single"]))
+                                            if a != b][:20],
+                              "over_tolerance": sum(1 for value in diffs if value > sizes.v5_tolerance),
+                              "largest_s_diffs": [[index, diffs[index]] for index in largest],
+                              "revision": v5.get("revision"), "dtype": v5.get("dtype")})
     return ["score/targets.jsonl", "score/targets_summary.json", "score/base_devn.json", "score/score_gpu.json",
             "validity/V5.json"], None
 
@@ -2009,7 +2015,7 @@ def execute(run_id, args, env=None, sizes=None, resume=False, root=None, until="
     started = time.time()
     ctx = Context(run_id, directory, args, sizes, fingerprint, head, code_files)
     if not resume:
-        write_json(directory / "inputs.json", {"protocol": PROTOCOL, "run": run_id, "head": head,
+        write_json(directory / "inputs.json", {"protocol": PROTOCOL, "revision": REVISION, "run": run_id, "head": head,
                                                "fingerprint": fingerprint, "code_files": code_files,
                                                "created_utc": utc_now(), "environment": env.name, "args": args,
                                                "sizes": asdict(sizes)})
@@ -2223,7 +2229,8 @@ def preflight(namespace, env=None, sizes=None, root=None):
     started = time.time()
     fingerprint, _ = code_fingerprint(files=CODE_FILES)
     args = build_args(namespace)
-    result = {"protocol": PROTOCOL, "head": repo_head(), "code_fingerprint": fingerprint, "created_utc": utc_now()}
+    result = {"protocol": PROTOCOL, "revision": REVISION, "head": repo_head(), "code_fingerprint": fingerprint,
+              "created_utc": utc_now()}
 
     def part(name, function):
         try:

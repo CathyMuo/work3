@@ -510,6 +510,34 @@ class FullLoad(unittest.TestCase):
         self.assertFalse(mix_core.f3({"0": [95] * 80 + [0] * 20, "1": [95] * 80 + [0] * 20})[0])
 
 
+class BatchLayouts(unittest.TestCase):
+    """2.8, 2.10, V5: the layouts the GPU code builds its batches from."""
+
+    def test_score_layout(self):
+        tokens, picks, counts = mix_core.score_layout([([7, 8, 9, 4], 2), ([3, 4], 1)], 0)
+        self.assertEqual(tokens, [[7, 8, 9, 4], [3, 4, 0, 0]])
+        self.assertEqual(picks, [(0, 2), (0, 3), (1, 1)])
+        self.assertEqual(counts, [2, 1])
+        alone, picks_alone, _ = mix_core.score_layout([([3, 4], 1)], 0)
+        self.assertEqual((alone, picks_alone), ([[3, 4]], [(0, 1)]))
+
+    def test_decode_layout(self):
+        tokens, mask, positions = mix_core.decode_layout([[5, 6, 7], [8]], 0)
+        self.assertEqual(tokens, [[5, 6, 7], [0, 0, 8]])
+        self.assertEqual(mask, [[1, 1, 1], [0, 0, 1]])
+        self.assertEqual(positions, [[0, 1, 2], [0, 0, 0]])
+        alone = mix_core.decode_layout([[8]], 0)
+        self.assertEqual(alone, ([[8]], [[1]], [[0]]))
+        for row, ids in enumerate([[5, 6, 7], [8]]):
+            real = [position for position, flag in zip(positions[row], mask[row]) if flag]
+            self.assertEqual(real, list(range(len(ids))))
+
+    def test_greedy_collect(self):
+        generated = [[], [1], []]
+        kept = mix_core.greedy_collect([4, 9, 2], [False, True, False], 4, generated)
+        self.assertEqual((kept, generated), (1, [[], [1], [2]]))
+
+
 class Validity(unittest.TestCase):
     def test_v6(self):
         good = {"updates": 4, "losses": [3.0, 2.0, 1.5, 1.0], "v6_window": 2}

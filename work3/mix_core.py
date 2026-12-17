@@ -20,6 +20,9 @@ from work3 import mix_text
 from work3.rspo_text import classify_answers, item_key
 
 PROTOCOL = "mixread_v2"
+# Implementation revision under the same frozen protocol. r1: scoring and decoding compute in float32 (the frozen
+# bfloat16 base weights upcast exactly), so that batched and one-by-one evaluation agree within V5 (2.11).
+REVISION = "r1"
 PILOT_SEED = 1216
 MAIN_SEEDS = (17, 29, 43)
 BOOT_SEED = 121600
@@ -774,6 +777,44 @@ def decide(states):
     if states.get("narrow"):
         return "MIX_NARROW", 8
     return "MIX_STOP", 9
+
+
+# ----------------------------------------------------------------------------- batch layouts (2.8, 2.10, V5)
+
+def score_layout(rows, pad_id):
+    """The batch of one scoring forward (2.8): rows = [(prompt ids + target ids, number of target tokens)]. Right
+    padding to the longest row and no attention mask: attention is causal, so a real token never sees the pads that
+    follow it, and every row keeps the positions 0 .. len - 1 it has alone. picks = the (row, column) of every target
+    token, read from the output at column - 1. Returns (tokens, picks, counts)."""
+    width = max(len(ids) for ids, _ in rows)
+    tokens = [list(ids) + [pad_id] * (width - len(ids)) for ids, _ in rows]
+    picks = [(row, column) for row, (ids, count) in enumerate(rows) for column in range(len(ids) - count, len(ids))]
+    return tokens, picks, [count for _, count in rows]
+
+
+def decode_layout(prompts, pad_id):
+    """The prefill of one batched greedy decoding (2.10): left padding to the longest prompt, mask 1 on the real
+    tokens only, positions counted over the real tokens (a pad has position 0 and is never attended), so the last
+    column holds every row's last prompt token at the position it has alone. Returns (tokens, mask, positions)."""
+    width = max(len(ids) for ids in prompts)
+    tokens, mask, positions = [], [], []
+    for ids in prompts:
+        pad = width - len(ids)
+        tokens.append([pad_id] * pad + list(ids))
+        mask.append([0] * pad + [1] * len(ids))
+        positions.append([0] * pad + list(range(len(ids))))
+    return tokens, mask, positions
+
+
+def greedy_collect(values, finished, stop_id, generated):
+    """One step of batched greedy decoding (2.10): values = this step's argmax of every row, finished = rows that
+    stopped before it; an unfinished row keeps its token unless it is the stop token. Returns the tokens kept."""
+    kept = 0
+    for row, value in enumerate(values):
+        if not finished[row] and value != stop_id:
+            generated[row].append(value)
+            kept += 1
+    return kept
 
 
 # ----------------------------------------------------------------------------- full load (2.13)

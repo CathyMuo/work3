@@ -22,7 +22,7 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from work3 import mix_core, mix_run, mix_text
+from work3 import mix_core, mix_gpu, mix_run, mix_text
 from work3.mv_core import Refused, json_lines, read_json, write_chunk, write_json
 from work3.rspo_text import item_key, question_key
 
@@ -470,7 +470,8 @@ def fake_v5(env, plan, k, begin, end):
     single = list(batched) if env.world.v5_same else [answer + " x" for answer in batched]
     s = [fake_s(plan, p, t) for p, t in plan["rows"]]
     write_json(Path(plan["out"]), {"prompts": plan["prompts"], "batched": batched, "single": single,
-                                   "rows": plan["rows"], "s_batched": s, "s_single": list(s)})
+                                   "rows": plan["rows"], "s_batched": s, "s_single": list(s),
+                                   "revision": mix_core.REVISION, "dtype": "fake float32"})
     return {"prompts": len(batched)}
 
 
@@ -648,6 +649,11 @@ def scenario_invalid(root, check):
     check("V5: batched and single decoding differ -> INVALID, exit 1", line["verdict"] == "INVALID" and code == 1,
           line.get("reason"))
     text = bundle_text(directory)
+    v5 = read_json(directory / "validity" / "V5.json")
+    check("V5: the record names the differing rows, the largest s differences and the precision",
+          v5["differ_at"] == list(range(min(20, v5["questions"]))) and
+          len(v5["largest_s_diffs"]) == min(5, v5["scored"]) and v5["over_tolerance"] == 0 and
+          v5["revision"] == mix_core.REVISION and v5["dtype"] == "fake float32", v5)
     check("INVALID: no pilot, main or attribution reading in the bundle",
           "validity.json" in text and not any(name in text for name in ("pilot.json", "main.json",
                                                                          "attribution.json")))
@@ -832,10 +838,159 @@ def scenario_numpy(check):
           mix_gpu.neighbors(keys, vectors, 6) == mix_core.neighbors_exact(keys, vectors, 6))
 
 
+# ----------------------------------------------------------------------------- V5 on a toy model (2.8, 2.10, 2.11)
+
+class ToyModel:
+    """A one-layer causal attention model in plain float arithmetic: an embedding of (token, position), dot-product
+    attention over the visible keys (those before the query whose mask is 1), a linear output over a small
+    vocabulary. It reads tokens, masks and positions as the GPU code passes them to the model, and every row is
+    computed in the same order whatever else is in its batch, so the batch layouts of mix_core must give batched
+    results equal bit for bit to the one-by-one results."""
+
+    def __init__(self, vocab=13, dim=6):
+        self.vocab, self.dim = vocab, dim
+
+    def embed(self, token, position):
+        return [math.sin(0.37 * token + 0.11 * position * (d + 1) + 0.5 * d) for d in range(self.dim)]
+
+    def attend(self, keys, query):
+        scores = [sum(a * b for a, b in zip(query, key)) / math.sqrt(self.dim) for key in keys]
+        top = max(scores)
+        weights = [math.exp(score - top) for score in scores]
+        total = sum(weights)
+        return [query[d] + sum(w * key[d] for w, key in zip(weights, keys)) / total for d in range(self.dim)]
+
+    def logits(self, hidden):
+        return [3.0 * sum(hidden[d] * math.cos(0.29 * v * (d + 1) + 0.7 * d) for d in range(self.dim))
+                for v in range(self.vocab)]
+
+
+def log_softmax(values):
+    top = max(values)
+    total = math.log(sum(math.exp(value - top) for value in values)) + top
+    return [value - total for value in values]
+
+
+def toy_scores(model, rows, pad_id, layout=mix_core.score_layout):
+    """pass_scores on the toy model: no mask (causal), positions = column, the targets read at column - 1."""
+    tokens, picks, counts = layout(rows, pad_id)
+    totals = [0.0] * len(rows)
+    for row, column in picks:
+        keys = [model.embed(token, position) for position, token in enumerate(tokens[row][:column])]
+        hidden = model.attend(keys, keys[-1])
+        totals[row] += log_softmax(model.logits(hidden))[tokens[row][column]]
+    return [total / count for total, count in zip(totals, counts)]
+
+
+def toy_greedy(model, prompts, stop_id, pad_id, max_new, layout=mix_core.decode_layout):
+    """greedy_batch on the toy model: the prefill keys of every row (mask 0 never attended), then one step at a time
+    with the cache, done rows fed the pad as greedy_batch does."""
+    tokens, mask, positions = layout(prompts, pad_id)
+    n = len(prompts)
+    caches = [[(model.embed(token, position), flag) for token, position, flag in zip(tokens[row], positions[row],
+                                                                                    mask[row])] for row in range(n)]
+
+    def step_logits(cache):
+        keys = [vector for vector, flag in cache if flag]
+        return model.logits(model.attend(keys, cache[-1][0]))
+
+    logits = [step_logits(cache) for cache in caches]
+    done, generated, last, made = [False] * n, [[] for _ in range(n)], [row[-1] for row in positions], 0
+    for step in range(max_new):
+        values = [max(range(len(row)), key=lambda index, row=row: (row[index], -index)) for row in logits]
+        made += mix_core.greedy_collect(values, done, stop_id, generated)
+        done = [flag or value == stop_id for flag, value in zip(done, values)]
+        if all(done) or step == max_new - 1:
+            break
+        for row in range(n):
+            last[row] += 1
+            caches[row].append((model.embed(pad_id if done[row] else values[row], last[row]), 1))
+            logits[row] = step_logits(caches[row])
+    return generated, made
+
+
+def toy_cases(seed=1217, count=24):
+    """Prompts of different lengths and (prompt + target, target length) rows, with pad 0 and stop 5."""
+    import random
+
+    rng = random.Random(seed)
+    prompts = [[rng.randrange(1, 13) for _ in range(rng.randrange(1, 10))] for _ in range(count)]
+    rows = [(prompt + [rng.randrange(1, 13) for _ in range(width)], width)
+            for prompt, width in zip(prompts, [rng.randrange(1, 4) for _ in range(count)])]
+    return prompts, rows
+
+
+def toy_equivalence(cap=40, score_layout=mix_core.score_layout, decode_layout=mix_core.decode_layout, seed=1217):
+    """V5 on the toy model: batched under `cap` (mix_gpu.length_batches, as score_many and decode_many batch)
+    against one by one. Returns (scores equal, predictions equal, rows that differ)."""
+    model, pad, stop = ToyModel(), 0, 5
+    prompts, rows = toy_cases(seed)
+    batched_s = [None] * len(rows)
+    for batch in mix_gpu.length_batches([len(ids) for ids, _ in rows], cap):
+        for index, value in zip(batch, toy_scores(model, [rows[i] for i in batch], pad, score_layout)):
+            batched_s[index] = value
+    single_s = [toy_scores(model, [row], pad, score_layout)[0] for row in rows]
+    batched_p = [None] * len(prompts)
+    for batch in mix_gpu.length_batches([len(ids) for ids in prompts], cap, 4):
+        found, _ = toy_greedy(model, [prompts[i] for i in batch], stop, pad, 4, decode_layout)
+        for index, value in zip(batch, found):
+            batched_p[index] = value
+    single_p = [toy_greedy(model, [ids], stop, pad, 4, decode_layout)[0][0] for ids in prompts]
+    differ = {"s": [i for i, (a, b) in enumerate(zip(batched_s, single_s)) if a != b],
+              "pred": [i for i, (a, b) in enumerate(zip(batched_p, single_p)) if a != b]}
+    return not differ["s"], not differ["pred"], differ
+
+
+def wrong_decode_layout(prompts, pad_id):
+    """A broken variant for the checks: left padding with positions over the padded width."""
+    tokens, mask, _ = mix_core.decode_layout(prompts, pad_id)
+    return tokens, mask, [list(range(len(row))) for row in tokens]
+
+
+def wrong_score_layout(rows, pad_id):
+    """A broken variant for the checks: left padding without a mask (the pads are attended)."""
+    width = max(len(ids) for ids, _ in rows)
+    tokens = [[pad_id] * (width - len(ids)) + list(ids) for ids, _ in rows]
+    picks = [(row, column) for row, (ids, count) in enumerate(rows) for column in range(width - count, width)]
+    return tokens, picks, [count for _, count in rows]
+
+
+def scenario_v5(root, check):
+    """V5 (2.11): the batch layouts against one-by-one runs on the toy model; then the recovery of #V5 on the fake
+    world: run1 stops at cap, run2 takes over its prep and fails V5 (INVALID at M_SCORE), run3 takes over run2's prep,
+    scores again and reaches a verdict."""
+    for cap in (12, 40, 1 << 20):
+        s_ok, p_ok, differ = toy_equivalence(cap)
+        check(f"toy model, cap {cap}: batched scores and greedy predictions equal one by one, bit for bit",
+              s_ok and p_ok, differ)
+    s_ok, _p, differ = toy_equivalence(40, score_layout=wrong_score_layout)
+    check("toy model: a wrong scoring layout (left padding, no mask) is caught", not s_ok, differ)
+    _s, p_ok, differ = toy_equivalence(40, decode_layout=wrong_decode_layout)
+    check("toy model: a wrong decoding layout (positions over the padded width) is caught", not p_ok, differ)
+    place = Path(root) / "chain"
+    line, code = run(FakeEnv(World(no_fit=True)), place)
+    check("chain run1: FULL_LOAD_FAIL at M_CAP", line["verdict"] == "FULL_LOAD_FAIL" and code == 5, line.get("reason"))
+    line, code = run(FakeEnv(World(v5_same=False)), place, "mixread-run2",
+                     dict(ARGS, reuse_run="mixread-run1", reuse=["prep"]))
+    check("chain run2: prep taken over from run1, V5 fails -> INVALID at M_SCORE, exit 1",
+          line["verdict"] == "INVALID" and code == 1 and "V5" in str(line.get("reason")), line.get("reason"))
+    env3 = FakeEnv(World())
+    line, code = run(env3, place, "mixread-run3", dict(ARGS, reuse_run="mixread-run2", reuse=["prep"]))
+    validity = read_json(place / "mixread-run3" / "validity.json") if (place / "mixread-run3" /
+                                                                        "validity.json").is_file() else {}
+    check("chain run3: prep taken over from run2 (itself taken over), score and V5 run again, MIX_MAIN",
+          line["verdict"] == "MIX_MAIN" and code == 0 and
+          (place / "mixread-run3" / "prep" / "REUSED.json").is_file() and
+          not any(job.startswith("retrieve-") for job in env3.launches) and "v5" in env3.launches and
+          validity.get("checks", {}).get("V5", {}).get("pass") is True, line.get("reason"))
+    check("chain: run2's INVALID stays recorded", read_json(place / "mixread-run2" / "verdict.json")["verdict"] ==
+          "INVALID")
+
+
 SCENARIOS = (("main", scenario_main), ("rows", scenario_rows), ("untestable", scenario_untestable),
              ("invalid", scenario_invalid), ("pilot_stop", scenario_pilot_stop), ("full_load", scenario_full_load),
              ("resume", scenario_resume), ("refusals", scenario_refusals), ("wait", scenario_wait),
-             ("gpus", scenario_gpus))
+             ("gpus", scenario_gpus), ("v5", scenario_v5))
 
 
 def run_selftest(out, keep=False):

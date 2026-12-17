@@ -12,6 +12,11 @@ one visible GPU and its memory share (0.92 / k of the card, set before the first
   rehearse   2.13: the full-load rehearsal of one slot
 The CPU helpers (passage visible parts, prompt tokenisation, the nearest neighbours of 2.6) run in the orchestrator's
 process. torch, transformers, safetensors and numpy are imported inside functions only.
+
+Precision (revision r1): training runs the frozen bfloat16 base under bfloat16 autocast (2.9). Scoring, decoding, V5
+and the evaluation side of the capacity probe and the rehearsal run the same weights upcast exactly to float32,
+without autocast and without TF32: in bfloat16 the output of a row depended on the shape of its batch (other kernels
+and reduction orders, rounded to bfloat16 logits) by more than V5 allows.
 """
 
 import argparse
@@ -235,21 +240,33 @@ def setup(plan):
     import torch
 
     torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
     fraction = plan.get("memory_fraction")
     if fraction:
         torch.cuda.set_per_process_memory_fraction(float(fraction), 0)
     return torch
 
 
-def load_model(plan):
+def load_model(plan, evaluate=False):
+    """The frozen base in bfloat16 (2.9). evaluate: the same weights upcast exactly to float32 (converted one tensor
+    at a time on the card), for scoring and decoding without autocast (revision r1)."""
     import torch
     from transformers import AutoModelForCausalLM
 
     model = AutoModelForCausalLM.from_pretrained(plan["model"], local_files_only=True, torch_dtype=torch.bfloat16,
                                                  attn_implementation="sdpa").to("cuda")
+    if evaluate:
+        model.float()
     model.requires_grad_(False)
     model.config.use_cache = False
     return model
+
+
+def require_float32(model):
+    """Scoring and decoding run on the float32 evaluation model only (revision r1; V5)."""
+    dtype = model.get_input_embeddings().weight.dtype
+    if str(dtype) != "torch.float32":
+        raise RuntimeError(f"scoring and decoding need the float32 evaluation model, found {dtype}")
 
 
 def attach(model, seed, rank=mix_core.LORA_RANK, alpha=mix_core.LORA_ALPHA):
@@ -309,30 +326,22 @@ def load_lora(model, path):
 # ----------------------------------------------------------------------------- scoring (2.8)
 
 def pass_scores(model, rows, pad_id):
-    """s of every row [(prompt ids + target ids, number of target tokens)] in one forward: right padding without an
-    attention mask (causal: a real token never sees a pad), the output layer at the target positions only, the mean
-    log-probability of each row's target tokens (float32)."""
+    """s of every row [(prompt ids + target ids, number of target tokens)] in one forward (mix_core.score_layout:
+    right padding without an attention mask), the output layer at the target positions only, the mean
+    log-probability of each row's target tokens (float32). The caller sets the precision: bfloat16 autocast in
+    training, the float32 evaluation model in scoring."""
     import torch
 
-    width = max(len(ids) for ids, _ in rows)
     device = "cuda"
-    tokens = torch.full((len(rows), width), pad_id, dtype=torch.long)
-    row_index, col_index, segment = [], [], []
-    for row, (ids, count) in enumerate(rows):
-        tokens[row, :len(ids)] = torch.tensor(ids, dtype=torch.long)
-        row_index += [row] * count
-        col_index += list(range(len(ids) - count, len(ids)))
-        segment += [row] * count
-    tokens = tokens.to(device)
+    layout, picks, counts = mix_core.score_layout(rows, pad_id)
+    tokens = torch.tensor(layout, dtype=torch.long, device=device)
+    rows_t = torch.tensor([row for row, _ in picks], dtype=torch.long, device=device)
+    cols_t = torch.tensor([column for _, column in picks], dtype=torch.long, device=device)
     hidden = model.model(input_ids=tokens, use_cache=False).last_hidden_state
-    rows_t = torch.tensor(row_index, device=device)
-    cols_t = torch.tensor(col_index, device=device)
     logits = model.lm_head(hidden[rows_t, cols_t - 1]).float()
     picked = torch.log_softmax(logits, dim=-1).gather(1, tokens[rows_t, cols_t].unsqueeze(1)).squeeze(1)
-    seg = torch.tensor(segment, device=device)
-    totals = torch.zeros(len(rows), dtype=torch.float32, device=device).index_add(0, seg, picked)
-    counts = torch.tensor([count for _, count in rows], dtype=torch.float32, device=device)
-    return totals / counts
+    totals = torch.zeros(len(rows), dtype=torch.float32, device=device).index_add(0, rows_t, picked)
+    return totals / torch.tensor(counts, dtype=torch.float32, device=device)
 
 
 def length_batches(lengths, cap, extra=0):
@@ -353,10 +362,11 @@ def length_batches(lengths, cap, extra=0):
 
 
 def score_many(model, sequences, cap, pad_id, log=None, fallbacks=None):
-    """s for [(ids, target count)] in length-sorted batches under `cap`; an out-of-memory batch is redone with half
-    the cap (recorded)."""
+    """s for [(ids, target count)] in length-sorted batches under `cap` on the float32 evaluation model (no
+    autocast); an out-of-memory batch is redone with half the cap (recorded)."""
     import torch
 
+    require_float32(model)
     out = [None] * len(sequences)
     pending = [length_batches([len(ids) for ids, _ in sequences], cap)]
     current_cap = cap
@@ -365,7 +375,7 @@ def score_many(model, sequences, cap, pad_id, log=None, fallbacks=None):
         for position, batch in enumerate(batches):
             failed = None
             try:
-                with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
+                with torch.inference_mode():
                     values = pass_scores(model, [sequences[index] for index in batch], pad_id).tolist()
             except torch.cuda.OutOfMemoryError as error:
                 failed = str(error)[:200]
@@ -391,19 +401,16 @@ def score_many(model, sequences, cap, pad_id, log=None, fallbacks=None):
 # ----------------------------------------------------------------------------- greedy decoding (2.10)
 
 def greedy_batch(model, prompts, stop_id, pad_id, max_new=mix_core.MAX_NEW_TOKENS):
-    """Batched greedy decoding with a key-value cache: left padding, explicit positions, the output layer on the
-    last position only; each row stops at <|im_end|> (at most 64 new tokens). Returns ([new ids without the stop
-    token], generated token count)."""
+    """Batched greedy decoding with a key-value cache: left padding, mask and positions of mix_core.decode_layout,
+    the output layer on the last position only; each row stops at <|im_end|> (at most 64 new tokens). Returns ([new
+    ids without the stop token], generated token count)."""
     import torch
 
-    n, width = len(prompts), max(len(ids) for ids in prompts)
-    tokens = torch.full((n, width), pad_id, dtype=torch.long)
-    mask = torch.zeros((n, width), dtype=torch.long)
-    for row, ids in enumerate(prompts):
-        tokens[row, width - len(ids):] = torch.tensor(ids, dtype=torch.long)
-        mask[row, width - len(ids):] = 1
-    tokens, mask = tokens.to("cuda"), mask.to("cuda")
-    positions = (mask.cumsum(-1) - 1).clamp(min=0)
+    n = len(prompts)
+    layout, mask_rows, position_rows = mix_core.decode_layout(prompts, pad_id)
+    tokens = torch.tensor(layout, dtype=torch.long, device="cuda")
+    mask = torch.tensor(mask_rows, dtype=torch.long, device="cuda")
+    positions = torch.tensor(position_rows, dtype=torch.long, device="cuda")
     out = model.model(input_ids=tokens, attention_mask=mask, position_ids=positions, use_cache=True)
     cache = out.past_key_values
     logits = model.lm_head(out.last_hidden_state[:, -1]).float()
@@ -413,14 +420,7 @@ def greedy_batch(model, prompts, stop_id, pad_id, max_new=mix_core.MAX_NEW_TOKEN
     made = 0
     for step in range(max_new):
         nxt = logits.argmax(dim=-1)
-        values = nxt.tolist()
-        finished = done.tolist()
-        for row in range(n):
-            if not finished[row]:
-                if values[row] == stop_id:
-                    continue
-                generated[row].append(values[row])
-                made += 1
+        made += mix_core.greedy_collect(nxt.tolist(), done.tolist(), stop_id, generated)
         done = done | (nxt == stop_id)
         if bool(done.all()) or step == max_new - 1:
             break
@@ -436,9 +436,11 @@ def greedy_batch(model, prompts, stop_id, pad_id, max_new=mix_core.MAX_NEW_TOKEN
 
 def decode_many(model, tokenizer, prompts, cap, stop_id, pad_id, log=None, fallbacks=None):
     """Predictions (2.10) for prompt id lists, in length-sorted batches under `cap` padded tokens (prompt + 64 new
-    tokens); an out-of-memory batch is redone with half the cap. Returns [(prediction, generated tokens)]."""
+    tokens), on the float32 evaluation model (no autocast); an out-of-memory batch is redone with half the cap.
+    Returns [(prediction, generated tokens)]."""
     import torch
 
+    require_float32(model)
     out = [None] * len(prompts)
     pending = [length_batches([len(ids) for ids in prompts], cap, mix_core.MAX_NEW_TOKENS)]
     current_cap = cap
@@ -447,7 +449,7 @@ def decode_many(model, tokenizer, prompts, cap, stop_id, pad_id, log=None, fallb
         for position, batch in enumerate(batches):
             failed = None
             try:
-                with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
+                with torch.inference_mode():
                     ids, made = greedy_batch(model, [prompts[index] for index in batch], stop_id, pad_id)
             except torch.cuda.OutOfMemoryError as error:
                 failed = str(error)[:200]
@@ -481,8 +483,9 @@ def special_ids(tokenizer):
 # ----------------------------------------------------------------------------- jobs: score, decode, v5
 
 def model_for(plan):
+    """The float32 evaluation model (revision r1) with the plan's LoRA, if any."""
     torch = setup(plan)
-    model = load_model(plan)
+    model = load_model(plan, evaluate=True)
     wrapped = load_lora(model, plan["lora"]) if plan.get("lora") else None
     model.eval()
     return torch, model, wrapped
@@ -537,7 +540,8 @@ def job_v5(plan):
     s_single = [score_many(model, [sequence], 1 << 40, pad)[0] for sequence in sequences]
     result = {"prompts": plan["prompts"], "batched": [pred for pred, _ in batched],
               "single": [pred for pred, _ in single], "rows": plan["rows"], "s_batched": s_batched,
-              "s_single": s_single}
+              "s_single": s_single, "revision": mix_core.REVISION,
+              "dtype": str(model.get_input_embeddings().weight.dtype)}
     write_json_atomic(plan["out"], result)
     return {"prompts": len(prompts), "rows": len(sequences)}
 
@@ -806,9 +810,11 @@ def train_probe(model, sequences, cap, pad_id, passes, optimizer=None, params=No
 
 
 def eval_probe(model, tokenizer, prompts, cap, stop, pad, batches, log=None, until=None):
-    """Greedy decoding of `batches` full batches under `cap` (or until `until`); (tokens, seconds, out of memory)."""
+    """Greedy decoding of `batches` full batches under `cap` (or until `until`) on the float32 evaluation model, as
+    the evaluation jobs decode; (tokens, seconds, out of memory)."""
     import torch
 
+    require_float32(model)
     torch.cuda.synchronize()
     started, tokens, position, done, oom = time.time(), 0, 0, 0, False
     try:
@@ -823,7 +829,7 @@ def eval_probe(model, tokenizer, prompts, cap, stop, pad, batches, log=None, unt
                 position += 1
                 if len(rows) >= len(prompts):
                     break
-            with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
+            with torch.inference_mode():
                 _ids, made = greedy_batch(model, rows, stop, pad)
             count = sum(len(ids) for ids in rows) + made
             tokens += count
@@ -884,6 +890,10 @@ def job_cap(plan):
     for cap in mix_core.refine_caps(coarse):
         if measure("train", cap):
             break
+    for param in model.parameters():
+        param.grad = None
+    torch.cuda.empty_cache()
+    model.float()  # the evaluation candidates run on the float32 evaluation model, as the evaluation jobs (r1)
     for cap in mix_core.EVAL_CAPS:
         if measure("eval", cap):
             break
@@ -898,7 +908,7 @@ def job_rehearse(plan):
     store = Store(plan["store"])
     tokenizer = load_tokenizer(plan["model"])
     stop, pad = special_ids(tokenizer)
-    model = load_model(plan)
+    model = load_model(plan, evaluate=plan["mode"] != "train")
     wrapped = attach(model, plan["lora_seed"])
     log = TokenLog(plan["tokens"])
     barrier = Barrier(plan["barrier"], plan["rank"], plan["size"])
