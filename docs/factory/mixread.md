@@ -2,7 +2,7 @@
 
 协议：[research/protocols/mixread_v2.md](../../research/protocols/mixread_v2.md)（在 [mixread_v1.md](../../research/protocols/mixread_v1.md) 的基础上只改资源读数的用法）。入口：`scripts/run_mixread.sh`（模块 `work3.mix_run`）。
 
-> - 代码提交 `<待填>`，代码指纹 `<待填>`（49 个文件，`preflight` 与每次运行都会写出）。
+> - 代码提交 `8772482`，代码指纹 `07416aea16c387ae4efb988918a7f288ec843f54730312181bfd5872c34eb859`（49 个文件，`preflight` 与每次运行都会写出）。
 > - 协议随本指南所在的提交推送公开 `main` 时冻结。以公开 `main` 上的版本为准。
 > - **显卡利用率、已用显存、功率与吞吐都只报告，不是停止条件。** 它们写进 `gpu_usage.json`、`throughput.json` 与回传，不阻止进入下一阶段，也不产生任何判定。停不停只看研究判定（第七节）。
 > - 与 v1 的差别：F2、F3 只报告；`FULL_LOAD_FAIL` 只剩「F1 找不到任何能运行的配置」一种情形（每个 k 下每个候选都显存不足）；选 k 的规则、试点的进程数、题集、各臂、损失、门槛与判定表都不变。
@@ -44,7 +44,7 @@
 
 ```
 git fetch origin refs/heads/main && git merge --ff-only FETCH_HEAD
-git rev-parse HEAD                 # 应等于本指南所在的提交（代码提交 <待填> 加本指南）
+git rev-parse HEAD                 # 应等于本指南所在的提交（代码提交 8772482 加本指南）
 export MV_PYTHON=<推理环境的 python>
 export WIKI_RSI_ROOT="$PWD/outputs/wiki_rsi"
 "$MV_PYTHON" -m unittest discover -s tests -p 'test_mix_*.py'
