@@ -1,11 +1,12 @@
-"""mixread_v1: the pure-standard-library core (protocol sections 2.1-2.3, 2.5-2.18).
+"""mixread_v2: the pure-standard-library core (protocol sections 2.1-2.3, 2.5-2.18).
 
 Keys and seeds, the question sets, the pair mining and the packs, the data order and the updates of every arm, the
 pair terms (written once for any number type: Python floats in the tests, torch tensors on the GPU), the statistics,
 the bootstrap lower bounds, the stop lines, the gates, the decision table, the full-load readings F1-F3 and the job
 queue. Nothing here touches a GPU, a file or the network; the text rules are in mix_text.
 
-Frozen protocol: research/protocols/mixread_v1.md.
+Frozen protocol: research/protocols/mixread_v2.md (mixread_v1 with the full-load readings F2 and F3 reported
+only; the keys keep the prefix mixread_v1, so sets, pairs, seeds and orders are those of v1).
 """
 
 import hashlib
@@ -18,7 +19,7 @@ from types import SimpleNamespace
 from work3 import mix_text
 from work3.rspo_text import classify_answers, item_key
 
-PROTOCOL = "mixread_v1"
+PROTOCOL = "mixread_v2"
 PILOT_SEED = 1216
 MAIN_SEEDS = (17, 29, 43)
 BOOT_SEED = 121600
@@ -920,7 +921,8 @@ def steady(samples, tokens, begin, end, underslot=None):
 
 def f2(cards, kind, reference):
     """F2 for one segment: cards = {card: steady readings}; kind = train or eval; reference = {"power": {card: W},
-    "tps": {card: tokens/s}} (the capacity steady state and the capacity measurement). Returns (pass, per card)."""
+    "tps": {card: tokens/s}} (the capacity steady state and the capacity measurement). Returns (every line met, per
+    card). v2: reported only, never a stop (2.13)."""
     readings = {card: value for card, value in cards.items() if value is not None}
     if not readings:
         return False, {}
@@ -936,14 +938,14 @@ def f2(cards, kind, reference):
         ref_tps = (reference.get("tps") or {}).get(card)
         checks["tps_vs_mean"] = value["tps"] >= 0.85 * mean_tps
         checks["tps_vs_capacity"] = ref_tps is not None and value["tps"] >= 0.9 * ref_tps
-        out[card] = {**value, "checks": checks, "pass": all(checks.values())}
-        ok = ok and out[card]["pass"]
+        out[card] = {**value, "checks": checks, "lines_met": all(checks.values())}
+        ok = ok and out[card]["lines_met"]
     return ok, out
 
 
 def f3(cards):
     """F3: cards = {card: [utilisation samples of the segment]}; the share below 10% is at most 15% over the four
-    cards and at most 25% on every card."""
+    cards and at most 25% on every card. v2: reported only, never a stop (2.13)."""
     low = {card: sum(1 for value in values if value < 10) for card, values in cards.items()}
     total = {card: len(values) for card, values in cards.items()}
     all_low, all_total = sum(low.values()), sum(total.values())

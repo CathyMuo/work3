@@ -1,4 +1,4 @@
-"""mixread_v1: the text rules (mix_text) against the frozen protocol, sections 2.4, 2.5, 2.6 and 2.10."""
+"""mixread_v2: the text rules (mix_text) against the frozen protocol, sections 2.4, 2.5, 2.6 and 2.10."""
 
 import unittest
 

@@ -1,4 +1,4 @@
-"""mixread_v1: everything that needs torch, transformers or numpy (protocol sections 2.4, 2.6, 2.8-2.10, 2.13).
+"""mixread_v2: everything that needs torch, transformers or numpy (protocol sections 2.4, 2.6, 2.8-2.10, 2.13).
 
 One job per operating-system process, started by the orchestrator as `python -m work3.mix_gpu job --plan P` with
 one visible GPU and its memory share (0.92 / k of the card, set before the first allocation). Job kinds:

@@ -1,4 +1,4 @@
-"""mixread_v1: the orchestrator (mix_run) on the fake environment of mix_selftest: slots, full-load readings, V2,
+"""mixread_v2: the orchestrator (mix_run) on the fake environment of mix_selftest: slots, full-load readings, V2,
 run names, reuse, resume and one chain end to end."""
 
 import argparse
@@ -82,7 +82,7 @@ class Samples(Base):
         return {"cards": ["0"], "names": {"0": "0"}, "queued": queued, "slots": slots, "k": slots,
                 "jobs": jobs, "idle": list(idle)}
 
-    def test_phase_readings_judge_full_starts_only(self):
+    def test_phase_readings_summarise_full_starts(self):
         ctx = self.context()
         rows = [(st.CLOCK0 + t, 95.0, 900.0, 1000.0, 600.0, 700.0) for t in range(1000)]
         rows += [(st.CLOCK0 + 1000 + t, 0.0, 10.0, 1000.0, 50.0, 700.0) for t in range(400)]
@@ -100,13 +100,52 @@ class Samples(Base):
             stream.write(json.dumps(first) + "\n" + json.dumps(second) + "\n")
         reference = {"power": {"0": 600.0}, "tps": {"0": 100.0}}
         found = mix_run.phase_readings(ctx, "x", jobs, "train", reference)
-        self.assertEqual((found["judged"], found["reported_only"]), ([0], [1]))
-        self.assertTrue(found["invocations"][0]["pass"], found["invocations"][0])
-        self.assertFalse(found["invocations"][1]["pass"])
-        self.assertTrue(found["pass"])
+        self.assertEqual((found["full_starts"], found["partial_starts"]), ([0], [1]))
+        self.assertTrue(found["report_only"] and found["invocations"][0]["report_only"])
+        self.assertTrue(found["invocations"][0]["lines_met"], found["invocations"][0])
+        self.assertFalse(found["invocations"][1]["lines_met"])
+        self.assertTrue(found["lines_met"])
         last = mix_run.phase_readings(ctx, "x", jobs, "train", reference, last_only=True)
-        self.assertFalse(last["pass"])
-        self.assertFalse(mix_run.phase_readings(ctx, "none", jobs, "train", reference)["pass"])
+        self.assertFalse(last["lines_met"])
+        self.assertFalse(mix_run.phase_readings(ctx, "none", jobs, "train", reference)["lines_met"])
+
+
+class ReportOnly(Base):
+    """v2 (2.13): F2 and F3 never stop a run; only an F1 without any configuration that runs is FULL_LOAD_FAIL."""
+
+    def capacity(self, ctx, f1_ok, lines_met):
+        write_json(ctx.path("cap", "capacity.json"), {"pass": f1_ok, "f1": {"pass": f1_ok},
+                                                      "f2_f3_lines_met": lines_met, "main_over_limit": False})
+
+    def test_cap_lines_not_met_go_on(self):
+        ctx = self.context()
+        self.capacity(ctx, True, False)
+        self.assertIsNone(mix_run.after_cap(ctx))
+
+    def test_cap_without_any_configuration_stops(self):
+        ctx = self.context()
+        self.capacity(ctx, False, None)
+        with self.assertRaises(mix_run.Verdict) as caught:
+            mix_run.after_cap(ctx)
+        self.assertEqual((caught.exception.verdict, caught.exception.exit_code), ("FULL_LOAD_FAIL", 5))
+        self.assertEqual(caught.exception.code, "CAP_NO_CONFIG")
+
+    def test_pilot_lines_not_met_go_on(self):
+        ctx = self.context()
+        for name in ("V6-pilot", "V2-pilot"):
+            mix_run.validity_part(ctx, name, {"pass": True})
+        write_json(ctx.path("pilot", "pilot.json"), {"decision": "PILOT_CONTINUE",
+                                                     "full_load": {"report_only": True, "lines_met": False}})
+        self.assertIsNone(mix_run.after_pilot(ctx))
+        write_json(ctx.path("pilot", "pilot.json"), {"decision": "MIX_PILOT_STOP",
+                                                     "full_load": {"report_only": True, "lines_met": True}})
+        with self.assertRaises(mix_run.Verdict):
+            mix_run.after_pilot(ctx)
+
+    def test_protocol_and_key_prefix(self):
+        self.assertEqual(mix_core.PROTOCOL, "mixread_v2")
+        self.assertEqual(mix_core.mix_key("x"), __import__("hashlib").sha256(b"mixread_v1|x").hexdigest())
+        self.assertTrue((Path(REPO) / "research" / "protocols" / "mixread_v2.md").is_file())
 
 
 class Slots(Base):

@@ -1,4 +1,4 @@
-"""mixread_v1 self-test: the whole chain of mix_run on a fake world (CPU only, no torch, no model, no GPU).
+"""mixread_v2 self-test: the whole chain of mix_run on a fake world (CPU only, no torch, no model, no GPU).
 
 A fake environment stands in for the factory: six small data files, a corpus whose passages show each question's
 answer in its first passage and a distractor in its second, a fake retriever, fake GPU jobs that write the files the
@@ -7,7 +7,7 @@ nvidia-smi sampler, so the slot scheduler, the full-load readings F1-F3 and the 
 models answer by rules of the scenario (which arm is better on which packs), which steers each run to one row of the
 decision table. Each scenario runs in its own temporary root.
 
-Frozen protocol: research/protocols/mixread_v1.md. Usage: python -m work3.mix_run selftest --out selftest.json
+Frozen protocol: research/protocols/mixread_v2.md. Usage: python -m work3.mix_run selftest --out selftest.json
 """
 
 import hashlib
@@ -67,12 +67,15 @@ class World:
     """Data files, corpus, retrieval and the answering rules of one scenario."""
 
     def __init__(self, rows=None, answer_rank=0, special_ok=True, refusals=(), busy_checks=0, util=None,
-                 cap_scale=1.0, fail_once=(), v5_same=True, policy=None, train_k=None):
+                 cap_scale=1.0, fail_once=(), v5_same=True, policy=None, train_k=None, no_fit=False,
+                 v6_main_bad=False):
         self.rows, self.files, self.by_question, self.by_item = dict(ROWS, **(rows or {})), {}, {}, {}
         self.answer_rank, self.special_ok, self.refusals = answer_rank, special_ok, list(refusals)
         # busy_checks: the first that many GPU checks see a busy card (the keep-alive training); train_k: the
         # per-card training throughput factor of each k (default TRAIN_K)
         self.busy_checks, self.train_k = busy_checks, dict(train_k or TRAIN_K)
+        # no_fit: every capacity candidate runs out of memory; v6_main_bad: the main jobs fail V6 (LoRA has no effect)
+        self.no_fit, self.v6_main_bad = no_fit, v6_main_bad
         self.util, self.cap_scale, self.fail_once = dict(util or {}), cap_scale, set(fail_once)
         self.v5_same, self.policy = v5_same, policy or main_policy
         index = 0
@@ -333,7 +336,7 @@ class FakeEnv:
     def seconds(self, plan, k):
         kind = plan["kind"]
         if kind == "cap":
-            return CANDIDATE_SECONDS * len(cap_plan(k))
+            return CANDIDATE_SECONDS * len(cap_plan(k, self.world.no_fit))
         if kind == "rehearse":
             return float(plan["seconds"])
         if kind == "retrieve":
@@ -344,26 +347,26 @@ class FakeEnv:
         return max(10.0, plan["predicted_tokens"] / speed)
 
 
-def overflow(kind, k, cap):
-    return cap > (96 * 1024 // k if kind == "train" else 2 * 1024 * 1024 // k)
+def overflow(kind, k, cap, no_fit=False):
+    return no_fit or cap > (96 * 1024 // k if kind == "train" else 2 * 1024 * 1024 // k)
 
 
-def cap_plan(k):
+def cap_plan(k, no_fit=False):
     """The candidates one capacity launch measures (mix_gpu.job_cap's order): coarse training caps up to the first
     overflow, the fine pass, the evaluation caps up to the first overflow."""
     out, coarse = [], {}
     for cap in mix_core.TRAIN_CAPS:
-        coarse[cap] = overflow("train", k, cap)
+        coarse[cap] = overflow("train", k, cap, no_fit)
         out.append(("train", cap))
         if coarse[cap]:
             break
     for cap in mix_core.refine_caps(coarse):
         out.append(("train", cap))
-        if overflow("train", k, cap):
+        if overflow("train", k, cap, no_fit):
             break
     for cap in mix_core.EVAL_CAPS:
         out.append(("eval", cap))
-        if overflow("eval", k, cap):
+        if overflow("eval", k, cap, no_fit):
             break
     return out
 
@@ -484,15 +487,16 @@ def fake_train(env, plan, k, begin, end):
                                                  for step, loss in enumerate(losses)), encoding="ascii")
     write_json(out / "result.json", {"arm": plan["arm"], "seed": plan["seed"], "stage": plan["stage"],
                                      "updates": total, "planned": total, "losses": losses, "active": active,
-                                     "check_differs": True, "cap": plan["cap"], "fallbacks": [],
+                                     "check_differs": not (env.world.v6_main_bad and plan["stage"] == "main"),
+                                     "cap": plan["cap"], "fallbacks": [],
                                      "seconds": round(end - begin, 1), "v6_window": sizes.v6_window})
     return {"updates": total}
 
 
 def fake_cap(env, plan, k, begin, end):
     results, t = {"train": {}, "eval": {}}, begin
-    for kind, cap in cap_plan(k):
-        over = overflow(kind, k, cap)
+    for kind, cap in cap_plan(k, env.world.no_fit):
+        over = overflow(kind, k, cap, env.world.no_fit)
         tps = None if over else env.speed(kind, k, cap) * env.world.cap_scale
         results[kind][str(cap)] = {"cap": cap, "tokens": 0 if over else tps * CANDIDATE_SECONDS,
                                    "seconds": CANDIDATE_SECONDS, "tps": tps, "overflow": over,
@@ -577,14 +581,20 @@ def scenario_main(root, check):
     check("main: F1 picks k=2 for training (cap 48K) and for evaluation (cap 512K)",
           capacity["f1"]["train"]["k"] == 2 and capacity["f1"]["train"]["cap"] == 48 * 1024 and
           capacity["f1"]["eval"]["k"] == 2 and capacity["f1"]["eval"]["cap"] == 512 * 1024, capacity["f1"])
-    check("main: the rehearsal passes F2 and F3", capacity["f2_f3_pass"],
-          {mode: value["readings"].get("pass") for mode, value in capacity["rehearsal"].items()})
+    check("main: the rehearsal meets the F2 and F3 lines (reported only)", capacity["f2_f3_lines_met"] and
+          capacity["f2_f3_report_only"] and capacity["pass"],
+          {mode: value["readings"].get("lines_met") for mode, value in capacity["rehearsal"].items()})
+    usage = read_json(directory / "gpu_usage.json")
+    check("main: gpu_usage.json carries the F2 and F3 readings (utilisation, memory, power, throughput), report only",
+          usage.get("report_only") is True and {"cap", "pilot", "main"} <= set(usage.get("full_load", {})) and
+          "phases" in usage, sorted(usage.get("full_load", {})))
     check("main: the pilot trains at the same k (9 jobs, k = 2) with no rehearsal of its own",
           capacity["f1"]["pilot_train"]["k"] == 2 and capacity["f1"]["pilot_train"]["cap"] == 48 * 1024 and
           sorted(capacity["rehearsal"]) == ["eval", "train"], capacity["f1"]["pilot_train"])
     pilot = read_json(directory / "pilot" / "pilot.json")
-    check("main: pilot continues, full load passes", pilot["decision"] == "PILOT_CONTINUE" and
-          pilot["full_load"]["pass"], pilot["full_load"]["readings"]["train"].get("f2", {}).get("pass"))
+    check("main: pilot continues, its full-load lines met (reported only)", pilot["decision"] == "PILOT_CONTINUE" and
+          pilot["full_load"]["lines_met"] and pilot["full_load"]["report_only"],
+          pilot["full_load"]["readings"]["train"].get("lines_met"))
     train_launches = [job for job in env.launches if job.startswith("main-") and "-eval-" not in job]
     eval_launches = [job for job in env.launches if job.startswith("main-eval-")]
     pairs = {tuple(job[len("main-eval-"):].rsplit("-", 2)[:2]) for job in eval_launches}
@@ -662,27 +672,48 @@ def scenario_pilot_stop(root, check):
 
 
 def scenario_full_load(root, check):
-    line, code = run(FakeEnv(World(util={"cap-rehearse": 50.0})), Path(root) / "cap")
-    check("cap: rehearsal at 50% utilisation -> FULL_LOAD_FAIL, exit 5", line["verdict"] == "FULL_LOAD_FAIL" and
-          code == 5, line.get("reason"))
-    place = Path(root) / "pilot"
-    env1 = FakeEnv(World(util={"pilot-train": 50.0}))
-    line, code = run(env1, place)
-    check("pilot: training at 50% utilisation -> FULL_LOAD_FAIL, exit 5, readings kept",
-          line["verdict"] == "FULL_LOAD_FAIL" and code == 5 and
-          (place / "mixread-run1" / "pilot" / "pilot.json").is_file(), line.get("reason"))
-    args = dict(ARGS, reuse_run="mixread-run1", reuse=["prep", "score", "pilot"])
+    """v2 (2.13): F2 and F3 never stop a run; only an F1 that finds nothing that runs does (FULL_LOAD_FAIL). A later
+    run name takes over the valid stages of a run that stopped for a technical reason (2.18)."""
+    env = FakeEnv(World(util={"cap-rehearse": 50.0, "pilot-train": 50.0}))
+    line, code = run(env, Path(root) / "low")
+    directory = Path(root) / "low" / "mixread-run1"
+    capacity = read_json(directory / "cap" / "capacity.json")
+    verdict = read_json(directory / "verdict.json") if (directory / "verdict.json").is_file() else {}
+    check("rehearsal and pilot training at 50% utilisation -> no stop: MIX_MAIN, exit 0",
+          line["verdict"] == "MIX_MAIN" and code == 0, line.get("reason"))
+    check("... their lines are reported as not met (capacity.json, pilot.json, verdict.json)",
+          capacity["pass"] and capacity["f2_f3_lines_met"] is False and
+          verdict.get("full_load", {}).get("pilot", {}).get("lines_met") is False and
+          verdict.get("full_load", {}).get("report_only") is True, verdict.get("full_load", {}).get("pilot"))
+    place = Path(root) / "nofit"
+    line, code = run(FakeEnv(World(no_fit=True)), place)
+    check("F1 finds no configuration that runs -> FULL_LOAD_FAIL at M_CAP, exit 5, prep kept",
+          line["verdict"] == "FULL_LOAD_FAIL" and code == 5 and "CAP_NO_CONFIG" in str(line.get("reason")) and
+          (place / "mixread-run1" / "stages" / "M_PREP.json").is_file(), line.get("reason"))
+    args = dict(ARGS, reuse_run="mixread-run1", reuse=["prep"])
     env2 = FakeEnv(World())
     line, code = run(env2, place, "mixread-run2", args)
-    check("run2 after FULL_LOAD_FAIL: prep, score and pilot taken over, cap measured again, MIX_MAIN",
+    check("run2 after a stop at cap: prep taken over (no retrieval), cap measured again, MIX_MAIN",
           line["verdict"] == "MIX_MAIN" and code == 0 and
-          not any(job.startswith(("pilot-", "score-", "retrieve-")) for job in env2.launches) and
+          (place / "mixread-run2" / "prep" / "REUSED.json").is_file() and
+          not any(job.startswith("retrieve-") for job in env2.launches) and
           any(job.startswith("cap-k") for job in env2.launches), line.get("reason"))
+    place = Path(root) / "v6"
+    line, code = run(FakeEnv(World(v6_main_bad=True)), place)
+    check("V6 fails in the main trial -> INVALID at M_MAIN, exit 1, pilot kept",
+          line["verdict"] == "INVALID" and code == 1 and
+          (place / "mixread-run1" / "pilot" / "pilot.json").is_file(), line.get("reason"))
+    args = dict(ARGS, reuse_run="mixread-run1", reuse=["prep", "score", "pilot"])
+    env3 = FakeEnv(World())
+    line, code = run(env3, place, "mixread-run2", args)
+    check("run2 after INVALID: prep, score and pilot taken over, cap measured again, main trained again, MIX_MAIN",
+          line["verdict"] == "MIX_MAIN" and code == 0 and
+          not any(job.startswith(("pilot-", "score-", "retrieve-")) for job in env3.launches) and
+          any(job.startswith("cap-k") for job in env3.launches) and
+          sum(1 for job in env3.launches if job.startswith("main-") and "-eval-" not in job) == 27,
+          line.get("reason"))
     check("run2: the taken-over stages are marked", all((place / "mixread-run2" / folder / "REUSED.json").is_file()
                                                         for folder in ("prep", "score", "pilot")))
-    verdict = read_json(place / "mixread-run2" / "verdict.json")
-    check("run2: the pilot's failed full load stays recorded in verdict.json",
-          verdict["full_load"]["pilot"]["pass"] is False)
 
 
 def scenario_resume(root, check):
@@ -742,8 +773,8 @@ def scenario_gpus(root, check):
     pilot = read_json(directory / "pilot" / "pilot.json")
     main_events = mix_run.phase_events(mix_run.Context("mixread-run1", directory, {}, SIZES, "", None, {}),
                                        "main-train")
-    check("... its full load passes; the main trial trains at k = 3 (12 slots)",
-          pilot["full_load"]["pass"] and main_events and main_events[0]["slots"] == 12,
+    check("... its full-load lines met (reported only); the main trial trains at k = 3 (12 slots)",
+          pilot["full_load"]["lines_met"] and main_events and main_events[0]["slots"] == 12,
           pilot["full_load"]["readings"]["train"].get("invocations"))
 
 

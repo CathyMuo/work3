@@ -1,10 +1,11 @@
-"""mixread_v1 sections 2.4, 2.5 and 2.10: every text rule the readings depend on. Standard library only.
+"""mixread_v2 sections 2.4, 2.5 and 2.10 (unchanged from mixread_v1): every text rule the readings depend on.
+Standard library only.
 
 The visible part of a passage (2.4; token counting is injected as encode/decode), the frozen prompt (2.4), the
 training target string and the answer types (2.5), whether a string is visible in a passage, the token F1 and the
 capture counts of the natural evaluation (2.10), the prediction of a decoded answer (2.10).
 
-Frozen protocol: research/protocols/mixread_v1.md.
+Frozen protocol: research/protocols/mixread_v2.md.
 """
 
 import re
@@ -16,7 +17,7 @@ from work3.answer_prior_text import split_contents, tokens
 from work3.rspo_text import YES_NO, alias_tokens, classify_answers, doc_hit, doc_token_string, em_check, \
     normalize_answer
 
-PROTOCOL = "mixread_v1"
+PROTOCOL = "mixread_v2"
 VISIBLE_TOKENS = 160
 REPLACEMENT = "�"
 IM_START, IM_END = "<|im_start|>", "<|im_end|>"

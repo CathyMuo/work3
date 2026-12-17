@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# mixread_v1 (pair-isolation training for mixed retrieval packs): selftest, preflight, prep, cap, score, pilot, main,
+# mixread_v2 (pair-isolation training for mixed retrieval packs): selftest, preflight, prep, cap, score, pilot, main,
 # read, chain, resume, status, unpack. Guide: docs/factory/mixread.md. Exit codes: 0 a research verdict or
 # MIX_UNTESTABLE (or a stage subcommand that stopped after its stage as asked), 1 INVALID, 2 refused (nothing written),
 # 3 a stage stopped (INCOMPLETE: resume continues; failed and unfinished jobs are redone), 4 INFEASIBLE,

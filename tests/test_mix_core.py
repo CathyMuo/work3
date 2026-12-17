@@ -1,5 +1,5 @@
-"""mixread_v1: keys, sets, pair mining, packs, data order, losses, statistics, gates and the full-load readings
-(mix_core) against the frozen protocol research/protocols/mixread_v1.md."""
+"""mixread_v2: keys, sets, pair mining, packs, data order, losses, statistics, gates and the full-load readings
+(mix_core) against the frozen protocol research/protocols/mixread_v2.md."""
 
 import hashlib
 import math
@@ -496,6 +496,7 @@ class FullLoad(unittest.TestCase):
         reference = {"power": {"0": 620, "1": 620}, "tps": {"0": 105, "1": 105}}
         ok, cards = mix_core.f2({"0": good, "1": dict(good)}, "train", reference)
         self.assertTrue(ok, cards)
+        self.assertTrue(cards["0"]["lines_met"] and "pass" not in cards["0"])
         ok, cards = mix_core.f2({"0": good, "1": dict(good, mem_median_share=0.8)}, "train", reference)
         self.assertFalse(ok)
         ok, _ = mix_core.f2({"0": good, "1": dict(good, mem_median_share=0.8)}, "eval", reference)

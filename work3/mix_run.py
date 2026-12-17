@@ -1,4 +1,4 @@
-"""mixread_v1: the orchestrator (protocol sections 2-5).
+"""mixread_v2: the orchestrator (protocol sections 2-5).
 
 Subcommands: selftest, preflight, prep, cap, score, pilot, main, read, chain, resume, status, unpack. One run goes
 through the stages M_INPUTS, M_PREP (prep), M_CAP (cap), M_SCORE (score), M_PILOT (pilot), M_MAIN (main), M_READ
@@ -8,10 +8,13 @@ its own process on one card (mix_gpu); a card runs k job slots of one kind at a 
 Fewer than four GPUs or less than 40 GiB free refuse the start; a busy card (the keep-alive training) does not: every
 GPU phase first waits until the four cards are idle (2.2).
 
+Full load (2.13): F1 chooses the job slots and the caps; F2 and F3 are reported only and never stop a run. Only an
+F1 that finds no configuration that runs at all (every candidate out of memory) stops it: FULL_LOAD_FAIL.
+
 Exit codes: 0 a research verdict or MIX_UNTESTABLE, 1 INVALID, 2 refused before starting (nothing written), 3 a stage
-stopped (INCOMPLETE, resume continues), 4 INFEASIBLE, 5 FULL_LOAD_FAIL, 6 waiting for an answer (the main trial is
-estimated above 96 hours: resume with --accept-long-main once it is answered). The last line printed is one JSON
-object.
+stopped (INCOMPLETE, resume continues), 4 INFEASIBLE, 5 FULL_LOAD_FAIL (v2: only when F1 finds no configuration that
+runs), 6 waiting for an answer (the main trial is estimated above 96 hours: resume with --accept-long-main once it is
+answered). The last line printed is one JSON object.
 """
 
 import argparse
@@ -393,12 +396,13 @@ def card_name(card, events):
 
 
 def segment_readings(samples, events, tokens_of, kind, reference):
-    """F2 and F3 of one segment (2.13): events = {"cards", "names", "jobs": [{"job", "card", "slot", "start",
-    "end"}], "queue_empty"}; tokens_of(job) -> [(t, tokens)]. A card whose slot finds the queue empty is under-slotted
-    from then on: its later samples leave its F2 window and stay in F3."""
+    """F2 and F3 of one segment (2.13; reported only, never a stop): events = {"cards", "names", "jobs": [{"job",
+    "card", "slot", "start", "end"}], "queue_empty"}; tokens_of(job) -> [(t, tokens)]. A card whose slot finds the
+    queue empty is under-slotted from then on: its later samples leave its F2 window and stay in F3. lines_met: every
+    line of F2 and F3 met (a report)."""
     jobs = [event for event in events["jobs"] if event.get("end") is not None]
     if not jobs:
-        return {"jobs": 0, "pass": True, "note": "no job ran in this invocation"}
+        return {"jobs": 0, "lines_met": None, "report_only": True, "note": "no job ran in this invocation"}
     begin, end = min(event["start"] for event in jobs), max(event["end"] for event in jobs)
     readings, utils, underslot = {}, {}, {}
     for card in events["cards"]:
@@ -409,21 +413,22 @@ def segment_readings(samples, events, tokens_of, kind, reference):
         underslot[name] = min(idle) if idle else None
         tokens = [item for event in jobs if event["card"] == card for item in tokens_of(event["job"])]
         readings[name] = mix_core.steady(samples.get(name, []), tokens, begin, end, underslot[name])
-    out = {"begin": begin, "end": end, "seconds": end - begin, "kind": kind, "underslot_from": underslot}
+    out = {"begin": begin, "end": end, "seconds": end - begin, "kind": kind, "underslot_from": underslot,
+           "report_only": True}
     f3_ok, out["f3"] = mix_core.f3(utils)
-    out["f3"]["pass"] = f3_ok
+    out["f3"]["lines_met"] = f3_ok
     if end - begin >= GPU_STAGE_MIN:
         f2_ok, per_card = mix_core.f2(readings, kind if kind == "train" else "eval", reference)
-        out["f2"] = {"pass": f2_ok, "cards": per_card}
+        out["f2"] = {"lines_met": f2_ok, "cards": per_card}
         for name, value in per_card.items():
             share = None
             if underslot.get(name) is not None:
                 share = max(0.0, end - underslot[name]) / (end - begin) if end > begin else None
             value["underslot_share"] = share
     else:
-        out["f2"] = {"pass": True, "skipped": f"segment of {round(end - begin, 1)} s < {GPU_STAGE_MIN} s: F3 only",
+        out["f2"] = {"lines_met": None, "skipped": f"segment of {round(end - begin, 1)} s < {GPU_STAGE_MIN} s: F3 only",
                      "cards": readings}
-    out["pass"] = f3_ok and out["f2"]["pass"]
+    out["lines_met"] = f3_ok and out["f2"]["lines_met"] is not False
     return out
 
 
@@ -546,11 +551,11 @@ def phase_events(ctx, phase):
 
 
 def phase_readings(ctx, phase, jobs, kind, reference, last_only=False):
-    """F2 and F3 of a phase over every invocation of it (a resumed phase has several; each is its own segment).
-    The invocations that started with at least as many jobs as slots are judged; an invocation that started with
-    fewer (the remainder of a resumed phase) cannot fill the cards by construction and is reported only, unless no
-    invocation started full. last_only: only the last invocation (capacity and rehearsal launches, which are run
-    again as a whole)."""
+    """F2 and F3 of a phase over every invocation of it (a resumed phase has several; each is its own segment),
+    reported only (2.13). full_starts: the invocations that started with at least as many jobs as slots; an
+    invocation that started with fewer (the remainder of a resumed phase) cannot fill the cards by construction
+    (partial_starts). lines_met summarises the full starts (all invocations when none started full). last_only: only
+    the last invocation (capacity and rehearsal launches, which are run again as a whole)."""
     samples = read_samples(ctx.path("logs", f"gpu-{phase}.csv"))
     reader = tokens_reader(jobs)
     found = [events for events in phase_events(ctx, phase) if events.get("jobs")]
@@ -562,10 +567,11 @@ def phase_readings(ctx, phase, jobs, kind, reference, last_only=False):
         reading.update(queued=events.get("queued"), slots=events.get("slots"), k=events.get("k"))
         invocations.append(reading)
     full = [index for index, events in enumerate(found) if events.get("queued", 0) >= events.get("slots", 0)]
-    judged = full or list(range(len(invocations)))
-    return {"phase": phase, "invocations": invocations, "judged": judged,
-            "reported_only": [index for index in range(len(invocations)) if index not in judged],
-            "pass": bool(invocations) and all(invocations[index]["pass"] for index in judged)}
+    summarised = full or list(range(len(invocations)))
+    return {"phase": phase, "report_only": True, "invocations": invocations, "full_starts": full,
+            "partial_starts": [index for index in range(len(invocations)) if index not in full],
+            "lines_met": bool(invocations) and all(invocations[index]["lines_met"] is not False
+                                                   for index in summarised)}
 
 
 # ----------------------------------------------------------------------------- inputs (2.2, 2.3)
@@ -1319,12 +1325,13 @@ def stage_cap(ctx, env):
             references[label] = reference
         result["rehearsal"] = rehearsal
         result["reference"] = references
-        result["f2_f3_pass"] = all(value["readings"]["pass"] for value in rehearsal.values())
+        result["f2_f3_lines_met"] = all(value["readings"]["lines_met"] for value in rehearsal.values())
+        result["f2_f3_report_only"] = True
         result["estimate_hours"] = estimate_hours(ctx, devices, {"pilot": (k_pilot, best_pilot),
                                                                  "main": (k_train, best_train)}, k_eval, best_eval)
         main = (result["estimate_hours"].get("main") or {}).get("total_hours")
         result["main_over_limit"] = main is None or main > MAIN_HOURS_LIMIT
-    result["pass"] = f1_ok and result.get("f2_f3_pass", False)
+    result["pass"] = f1_ok  # v2: F2 and F3 are reported only (2.13)
     write_json(ctx.path("cap", "capacity.json"), result)
     return ["cap/capacity.json"], None
 
@@ -1332,8 +1339,8 @@ def stage_cap(ctx, env):
 def after_cap(ctx):
     found = capacity(ctx)
     if not found["pass"]:
-        raise Verdict("FULL_LOAD_FAIL", "CAP", "the capacity measurement or the rehearsal did not pass (2.13)",
-                      EXIT_FULL_LOAD)
+        raise Verdict("FULL_LOAD_FAIL", "CAP_NO_CONFIG", "F1 found no configuration that runs: for training or for "
+                      "evaluation every candidate of every k ran out of memory (2.13, 2.16 row 5)", EXIT_FULL_LOAD)
     if found.get("main_over_limit") and not ctx.args.get("accept_long_main"):
         raise Wait(f"the main trial is estimated at {found['estimate_hours']['main']} hours (> {MAIN_HOURS_LIMIT}); "
                    "return capacity.json and wait for the answer, then resume with --accept-long-main")
@@ -1575,11 +1582,12 @@ def stage_pilot(ctx, env):
                                 iso["pdiag"]["crossings"], nat["pdiag"]["mix_answers"], iso["devn"]["right"],
                                 nat["devn"]["right"])
     stop = any(line["stop"] for line in lines.values())
-    full_ok = all(value.get("pass", False) for value in full.values())
+    full_ok = all(value.get("lines_met", False) for value in full.values())
     write_json(ctx.path("pilot", "pilot.json"), {
         "protocol": PROTOCOL, "seed": mix_core.PILOT_SEED, "stop_lines": lines,
         "decision": "MIX_PILOT_STOP" if stop else "PILOT_CONTINUE", "arms": arms,
-        "full_load": {"pass": full_ok, "readings": full}, "report_only": "every reading except S1-S3"})
+        "full_load": {"report_only": True, "lines_met": full_ok, "readings": full},
+        "report_only": "every reading except S1-S3"})
     return ["validity/V6-pilot.json", "validity/V2-pilot.json", "pilot/full_load.json", "pilot/pilot.json"], None
 
 
@@ -1588,9 +1596,7 @@ def after_pilot(ctx):
     pilot = read_json(ctx.path("pilot", "pilot.json"))
     if pilot["decision"] == "MIX_PILOT_STOP":
         raise Verdict("MIX_PILOT_STOP", "STOP_LINE", "a stop line of 2.14 holds", EXIT_OK)
-    reused = ctx.path("pilot", "REUSED.json").is_file()
-    if not pilot["full_load"]["pass"] and not reused:
-        raise Verdict("FULL_LOAD_FAIL", "PILOT", "the pilot's full-load readings did not pass (2.13)", EXIT_FULL_LOAD)
+    # v2: the pilot's full-load readings are reported only (2.13)
 
 
 # ----------------------------------------------------------------------------- main (2.15)
@@ -1697,9 +1703,10 @@ def stage_read(ctx, env):
     verdict, row = mix_core.decide({"main": main_gate["pass"], "minor": minor_gate["pass"], "narrow": narrow["pass"]})
     write_read_files(ctx, natural, pairs, table, bc, comps, main_gate, minor_gate, narrow, attribution, preds)
     pilot = read_json(ctx.path("pilot", "pilot.json"))
-    full = {"cap": capacity(ctx).get("pass"), "pilot": pilot["full_load"],
-            "main": read_json(ctx.path("main", "full_load.json"))}
-    full["main_pass"] = all(value.get("pass", False) for value in full["main"].values())
+    found = capacity(ctx)
+    full = {"report_only": True, "f1": found.get("pass"), "rehearsal_lines_met": found.get("f2_f3_lines_met"),
+            "pilot": pilot["full_load"], "main": read_json(ctx.path("main", "full_load.json"))}
+    full["main_lines_met"] = all(value.get("lines_met", False) for value in full["main"].values())
     write_json(ctx.path("verdict.json"), {
         "protocol": PROTOCOL, "run": ctx.run, "verdict": verdict, "decision_row": row,
         "stop_lines": pilot["stop_lines"], "main_gate": mix_core.plain(main_gate),
@@ -1866,8 +1873,8 @@ def reuse_pilot_check(ctx):
 
 
 def reuse_stage(ctx, stage, folder, check):
-    """Take a finished, valid stage of the earlier run (2.11: valid stage products are kept; 2.13: the pilot is not
-    run again after FULL_LOAD_FAIL). The validity parts it passed are taken with it."""
+    """Take a finished, valid stage of the earlier run (2.11 and 2.18: valid stage products are kept). The validity
+    parts it passed are taken with it."""
     source = source_dir(ctx)
     if not marker_ok(source, stage):
         raise StageFailed("REUSE_NOT_DONE", f"{ctx.args['reuse_run']}: {stage} is not done or its files changed")
@@ -1937,7 +1944,7 @@ def precheck(run_id, args, root):
     for name in mix_core.RUN_NAMES:
         verdict, _ = run_state(root, name)
         if verdict in mix_core.FINAL:
-            raise Refused(f"CONCLUDED: {name} wrote {verdict}; mixread_v1 is not run again under any name (2.18)")
+            raise Refused(f"CONCLUDED: {name} wrote {verdict}; {PROTOCOL} is not run again under any name (2.18)")
     number = mix_core.RUN_NAMES.index(run_id)
     if number:
         previous = mix_core.RUN_NAMES[number - 1]
@@ -2078,12 +2085,9 @@ def stop_record(ctx, verdict):
             out["elimination"] = read_json(ctx.path("prep", "pairs_summary.json"))["sets"]
     if verdict == "MIX_PILOT_STOP":
         out["stop_lines"] = read_json(ctx.path("pilot", "pilot.json"))["stop_lines"]
-    if verdict == "FULL_LOAD_FAIL":
-        out["full_load"] = {"cap": read_json(ctx.path("cap", "capacity.json")).get("pass")
-                            if ctx.path("cap", "capacity.json").is_file() else None}
-        if ctx.path("pilot", "pilot.json").is_file():
-            out["full_load"]["pilot"] = read_json(ctx.path("pilot", "pilot.json"))["full_load"]["pass"]
-            out["stop_lines"] = read_json(ctx.path("pilot", "pilot.json"))["stop_lines"]
+    if verdict == "FULL_LOAD_FAIL":  # v2: only F1 without any configuration that runs (2.13)
+        found = read_json(ctx.path("cap", "capacity.json")) if ctx.path("cap", "capacity.json").is_file() else {}
+        out["full_load"] = {"f1": found.get("f1"), "report_only": "F2 and F3 do not decide this verdict"}
     return out
 
 
@@ -2110,9 +2114,6 @@ def write_usage(ctx):
         with suppress(Exception):
             usage[path.stem[len("gpu-"):]] = reach_diag.gpu_summary(path.read_text(encoding="ascii",
                                                                                    errors="replace").splitlines())
-    if usage:
-        write_json(ctx.path("gpu_usage.json"), {"protocol": PROTOCOL, "interval_ms": 1000,
-                                                "query": reach_diag.GPU_QUERY, "phases": usage})
     readings = {}
     for name, path in (("prep", ctx.path("prep", "prep_gpu.json")), ("score", ctx.path("score", "score_gpu.json")),
                        ("pilot", ctx.path("pilot", "full_load.json")), ("main", ctx.path("main", "full_load.json"))):
@@ -2124,7 +2125,13 @@ def write_usage(ctx):
             found = read_json(ctx.path("cap", "capacity.json"))
             readings["cap"] = {"rehearsal": found.get("rehearsal"), "f1": found.get("f1")}
     if readings:
-        write_json(ctx.path("throughput.json"), {"protocol": PROTOCOL, "segments": mix_core.plain(readings)})
+        write_json(ctx.path("throughput.json"), {"protocol": PROTOCOL, "report_only": True,
+                                                 "segments": mix_core.plain(readings)})
+    if usage or readings:  # v2 (2.13): utilisation, memory, power and throughput with their F2, F3 lines, reported only
+        write_json(ctx.path("gpu_usage.json"), {"protocol": PROTOCOL, "interval_ms": 1000,
+                                                "query": reach_diag.GPU_QUERY, "report_only": True,
+                                                "note": "no resource reading stops a run or decides a verdict",
+                                                "phases": usage, "full_load": mix_core.plain(readings)})
 
 
 def bundle_sections(ctx, verdict):
