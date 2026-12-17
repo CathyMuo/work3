@@ -2,7 +2,7 @@
 
 协议：[research/protocols/mixread_v2.md](../../research/protocols/mixread_v2.md)（在 [mixread_v1.md](../../research/protocols/mixread_v1.md) 的基础上只改资源读数的用法）。入口：`scripts/run_mixread.sh`（模块 `work3.mix_run`）。
 
-> - 代码提交 `<待填>`，代码指纹 `<待填>`（49 个文件，`preflight` 与每次运行都会写出）。
+> - 代码提交 `aa0fdff`，代码指纹 `c0b926aec19166dbaba68dcdd382841eccb7ab6dfc93ae483184a56672bf89dd`（49 个文件，`preflight` 与每次运行都会写出）。
 > - 协议 `mixread_v2` 不变（随提交 `cbcbfd6` 冻结）。本次只修实现，记为修订 r1：`preflight` 与 `inputs.json` 的 `revision` 为 `r1`。
 > - **修订 r1 的内容**：`mixread-run2` 在 `score` 判 `INVALID`（V5：批量与逐条解码的预测只有 187/200 相同，打分最大偏差 0.0667，容差 0.02）。批量与逐条两条路径的填充、掩码、位置与取位经核对是等价的；差异来自 bf16 计算随批次形状变化的舍入，再被 bf16 的 logits 放大。修订后，打分、解码、V5，以及 `cap` 与预演中的评测部分，都在 fp32 上计算：底座仍是原来的 bf16 权重，只是精确地升成 fp32，不用 autocast，不用 TF32。训练不变（bf16）。V5 的 198 条与 0.02 都不变。
 > - **显卡利用率、已用显存、功率与吞吐都只报告，不是停止条件。** 它们写进 `gpu_usage.json`、`throughput.json` 与回传，不阻止进入下一阶段，也不产生任何判定。停不停只看研究判定（第七节）。
@@ -45,7 +45,7 @@
 
 ```
 git fetch origin refs/heads/main && git merge --ff-only FETCH_HEAD
-git rev-parse HEAD                 # 应等于本指南所在的提交（代码提交 8772482 加本指南）
+git rev-parse HEAD                 # 应等于本指南所在的提交（代码提交 aa0fdff 加本指南）
 export MV_PYTHON=<推理环境的 python>
 export WIKI_RSI_ROOT="$PWD/outputs/wiki_rsi"
 "$MV_PYTHON" -m unittest discover -s tests -p 'test_mix_*.py'
