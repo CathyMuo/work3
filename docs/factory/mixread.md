@@ -1,5 +1,11 @@
 # 厂内运行指南：`mixread_v2` 实现修订 r1（隔离目标的混合证据读者训练）
 
+> **本方向已收束（2026-12-18），无需再运行。**
+> - `mixread-run3`（反馈 #92）在试点判 `MIX_PILOT_STOP`：停止线 S2、S3 成立，S1 不成立，有效性全过。
+> - 按协议 2.18，不得以任何运行名重跑 `mixread_v2` 或 `mixread_v1`。
+> - `mixread-run1`、`run2`、`run3` 三个运行目录先不清理：run3 的 `prep` 沿用 run2，run2 又沿用 run1。
+> - 结果见[决策日志](../../research/DECISION_LOG.md)。以下为收束前的原文，保留备查。
+
 协议：[research/protocols/mixread_v2.md](../../research/protocols/mixread_v2.md)（在 [mixread_v1.md](../../research/protocols/mixread_v1.md) 的基础上只改资源读数的用法）。入口：`scripts/run_mixread.sh`（模块 `work3.mix_run`）。
 
 > - 代码提交 `aa0fdff`，代码指纹 `c0b926aec19166dbaba68dcdd382841eccb7ab6dfc93ae483184a56672bf89dd`（49 个文件，`preflight` 与每次运行都会写出）。

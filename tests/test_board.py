@@ -36,7 +36,7 @@ class ServerTest(unittest.TestCase):
             self.assertIn("当前无运行卡", page)
             st = json.loads(urllib.request.urlopen(base + "/api/state").read())
             self.assertEqual(st["runs"], [])                      # no run cards, and no run directory is read
-            self.assertEqual([p["key"] for p in st["roadmap"]["phases"]], ["explore", "jia", "writing"])
+            self.assertEqual([p["key"] for p in st["roadmap"]["phases"]], ["explore", "newdir", "writing"])
             self.assertNotIn("roadmap_history", st)
             res = json.loads(urllib.request.urlopen(base + "/api/research").read())
             self.assertIn("plan_html", res)

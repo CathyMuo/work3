@@ -120,10 +120,10 @@ class StateRoadmapTest(unittest.TestCase):
     def test_repository_state_and_page(self):
         state = json.loads((B.ROOT / "research" / "STATE.json").read_text(encoding="utf-8"))
         rm = B.roadmap(state, NOW)
-        self.assertEqual([p["key"] for p in rm["phases"]], ["explore", "jia", "writing"])
+        self.assertEqual([p["key"] for p in rm["phases"]], ["explore", "newdir", "writing"])
         self.assertEqual([p["progress"] for p in rm["phases"]], [100.0, 25.0, 0.0])
         self.assertEqual([(s["title"], s["progress"]) for s in rm["phases"][1]["substeps"]],
-                         [("代码", 100.0), ("preflight", 0.0), ("G0", 0.0), ("G1", 0.0)])
+                         [("离线盘点", 100.0), ("联网查新", 0.0), ("训练链路清点", 0.0), ("选定并冻结", 0.0)])
         self.assertFalse(state["timeline"]["start_confirmed"])
         self.assertIn("待用户确认", rm["timeline"]["start_note"])
         self.assertTrue(rm["phases"][1]["eta_text"].endswith("（估计）"))
@@ -134,14 +134,21 @@ class StateRoadmapTest(unittest.TestCase):
         self.assertIn("roadmapCard(s.roadmap)", page)
         self.assertNotIn("legacyRoad", page)
         self.assertNotIn("历史路线", page)
-        self.assertEqual(sorted(e["id"] for e in state["experiment_results"]), ["JIA_TEST_V1", "MV_DIAG_V1"])
+        self.assertEqual(sorted(e["id"] for e in state["experiment_results"]),
+                         ["JIA_TEST_V1", "MIXREAD_V2", "MV_DIAG_V1", "REACH_DIAG_V1", "SEL_DIAG_V1"])
         self.assertIn("当前无运行卡", page)
         for old in ("runCard", "pollWiki", "/api/wiki-rsi", "/api/metrics", "训练曲线", "DRZERO_DIR"):
             self.assertNotIn(old, page)
 
     def test_only_current_gates_remain(self):
         gates = json.loads((B.ROOT / "research" / "STATE.json").read_text(encoding="utf-8"))["frozen_gates"]
-        self.assertEqual(sorted(gates), ["JIA_TEST_V1", "MV_DIAG_V1"])
+        self.assertEqual(sorted(gates), ["JIA_TEST_V1", "MIXREAD_V2", "MV_DIAG_V1"])
+        for key in gates:  # none of these is a live plan: each one says how it ended
+            self.assertIn("status", gates[key], key)
+        mix = gates["MIXREAD_V2"]
+        self.assertIn("MIX_PILOT_STOP", mix["status"])
+        self.assertIn("< 40", mix["S2"])
+        self.assertIn("< −40", mix["S3"])
         jia = gates["JIA_TEST_V1"]
         self.assertIn("50·n_F ≥ 3N", jia["G0"]["G0-i"])
         self.assertIn("8/100", jia["G0"]["G0-ii"])

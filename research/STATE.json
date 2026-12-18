@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "project": "work3",
-  "updated_at": "2026-12-09T15:40+08:00",
-  "current_stage": "当前试验：甲 jia_test_v1（多数票目标，G0 只推理 → G1 短训对照）；协议 2026-12-09 批准，代码已公开（提交 a34a6f3），厂内未开跑",
-  "status": "研究目标 ICML 2027 纯方法论文（摘要 2027-01-15、全文 2027-01-23，北京时间 19:59；2026-12-09 15:00 距摘要约 37 天）；范围为任何大模型方法，取向为稳，厂内 4×H800 是唯一实验平台。已收束：检索平滑 rspo_diag_v1（反馈 #74，UNTESTABLE_NO_NEARMISS）；知识随机化 kr_h1_v2.2（反馈 #80，H1_STOP_LENS，透镜税 12.4 对门槛 3.0）；方案 B 补检索论断认证（反馈 #71、#73，测不了）；候选一审计校正真值认证（被 Xu 等与 Fisch 等覆盖）；候选二（被 ToolChain-CRC、MiCP 等占用）。多数票诊断 mv_diag_v1（公开提交 7fba9cb 与修复 6fc42fa）已完成：试验零 PASS_T0（pass@5 − maj@5 = 0.1016，门槛 ≥ 0.06，反馈 #81）；试验一 FAIL_T1（64 样本多数票 0.632 < 多采取最好 0.682，sg 0.0308）；试验三 FAIL_T3（采纳率 4.44%，门槛 40%，运行 mv-t3-run1b）；试验三的修复已确认不改读数。当前为甲 jia_test_v1（代码公开提交 a34a6f3，单测 59 项与 selftest 12 场景通过）：厂内拉取后先 preflight（只用 CPU，不建运行目录），再 G0（运行名 jia-g0-run1，只推理，约 30–40 分钟四卡，估计），G0 判 PASS_G0 才跑 G1（运行名 jia-g1-run1，短训对照，两臂各 100 步，单种子，约 6–12 小时四卡，估计）。当前状态：代码就绪，厂内未开跑，无任何读数。厂内资源：保活训练为 Search-R1（基于 veRL），冷启动、不存检查点，周末可暂停，运行盘可扩清；xd-5090 不用于工作三。待办未核验：甲的核心机制与 TTRL 类不同（用金标签优化多数命中金答案），但 pass@k 一族是否已有 maj@k 版本，查新待办（待查）。",
-  "next_action": "厂内拉取公开仓库后运行甲的 preflight（只用 CPU），随后 chain 连跑 G0（jia-g0-run1，只推理）；G0 为 PASS_G0 自动接 G1（jia-g1-run1）。读数以厂内真实回传为准，回传前一律为待执行。若甲按协议收束，立即另选下一个方案，不因单个方案失败而停止。",
+  "updated_at": "2026-12-18T16:00+08:00",
+  "current_stage": "当前无现行方案：混合证据读者 mixread_v2 已按协议收束（2026-12-18，反馈 #92，MIX_PILOT_STOP）；新方向调研中（离线盘点已完成，联网查新与厂内训练链路的只读清点待做）",
+  "status": "研究目标 ICML 2027 纯方法论文（摘要 2027-01-15、全文 2027-01-23，北京时间 19:59；2026-12-18 距摘要 28 天）；范围为任何大模型方法，取向为稳，厂内 4×H800 是唯一实验平台。已收束：检索平滑 rspo_diag_v1（反馈 #74，UNTESTABLE_NO_NEARMISS）；知识随机化 kr_h1_v2.2（反馈 #80，H1_STOP_LENS）；方案 B 补检索论断认证（反馈 #71、#73，测不了）；候选一、候选二（被已有工作覆盖）；多数票诊断 mv_diag_v1（反馈 #81：PASS_T0、FAIL_T1、FAIL_T3）；甲 jia_test_v1/v2（反馈 #82、#83：G0 两次停在答题率 ≥ 98% 的有效性线，v1 为 97.46%）；选择差诊断 sel_diag_v1.2（反馈 #87，SEL_STOP：选择差 sg16 = 0.160 存在，但三条干预都没过门槛，主读数为 −0.026 至 −0.031）；可达性诊断 reach_diag_v1（反馈 #89，REACH_STOP：HQR 31.7% 对门槛 35%，EGR 9.9% 对门槛 60%）；混合证据读者 mixread_v1/v2（反馈 #90 FULL_LOAD_FAIL、#91 INVALID、#92 MIX_PILOT_STOP：试点 ISO 比自然微调低 2.175 个点，串答基线只有 0.55%）。新方向冻结门槛之前先测基线率与统计功效。厂内资源：保活训练记为基于 veRL 的 Search-R1（待只读清点核实）；显卡利用率只报告，不作停止判据。",
+  "next_action": "新方向：完成联网查新与厂内训练链路的只读清点后选定方向，先测基线率与统计功效，再冻结协议与门槛；读数以厂内真实回传为准，回传前一律为待执行。",
   "target_venue": {
     "primary": "ICML 2027"
   },
@@ -30,52 +30,52 @@
     {
       "key": "explore",
       "title": "方案探索与收束",
-      "what": "检索平滑、知识随机化、方案 B、两个候选与多数票诊断，均按冻结协议收束",
+      "what": "检索平滑、知识随机化、方案 B、两个候选、多数票诊断、甲、选择差诊断、可达性诊断与混合证据读者，均已按冻结协议收束",
       "progress": 100,
-      "progress_basis": "各方向均已按协议收束（见 experiment_results）",
+      "progress_basis": "各方向均已按协议收束（见 experiment_results 与决策日志）",
       "started": "timeline.start",
-      "ended": "2026-12-09",
-      "used_days": 26,
+      "ended": "2026-12-18",
+      "used_days": 35,
       "remaining_days": 0,
-      "eta": "2026-12-09",
+      "eta": "2026-12-18",
       "estimate": [],
       "basis": "已用天数自 timeline.start 起算，起点待用户确认"
     },
     {
-      "key": "jia",
-      "title": "当前试验：甲 jia_test_v1",
-      "what": "多数票目标：G0 只推理读前提与信号密度，判 PASS_G0 才跑 G1 短训对照（两臂各 100 步，单种子）",
+      "key": "newdir",
+      "title": "新方向调研与选定",
+      "what": "离线盘点已证实的问题与候选、联网查新、厂内训练链路的只读清点；选定后先测基线率与统计功效，再冻结协议",
       "progress": 25,
       "progress_basis": "4 个子步骤完成 1 个（按个数计，不按用时）",
-      "status_text": "代码完成，厂内未开跑",
+      "status_text": "离线盘点完成，查新与清点待做",
       "substeps": [
         {
-          "title": "代码",
+          "title": "离线盘点",
           "progress": 100
         },
         {
-          "title": "preflight",
+          "title": "联网查新",
           "progress": 0
         },
         {
-          "title": "G0",
+          "title": "训练链路清点",
           "progress": 0
         },
         {
-          "title": "G1",
+          "title": "选定并冻结",
           "progress": 0
         }
       ],
-      "started": "2026-12-09",
-      "used_days": 0.7,
-      "remaining_days": 4.3,
-      "eta": "2026-12-14",
+      "started": "2026-12-18",
+      "used_days": 0.3,
+      "remaining_days": 4,
+      "eta": "2026-12-22",
       "estimate": [
         "remaining_days",
         "eta"
       ],
-      "basis": "预计完成按协议排期（周五晚连跑 G0 与 G1、下周一判读），以 G0 通过为前提；G0 约 30–40 分钟、G1 约 6–12 小时四卡（估计），待 preflight 与冒烟实测校正",
-      "gate": "G0：可翻转集 ≥ 6%、SG ≥ 8 点、信号密度 ≥ 10%；G1：Maj@5 提升 ≥ 1.5 点且配对下界 > 0、贪心 EM 不劣于 1 点"
+      "basis": "预计完成按「12-22 前后选定」的排期估计，以查新与清点按时回收为前提",
+      "gate": "选定前完成基线率与统计功效核对；门槛在看数据前冻结"
     },
     {
       "key": "writing",
@@ -84,32 +84,79 @@
       "progress": 0,
       "progress_basis": "尚未开始写作",
       "used_days": 0,
-      "remaining_days": 45.2,
+      "remaining_days": 36.2,
       "eta": "2027-01-23T19:59+08:00",
       "estimate": [],
-      "basis": "预计完成取全文截止时刻（硬截止，不是估计），剩余为距截止的窗口；写作工作量未估；若甲收束需另选方案，窗口会被压缩",
+      "basis": "预计完成取全文截止时刻（硬截止，不是估计），剩余为距截止的窗口；写作工作量未估；新方向越晚选定，窗口越窄",
       "gate": "摘要 2027-01-15、全文 2027-01-23（北京时间 19:59）"
     }
   ],
   "experiment_results": [
     {
+      "id": "MIXREAD_V2",
+      "date": "2026-12-18",
+      "protocol": "mixread_v2",
+      "release": "3daa4c7",
+      "code": "aa0fdff",
+      "revision": "r1",
+      "feedback": 92,
+      "run": "mixread-run3",
+      "verdict": "MIX_PILOT_STOP",
+      "stop_lines": {
+        "S1": "不成立（K(NAT) = 626 ≥ 120）",
+        "S2": "成立（C(NAT) − C(ISO) = 11 − 6 = 5 < 40）",
+        "S3": "成立（n(ISO) − n(NAT) = 1825 − 1912 = −87 < −40）"
+      },
+      "validity": "全过；V5 200/200，打分最大偏差 0.00083（fp32）",
+      "earlier_runs": "mixread-run1（v1，反馈 #90）FULL_LOAD_FAIL；mixread-run2（v2，反馈 #91）INVALID（V5，bf16）",
+      "note": "S2 的门槛冻结前没有按基线串答率（0.55%）测算，注定成立；S3 是实打实的负读数。按协议收束，不重跑"
+    },
+    {
+      "id": "REACH_DIAG_V1",
+      "date": "2026-12-15",
+      "protocol": "reach_diag_v1",
+      "release": "87ffe49",
+      "code": "4f5e3b9",
+      "feedback": 89,
+      "run": "reach-diag-run2",
+      "verdict": "REACH_STOP",
+      "hqr": "332/1047 = 31.7%（门槛 35%）",
+      "egr": "156/1575 = 9.9%（门槛 60%）",
+      "note": "run1（反馈 #88）判 INVALID：V4 为 1543/1561，差的 18 条是带可分解重音的标题，NFD 与 NFC 写法比对不上；按 NFC 比较修复（代码 4f5e3b9）后 run2 有效"
+    },
+    {
+      "id": "SEL_DIAG_V1",
+      "date": "2026-12-14",
+      "protocol": "sel_diag_v1.2",
+      "release": "1e4d1d6",
+      "code": "6f2b476",
+      "feedback": 87,
+      "run": "sel-diag-run4",
+      "verdict": "SEL_STOP",
+      "note": "选择差存在（J1 sg16 = 0.160），但 EGS、CHS、SA 三条干预都没过门槛：主读数 (a) 为 −0.026 至 −0.031（门槛 +0.020 至 +0.030），其余读数最低 −0.121，唯一的正值 +0.0055 低于门槛 +0.010；与 run3 判定相同，最大差 0.29 个点"
+    },
+    {
       "id": "JIA_TEST_V1",
       "date": "2026-12-09",
       "protocol": "jia_test_v1",
       "release": "a34a6f3",
-      "verdict": "PENDING (code ready; factory run not started)",
+      "verdict": "UNTESTABLE_G0（反馈 #82：答题率 140,337/143,999 = 97.46% < 98%）；v2（反馈 #83）停在同一条有效性线；未继续，选择差的工作转入 sel_diag_v1",
       "stages": {
         "code": "100%",
-        "preflight": "0%",
-        "G0": "0%",
-        "G1": "0%"
+        "preflight": "100%",
+        "G0": "100%（UNTESTABLE_G0）",
+        "G1": "未运行"
       },
       "g0": "inference only on Search-R1 v0.3 3B, NQ test and HotpotQA dev, 64 samples per question; gates G0-i flippable set >= 6%, G0-ii SG >= 8 points, G0-iii signal density >= 10%",
       "g1": "only after PASS_G0: GRPO arm vs majority-vote arm, 100 steps each, single seed; gates G1-i Maj@5 gain >= 1.5 points with paired bootstrap lower bound > 0, G1-ii greedy EM not worse than 1 point",
       "tests": "59 unit tests and 12 selftest scenarios pass (local, standard library only)",
       "estimates": "G0 about 30-40 minutes, G1 about 6-12 hours on four GPUs (estimates from the protocol, to be checked by the preflight and the smoke run)",
       "novelty_check": "pending: core mechanism (gold-label objective on majority hitting the gold answer) differs from TTRL-style methods; whether the pass@k family already has a maj@k version is not yet checked",
-      "note": "No factory readout exists yet; do not report any result before the factory bundle returns."
+      "note": "No factory readout exists yet; do not report any result before the factory bundle returns.",
+      "feedback": [
+        82,
+        83
+      ]
     },
     {
       "id": "MV_DIAG_V1",
@@ -144,6 +191,7 @@
   "frozen_gates": {
     "JIA_TEST_V1": {
       "file": "research/protocols/jia_test_v1.md",
+      "status": "已收束：G0 两次停在答题率 ≥ 98% 的有效性线（反馈 #82、#83）",
       "G0": {
         "G0-i": "可翻转集 ≥ 6%，且自助下界 ≥ 4%：50·n_F ≥ 3N；下标 250 的重抽计数 × 25 ≥ N（N = 2,000）",
         "G0-ii": "SG ≥ 8 个点：Pass@16 − Maj@16 ≥ 8/100",
@@ -164,6 +212,13 @@
       "T0": "SG5 = pass@5 − Maj@5 ≥ 6/100：两臂中至少一个 100·(P − M) ≥ 6 × 2000（P：pass@5 的题数，M：Maj@5 得分和）",
       "T1": "(i) 50·n_F ≥ 3 × 1000 且自助下界计数 × 25 ≥ 1000，并且 (ii) SG ≥ 8/100；否则 FAIL_T1",
       "T3": "PASS_T3：5a ≥ 2n，且 20·a_L·n_H − 20·a_H·n_L ≤ 3·n_L·n_H（n 为 P1 分母，a 为采信数，L/H 为低/高把握三分位）；否则 FAIL_T3"
+    },
+    "MIXREAD_V2": {
+      "file": "research/protocols/mixread_v2.md",
+      "status": "已收束（MIX_PILOT_STOP，反馈 #92）",
+      "S1": "K(NAT) < 120 即停（现象不存在）",
+      "S2": "C(NAT) − C(ISO) < 40 即停（机制无效）",
+      "S3": "n(ISO) − n(NAT) < −40 即停（明显有害）"
     }
   },
   "upstreams": {

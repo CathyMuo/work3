@@ -1,10 +1,19 @@
 <section class="hero">
-  <div class="kicker">工作三 · ICML 2027 方法论文 · 当前试验：甲 jia_test_v1（多数票目标，代码就绪，厂内未开跑）</div>
-  <h1>把训练目标改成"多数票命中金答案"，能否在短训里优于 GRPO？</h1>
+  <div class="kicker">工作三 · ICML 2027 方法论文 · 当前无现行方案：混合证据读者 mixread_v2 已收束（2026-12-18），新方向调研中</div>
+  <h1>当前无现行方案，新方向调研中（2026-12-18）</h1>
   <div class="tags"><span>知识密集型检索</span><span>搜索智能体</span><span>强化学习</span></div>
 </section>
 <section class="sec">
-  <h2>研究问题与动机</h2>
+  <h2>2026-12-18 更新</h2>
+  <ul class="ticks">
+    <li><strong>混合证据读者 mixread_v2 收束：</strong>试点判 MIX_PILOT_STOP（反馈 #92）。停止线 S2、S3 成立，S1 不成立，有效性全过。ISO 比自然微调低 2.175 个点；串答基线只有 11/2000 = 0.55%，S2 的门槛冻结前没有按基线率测算。按协议不重跑。</li>
+    <li><strong>12-09 之后收束的还有：</strong>甲 jia_test_v1/v2（反馈 #82、#83）、选择差诊断 sel_diag_v1.2（反馈 #87，SEL_STOP）、可达性诊断 reach_diag_v1（反馈 #89，REACH_STOP）。</li>
+    <li><strong>下一步：</strong>联网查新与厂内训练链路的只读清点之后选定新方向；先测基线率与统计功效，再冻结门槛。</li>
+    <li><strong>说明：</strong>下面「研究问题与动机」与「当前状态」里的静态段落是 2026-12-09 甲 jia_test_v1 的快照，新方向冻结后重写；「当前状态」里的进度读 research/STATE.json，已更新。</li>
+  </ul>
+</section>
+<section class="sec">
+  <h2>研究问题与动机（2026-12-09 快照：甲 jia_test_v1，已收束）</h2>
   <ul class="ticks">
     <li><strong>问题：</strong>搜索智能体的训练目标是单次采样的正确率（GRPO 类方法），但部署时常用多数票或一致性，训练目标与部署目标不一致。</li>
     <li><strong>已有证据（试验零，通过）：</strong>留存轨迹上 pass@5 比 maj@5 高约 10 点（0.1016，门槛 ≥ 6 点），说明投票会丢掉正确答案。</li>
