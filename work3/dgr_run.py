@@ -1,0 +1,977 @@
+"""Orchestrator of the DGR first batch on the factory machine (protocol research/protocols/dgr_p1_v1.md):
+
+    python -m work3.dgr_run g0a --selftest   checks before any reading: the offline selftest, model fingerprints,
+                                              trainer interface probe, retrieval server, panels (1.3), the
+                                              256-question evaluation of INIT (recorded means equal verl's
+                                              per-source means) and the F3 self-check of 5.2 (alpha 1 gives INIT,
+                                              alpha 0 gives BASE0, tensor by tensor)
+    python -m work3.dgr_run g0a              run A of section 8 in its order: G0-R (section 2), the
+                                              learning-rate-0 dry run (4.6), then G0-C (delivered separately) and
+                                              F3 (section 5), which runs once the G0-C result exists
+    python -m work3.dgr_run g0b              run B of section 8: G0-B (section 3)
+    python -m work3.dgr_run selftest         offline checks on synthetic data (no GPU, verl or data)
+
+Every GPU run is a subprocess of the Search-R1 interpreter (work3.dgr_train run) started from the Search-R1
+directory; finished runs are kept and reused, so the same command resumes after an interruption. A technical stop
+ends the command with verdict STOP and the reason; decision outcomes (a component that does not pass, a collapse)
+are results, not failures. Resource readings are reported only. Screening summaries read TEST-S only; the full
+test set is summarised only for the G0-R evaluations of the official checkpoints, and TEST-C is never summarised.
+Standard library only at import time (pyarrow and torch are used by subprocesses); Python 3.9 compatible.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from work3 import dgr_panels, dgr_stats
+from work3.asset_formats import redact
+from work3.asset_inventory import code_fingerprint, gpu_facts, process_table, summarize_model, utc_now
+from work3.rspo_bundle import PART_MAX, build, parse, part_names, split
+
+REPO = Path(__file__).resolve().parents[1]
+PROTOCOL = "research/protocols/dgr_p1_v1.md"
+PROTOCOL_VERSION = "DGR-P1-v1"
+PROTOCOL_SHA256 = "3b1cd0b6667075737539f7d95e81aa02826a164970ddbb0410ec1bcc4f1509b9"
+CODE_FILES = ("scripts/dgr/run_g0a.sh", "scripts/dgr/run_g0b.sh", "work3/dgr_run.py", "work3/dgr_stats.py",
+              "work3/dgr_panels.py", "work3/dgr_verl.py", "work3/dgr_train.py", "work3/dgr_extrap.py",
+              "work3/sr1_reference.json", "work3/rspo_bundle.py", "work3/asset_inventory.py", "work3/asset_formats.py",
+              "work3/wiki_rsi_progress.py", PROTOCOL)
+OUT_NAME = "dgr-g0"
+WORKSPACE = "/root/develop/workspace"
+MODELS = {  # 1.1: directory under <workspace>/models and the digest16 of the asset inventory
+    "INIT": ("SearchR1-nq_hotpotqa_train-qwen2.5-3b-it-em-grpo", "e39e052bb32c0685"),
+    "BASE0": ("Qwen2.5-3B-Instruct", "a72cb172fedd4457"),
+    "REF1": ("SearchR1-nq_hotpotqa_train-qwen2.5-3b-em-grpo", "a176c10ecfef4fec"),
+    "REF2": ("SearchR1-nq_hotpotqa_train-qwen2.5-3b-em-grpo-v0.3", "b8b4e3d540b1f9bc"),
+    "REF3": ("SearchR1-nq_hotpotqa_train-qwen2.5-7b-it-em-grpo-v0.3", "9dd37a6564521274"),
+}
+DATA_DIR = "models/nq_hotpotqa_train"
+RETRIEVER_FLAGS = {"--index_path": "e5_Flat.index", "--corpus_path": "wiki-18.jsonl", "--retriever_name": "e5",
+                   "--retriever_model": "e5-base-v2"}
+VAL_BATCH_OFFICIAL = 256
+DRYRUN_STEPS = 16
+TAU_STEPS = (6, 16)
+PI_DEAD_PREMISE = 0.20
+LR = {"normal": {"B0": 1e-6, "B1": 2e-6, "kl": 0.001}, "fallback": {"B0": 5e-7, "B1": 1e-6, "kl": 0.005}}
+SEEDS_B0, SEEDS_B1, SEED_EXTRA = (1, 2, 3), (1, 2), 3
+F3_ALPHAS = (1.15, 1.30, 1.50)
+GPU_WAIT_SECONDS = 30
+RESOURCE_SECONDS = 60
+LOG_TAIL = 4000
+STEP_LINE = re.compile(r"^step:(\d+)\s+-\s+(.*)$")
+EXIT_PASS, EXIT_STOP, EXIT_USAGE = 0, 1, 2
+
+
+class Stop(RuntimeError):
+    """A technical stop (section 0.5): the reason is reported and the command ends."""
+
+
+def dump(value):
+    return json.dumps(value, ensure_ascii=True, sort_keys=True, indent=1) + "\n"
+
+
+def write_json(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(dump(value), encoding="ascii")
+    os.replace(temporary, path)
+
+
+def read_json(path):
+    with open(path, encoding="utf-8") as stream:
+        return json.load(stream)
+
+
+def say(**fields):
+    print(json.dumps(dict(fields, time=utc_now()), ensure_ascii=True, sort_keys=True), flush=True)
+
+
+def protocol_digest(root=REPO):
+    return hashlib.sha256((Path(root) / PROTOCOL).read_bytes()).hexdigest()
+
+
+def ascii_tail(path, limit=LOG_TAIL):
+    try:
+        with open(path, "rb") as stream:
+            stream.seek(max(0, os.path.getsize(path) - limit))
+            text = stream.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    return redact(text).encode("ascii", "backslashreplace").decode("ascii")
+
+
+# ----------------------------------------------------------------------------- configuration
+
+class Config:
+    def __init__(self, args):
+        from work3.wiki_rsi_progress import progress_root
+
+        self.workspace = args.workspace
+        self.sr1_root = os.path.abspath(args.sr1_root or os.path.join(self.workspace, "Search-R1-main"))
+        self.python = args.python or sys.executable
+        self.train_files = args.train_files or os.path.join(self.workspace, DATA_DIR, "train.parquet")
+        self.test_files = args.test_files or os.path.join(self.workspace, DATA_DIR, "test.parquet")
+        self.models = {key: os.path.join(self.workspace, "models", name) for key, (name, _) in MODELS.items()}
+        self.retriever_url = args.retriever_url
+        self.n_gpus = args.gpus
+        self.val_batch_fast = args.val_batch_fast
+        self.engineering = {"gpu_memory_utilization": args.gpu_memory_utilization,
+                            "max_num_batched_tokens": args.max_num_batched_tokens,
+                            "ppo_micro_batch_size": args.ppo_micro_batch_size}
+        self.out = Path(args.out).resolve() if args.out else progress_root() / OUT_NAME
+        self.gpu_wait = not args.no_gpu_wait
+
+
+def add_common(parser):
+    parser.add_argument("--out", default=None, help="output directory (default $WIKI_RSI_ROOT/dgr-g0)")
+    parser.add_argument("--workspace", default=WORKSPACE)
+    parser.add_argument("--sr1-root", default=None, help="Search-R1 directory (default <workspace>/Search-R1-main)")
+    parser.add_argument("--python", default=None, help="Search-R1 interpreter (default: this one)")
+    parser.add_argument("--train-files", default=None)
+    parser.add_argument("--test-files", default=None)
+    parser.add_argument("--retriever-url", default="http://127.0.0.1:8000/retrieve")
+    parser.add_argument("--gpus", type=int, default=4)
+    parser.add_argument("--val-batch-fast", type=int, default=1024, help="engineering: the high-throughput batch")
+    parser.add_argument("--gpu-memory-utilization", type=float, default=0.55, help="engineering")
+    parser.add_argument("--max-num-batched-tokens", type=int, default=8192, help="engineering")
+    parser.add_argument("--ppo-micro-batch-size", type=int, default=64, help="engineering")
+    parser.add_argument("--no-gpu-wait", action="store_true", help="do not wait for the GPUs to be free")
+
+
+# ----------------------------------------------------------------------------- environment (sections 0, 1.1, 1.2)
+
+def retriever_processes(table=None):
+    rows = []
+    for row in table if table is not None else process_table():
+        if "retrieval_server.py" not in " ".join(row["args"]):
+            continue
+        flags = {}
+        for position, arg in enumerate(row["args"]):
+            if arg == "--faiss_gpu":
+                flags[arg] = True
+            elif arg in RETRIEVER_FLAGS or arg == "--topk":
+                flags[arg] = row["args"][position + 1] if position + 1 < len(row["args"]) else ""
+        matches = all(os.path.basename(str(flags.get(flag, "")).rstrip("/")) == expected
+                      for flag, expected in RETRIEVER_FLAGS.items() if flag != "--retriever_name")
+        matches = matches and flags.get("--retriever_name") == RETRIEVER_FLAGS["--retriever_name"]
+        rows.append({"pid": row["pid"], "cwd": row.get("cwd"), "flags": flags, "matches": matches})
+    return rows
+
+
+def post_json(url, payload, timeout=120):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"})
+    with opener.open(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def retriever_health(url, post=post_json):
+    """The contract of 1.2 as generation.py reads it: three passages with contents for a query."""
+    try:
+        answer = post(url, {"queries": ["who wrote the novel war and peace"], "topk": 3, "return_scores": True})
+        result = answer["result"][0]
+        ok = len(result) == 3 and all(isinstance(item["document"]["contents"], str) for item in result)
+        return {"ok": ok, "passages": len(result), "scored": all("score" in item for item in result),
+                "first_title": result[0]["document"]["contents"].split("\n")[0][:80]}
+    except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError) as error:
+        return {"ok": False, "error": f"{type(error).__name__}: {error}"[:300]}
+
+
+def child_env(config, cpu_only=False):
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([config.sr1_root, str(REPO)] + (
+        [env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+    env.update({"HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
+                "WANDB_MODE": "disabled", "VLLM_NO_USAGE_STATS": "1", "DO_NOT_TRACK": "1",
+                "RAY_USAGE_STATS_ENABLED": "0", "TOKENIZERS_PARALLELISM": "true", "PYTHONDONTWRITEBYTECODE": "1"})
+    env.setdefault("VLLM_ATTENTION_BACKEND", "XFORMERS")
+    if cpu_only:
+        env["CUDA_VISIBLE_DEVICES"] = ""
+    return env
+
+
+def check_environment(config, out, label):
+    facts = {"label": label, "protocol": PROTOCOL, "protocol_version": PROTOCOL_VERSION,
+             "protocol_sha256": protocol_digest(), "started_utc": utc_now(), "python": config.python,
+             "sr1_root": config.sr1_root}
+    facts["code_fingerprint"], _ = code_fingerprint(REPO, CODE_FILES)
+    if facts["protocol_sha256"] != PROTOCOL_SHA256:
+        raise Stop(f"protocol file changed: {facts['protocol_sha256']} != {PROTOCOL_SHA256}")
+    models = {}
+    for key, (_, expected) in MODELS.items():
+        path = config.models[key]
+        if not os.path.isdir(path):
+            models[key] = {"path": path, "exists": False, "ok": False}
+            continue
+        found = summarize_model(path)
+        models[key] = {"path": path, "exists": True, "digest16": found["digest16"], "expected": expected,
+                       "ok": found["digest16"] == expected, "dtype": found["dtype"], "params": found["params"]}
+    facts["models"] = models
+    write_json(out / "env" / f"env_{label}.json", facts)
+    bad = [key for key, value in models.items() if not value["ok"]]
+    if bad:
+        raise Stop(f"model fingerprints do not match the protocol: {bad}")
+    probe_path = out / "env" / f"probe_{label}.json"
+    done = subprocess.run([config.python, "-B", "-m", "work3.dgr_train", "probe", "--out", str(probe_path)],
+                          cwd=config.sr1_root, env=child_env(config, cpu_only=True), capture_output=True, text=True,
+                          errors="replace")
+    if not probe_path.is_file():
+        raise Stop(f"interface probe did not run: {done.stderr[-1500:]}")
+    probe = read_json(probe_path)
+    facts["probe"] = {"verdict": probe["verdict"], "failed": [key for key, ok in probe["checks"].items() if not ok],
+                      "verl_file": probe["verl_file"], "blobs_differ": probe["blobs"]["differ"],
+                      "blobs_missing": probe["blobs"]["missing"], "python": probe["python"],
+                      "config_missing": probe.get("config_missing")}
+    processes = retriever_processes()
+    health = retriever_health(config.retriever_url)
+    facts["retriever"] = {"url": config.retriever_url, "processes": processes, "health": health}
+    facts["gpus"] = gpu_facts()
+    write_json(out / "env" / f"env_{label}.json", facts)
+    if probe["verdict"] != "PASS":
+        raise Stop(f"interface probe failed: {facts['probe']['failed']}")
+    if not any(row["matches"] for row in processes):
+        raise Stop("no running retrieval server with the E5 Flat index, the wiki-18 corpus and e5-base-v2")
+    if not health["ok"]:
+        raise Stop(f"retrieval server at {config.retriever_url} does not answer the contract: {health}")
+    return facts
+
+
+def busy_gpus(facts, table):
+    """GPU processes that are not a retrieval server (unknown pids count as busy)."""
+    servers = {row["pid"] for row in table if "retrieval_server.py" in " ".join(row["args"])}
+    busy = []
+    for gpu in facts.get("gpus", []):
+        for app in gpu.get("processes", []):
+            if app.get("pid") not in servers:
+                busy.append({"gpu": gpu["index"], "pid": app.get("pid"), "name": app.get("name"),
+                             "memory_mib": app.get("memory_mib")})
+    return busy
+
+
+def wait_for_gpus(config, label):
+    """Wait until only retrieval servers use the GPUs (keep-alive paused). Reported only, never a verdict."""
+    if not config.gpu_wait:
+        return 0.0
+    started = time.time()
+    while True:
+        facts = gpu_facts()
+        busy = busy_gpus(facts, process_table()) if facts.get("ok") else []
+        if not busy:
+            return round(time.time() - started, 1)
+        write_json(config.out / "gpu_wait.json", {"label": label, "busy": busy, "since_utc": utc_now(),
+                                                  "waited_seconds": round(time.time() - started, 1),
+                                                  "hint": "pause the keep-alive training; keep the retrieval server"})
+        time.sleep(GPU_WAIT_SECONDS)
+
+
+class ResourceSampler(threading.Thread):
+    """Samples utilization, power and memory of every GPU while a run goes on (reported only)."""
+
+    def __init__(self, seconds=RESOURCE_SECONDS, facts=gpu_facts):
+        super().__init__(daemon=True)
+        self.seconds, self.facts, self.samples = seconds, facts, {}
+        self.halt = threading.Event()
+
+    def run(self):
+        while not self.halt.wait(self.seconds):
+            found = self.facts()
+            for gpu in found.get("gpus", []) if found.get("ok") else []:
+                rows = self.samples.setdefault(str(gpu["index"]), [])
+                rows.append((gpu.get("utilization_pct"), gpu.get("power_w"), gpu.get("memory_used_mib")))
+
+    def stop(self):
+        self.halt.set()
+        self.join(timeout=5)
+        out = {}
+        for index, rows in sorted(self.samples.items()):
+            entry = {"samples": len(rows)}
+            for name, values in zip(("util_pct", "power_w", "mem_mib"), zip(*rows)):
+                present = [value for value in values if value is not None]
+                if present:
+                    entry[name] = round(statistics.mean(present), 1)
+            out[index] = entry
+        return out
+
+
+# ----------------------------------------------------------------------------- panels (1.3)
+
+PANEL_SCRIPT = """import sys
+from work3 import dgr_panels as p
+test, train = p.build(sys.argv[1], sys.argv[2])
+open(sys.argv[3] + '/test_panels.json', 'w').write(p.dump(test))
+open(sys.argv[3] + '/train_panels.json', 'w').write(p.dump(train))
+p.write_subset(sys.argv[2], test['smoke_rows'], sys.argv[3] + '/smoke.parquet')
+rows = p.read_parquet_rows(sys.argv[3] + '/smoke.parquet')
+open(sys.argv[3] + '/smoke.json', 'w').write(p.dump({'rows': len(rows), 'order_sha256': p.order_digest(rows),
+                                                     'positions': test['smoke_rows']}))
+"""
+
+
+def build_panels(config, out):
+    directory = out / "panels"
+    names = ("test_panels.json", "train_panels.json", "smoke.json")
+    if not all((directory / name).is_file() for name in names):
+        directory.mkdir(parents=True, exist_ok=True)
+        done = subprocess.run([config.python, "-B", "-c", PANEL_SCRIPT, config.train_files, config.test_files,
+                               str(directory)], cwd=str(REPO), env=child_env(config, cpu_only=True),
+                              capture_output=True, text=True, errors="replace")
+        if done.returncode != 0:
+            raise Stop(f"panels: {done.stderr[-1500:]}")
+    test, train, smoke = (read_json(directory / name) for name in names)
+    write_json(directory / "summary.json", dgr_panels.summary(test, train))
+    panels = {"ALL": dgr_panels.half_panel(test, "ALL"), "S": dgr_panels.half_panel(test, "S")}
+    return test, panels, smoke
+
+
+# ----------------------------------------------------------------------------- one run
+
+def run_settings(config, name, mode, model, val_files, val_batch, seed=1, steps=0, lr=0.0, kl=0.001,
+                 skip_validation=False):
+    return {"run": name, "mode": mode, "run_dir": str(config.out / "runs" / name), "model": model,
+            "train_files": config.train_files, "val_files": val_files, "val_batch_size": int(val_batch),
+            "seed": int(seed), "steps": int(steps), "lr": float(lr), "kl_coef": float(kl), "n_agent": 5,
+            "n_gpus": config.n_gpus, "retriever_url": config.retriever_url, "method": "none",
+            "skip_validation": bool(skip_validation), "val_keep_last": True, "engineering": dict(config.engineering)}
+
+
+def launch(config, settings):
+    """Run one verl job; a finished run with the same settings is reused. Returns the run directory."""
+    run_dir = Path(settings["run_dir"])
+    done_path = run_dir / "run_done.json"
+    if done_path.is_file() and read_json(done_path).get("settings") == settings:
+        return run_dir
+    if run_dir.exists():
+        run_dir.rename(run_dir.with_name(run_dir.name + ".failed-" + time.strftime("%Y%m%d%H%M%S")))
+    run_dir.mkdir(parents=True)
+    write_json(run_dir / "settings.json", settings)
+    waited = wait_for_gpus(config, settings["run"])
+    say(event="run_start", run=settings["run"], mode=settings["mode"], gpu_wait_seconds=waited)
+    sampler = ResourceSampler()
+    sampler.start()
+    started = time.time()
+    with open(run_dir / "train.log", "w", encoding="utf-8", errors="replace") as log:
+        code = subprocess.run([config.python, "-B", "-m", "work3.dgr_train", "run", "--settings",
+                               str(run_dir / "settings.json")], cwd=config.sr1_root, env=child_env(config),
+                              stdout=log, stderr=subprocess.STDOUT).returncode
+    seconds = round(time.time() - started, 1)
+    resources = sampler.stop()
+    say(event="run_end", run=settings["run"], returncode=code, seconds=seconds)
+    if code != 0 or not (run_dir / "fit_done.json").is_file():
+        raise Stop(f"run {settings['run']} failed (exit {code}): {ascii_tail(run_dir / 'train.log', 2500)}")
+    write_json(done_path, {"settings": settings, "seconds": seconds, "gpu_wait_seconds": waited,
+                           "resources": resources, "finished_utc": utc_now()})
+    return run_dir
+
+
+def read_records(path, expected_rows, expected_order):
+    """EM vector of one validation call, checked against the row count and (data_source, index) order."""
+    records = []
+    with open(path, encoding="ascii") as stream:
+        for line in stream:
+            if line.strip():
+                records.append(json.loads(line))
+    if len(records) != expected_rows:
+        raise Stop(f"{path}: {len(records)} records, {expected_rows} rows expected")
+    records.sort(key=lambda record: record["pos"])
+    if [record["pos"] for record in records] != list(range(expected_rows)):
+        raise Stop(f"{path}: record positions are not 0..{expected_rows - 1}")
+    if dgr_panels.order_digest([(record["source"], None, record["index"]) for record in records]) != expected_order:
+        raise Stop(f"{path}: the (data_source, index) order differs from the parquet rows")
+    return [int(record["em"]) for record in records], records
+
+
+def summarise_validation(run_dir, name, rows, order, panels, halves):
+    """The run's single validation call: consistency with verl's metrics, EM bitmap, summaries on `halves`."""
+    summaries = sorted((run_dir / "val").glob("val_*.summary.json"))
+    if len(summaries) != 1:
+        raise Stop(f"{name}: expected one validation call, found {len(summaries)}")
+    check = read_json(summaries[0])
+    if not check["consistent"]:
+        raise Stop(f"{name}: recorded per-source means differ from verl's metrics: {check['mismatch'][:3]}")
+    em, records = read_records(run_dir / "val" / summaries[0].name.replace(".summary.json", ".jsonl"), rows, order)
+    out = {"run": name, "rows": rows, "em_bitmap": dgr_panels.pack_bits(em), "metric_check": True,
+           "order_check": True, "searches_mean": statistics.mean(record["searches"] for record in records),
+           "no_answer": sum(1 for record in records if record["answer"] is None),
+           "response_tokens_mean": statistics.mean(record["response_tokens"] for record in records)}
+    for half in halves:
+        out[half] = dgr_stats.summary(em, panels[half])
+    write_json(run_dir / "run.json", out)
+    return dict(out, em=em)
+
+
+def evaluation(config, name, model, val_batch, test, panels, halves=("S",)):
+    run_dir = launch(config, run_settings(config, name, "eval", model, config.test_files, val_batch))
+    return summarise_validation(run_dir, name, test["rows"], test["order_sha256"], panels, halves)
+
+
+def strip(summary):
+    return {key: value for key, value in summary.items() if key != "em"}
+
+
+def em_of(run):
+    return dgr_panels.unpack_bits(run["em_bitmap"], run["rows"])
+
+
+# ----------------------------------------------------------------------------- selftest stages
+
+def stage_smoke(config, out, smoke):
+    """256 TEST-S questions of INIT at the official batch through the whole path; the per-question records align
+    with the subset's rows and their per-source means equal verl's."""
+    settings = run_settings(config, "smoke-init", "eval", config.models["INIT"], str(out / "panels" / "smoke.parquet"),
+                            VAL_BATCH_OFFICIAL)
+    run_dir = launch(config, settings)
+    result = summarise_validation(run_dir, "smoke-init", smoke["rows"], smoke["order_sha256"], {}, ())
+    summary = {"verdict": "PASS", "rows": result["rows"], "em_mean": sum(result["em"]) / len(result["em"]),
+               "metric_check": True, "order_check": True, "no_answer": result["no_answer"],
+               "searches_mean": result["searches_mean"], "seconds": read_json(run_dir / "run_done.json")["seconds"]}
+    write_json(out / "smoke.json", summary)
+    return summary
+
+
+def stage_f3_selfcheck(config, out):
+    directory = out / "f3"
+    directory.mkdir(parents=True, exist_ok=True)
+    check_path = directory / "selfcheck.json"
+    if not check_path.is_file() or not read_json(check_path).get("pass"):
+        subprocess.run([config.python, "-B", "-m", "work3.dgr_extrap", "selfcheck", "--init", config.models["INIT"],
+                        "--base", config.models["BASE0"], "--scratch", str(directory / "scratch"), "--result",
+                        str(check_path)], cwd=str(REPO), env=child_env(config, cpu_only=True))
+    if not check_path.is_file():
+        raise Stop("F3 self-check did not run")
+    check = read_json(check_path)
+    if not check.get("pass"):
+        raise Stop(f"F3 self-check failed (5.2): {json.dumps(check)[:800]}")
+    return check
+
+
+# ----------------------------------------------------------------------------- G0-R (section 2)
+
+def stage_g0r(config, out, test, panels):
+    init = config.models["INIT"]
+    both = ("ALL", "S")
+    official = evaluation(config, "eval-init-b256", init, VAL_BATCH_OFFICIAL, test, panels, both)
+    fast = evaluation(config, "eval-init-fast", init, config.val_batch_fast, test, panels, both)
+    consistency = dgr_stats.eval_consistency(official["em"], fast["em"], panels["ALL"])
+    result = {"official": strip(official), "fast": strip(fast), "consistency": consistency,
+              "fast_batch": config.val_batch_fast}
+    if consistency["fast_ok"]:
+        batch, r0 = config.val_batch_fast, fast
+    else:
+        repeat = evaluation(config, "eval-init-b256-repeat", init, VAL_BATCH_OFFICIAL, test, panels, both)
+        result["repeat"] = strip(repeat)
+        result["repeat_check"] = dgr_stats.repeat_consistent(official["em"], repeat["em"], panels["ALL"])
+        if not result["repeat_check"]["ok"]:
+            result["verdict"] = "STOP"
+            write_json(out / "g0r.json", result)
+            raise Stop("evaluation is not reproducible at the official batch (phi > 1.0%)")
+        batch, r0 = VAL_BATCH_OFFICIAL, official
+    result.update(val_batch=batch, r0_run=r0["run"], reproduction=dgr_stats.reproduction(r0["ALL"]["rates"]))
+    if result["reproduction"]["verdict"] == "stop":
+        result["verdict"] = "STOP"
+        write_json(out / "g0r.json", result)
+        raise Stop(f"R0 differs from the published numbers by {result['reproduction']['delta_m7']:.2f} in M7 (> 3.0)")
+    result["references"] = {key: strip(evaluation(config, "eval-" + key.lower(), config.models[key], batch, test,
+                                                  panels, both)) for key in ("REF1", "REF2", "REF3")}
+    result["verdict"] = "DONE"
+    write_json(out / "g0r.json", result)
+    return result
+
+
+# ----------------------------------------------------------------------------- dry run (4.6)
+
+def parse_step_log(text):
+    """{step: {metric: value}} from verl's console lines "step:N - key:value - ..."."""
+    steps = {}
+    for line in text.splitlines():
+        match = STEP_LINE.match(line.strip())
+        if not match:
+            continue
+        values = {}
+        for part in match.group(2).split(" - "):
+            key, colon, value = part.rpartition(":")
+            if colon:
+                try:
+                    values[key.strip()] = float(value)
+                except ValueError:
+                    pass
+        steps[int(match.group(1))] = values
+    return steps
+
+
+def read_steps(run_dir):
+    path = Path(run_dir) / "steps.jsonl"
+    if not path.is_file():
+        return []
+    with open(path, encoding="ascii") as stream:
+        return [json.loads(line) for line in stream if line.strip()]
+
+
+def step_time(run_dir, first, last):
+    """tau: median of verl's timing_s/step over steps first..last; the hook's cycle times when the log lacks them."""
+    metrics = parse_step_log((Path(run_dir) / "train.log").read_text(encoding="utf-8", errors="replace"))
+    values = [metrics[step]["timing_s/step"] for step in range(first, last + 1)
+              if "timing_s/step" in metrics.get(step, {})]
+    if len(values) == last - first + 1:
+        return statistics.median(values), "timing_s/step", metrics
+    cycles = [line["cycle_seconds"] for line in read_steps(run_dir)
+              if first <= line["step"] <= last and line.get("cycle_seconds")]
+    if not cycles:
+        raise Stop("the dry run has no step times")
+    return statistics.median(cycles), "hook_cycle_seconds", metrics
+
+
+def compact_step(line):
+    keep = ("step", "score_mean", "dead_fraction", "groups", "dead_groups", "all_right_groups", "odd_size_groups",
+            "logprob_absdiff_mean", "response_tokens_mean", "cycle_seconds", "hook_seconds", "questions_sha256")
+    return {key: line.get(key) for key in keep}
+
+
+def stage_dryrun(config, out, val_batch):
+    settings = run_settings(config, "dryrun-init", "dryrun", config.models["INIT"], config.test_files, val_batch,
+                            seed=1, steps=DRYRUN_STEPS, lr=0.0, skip_validation=True)
+    run_dir = launch(config, settings)
+    lines = read_steps(run_dir)
+    if len(lines) != DRYRUN_STEPS:
+        raise Stop(f"the dry run logged {len(lines)} steps, {DRYRUN_STEPS} expected")
+    tau, source, metrics = step_time(run_dir, *TAU_STEPS)
+    checkpoint = run_dir / "ckpt" / "actor" / f"global_step_{DRYRUN_STEPS}"
+    compare_path = run_dir / "weights_vs_init.json"
+    if not compare_path.is_file():
+        if not checkpoint.is_dir():
+            raise Stop(f"the dry run saved no checkpoint at {checkpoint}")
+        subprocess.run([config.python, "-B", "-m", "work3.dgr_extrap", "compare", "--a", config.models["INIT"],
+                        "--b", str(checkpoint), "--result", str(compare_path)], cwd=str(REPO),
+                       env=child_env(config, cpu_only=True))
+    if not compare_path.is_file():
+        raise Stop("the dry-run weight comparison did not run")
+    weights = read_json(compare_path)
+    if not weights.get("equal"):
+        raise Stop(f"learning rate 0 changed the weights or their names: {json.dumps(weights)[:800]}")
+    if checkpoint.is_dir():
+        shutil.rmtree(checkpoint)
+    groups = sum(line["groups"] for line in lines)
+    dead = sum(line["dead_groups"] for line in lines)
+    pi_dead = dead / groups if groups else None
+    result = {"tau": tau, "tau_source": source, "steps_rule": dgr_stats.step_rule(tau, gpus=config.n_gpus),
+              "pi_dead_train": pi_dead, "premise_pi_dead": pi_dead is not None and pi_dead >= PI_DEAD_PREMISE,
+              "dead_groups": dead, "groups": groups,
+              "odd_size_groups": sum(line["odd_size_groups"] for line in lines),
+              "questions": sum(line.get("questions") or 0 for line in lines),
+              "weights_equal_init": True, "weights_compare": {key: weights.get(key) for key in ("tensors", "dtype")},
+              "logprob_absdiff_max": max((line["logprob_absdiff_mean"] or 0.0) for line in lines),
+              "kl_loss": [metrics.get(step, {}).get("actor/kl_loss") for step in range(1, DRYRUN_STEPS + 1)],
+              "timing_s_step": [metrics.get(step, {}).get("timing_s/step") for step in range(1, DRYRUN_STEPS + 1)],
+              "steps": [compact_step(line) for line in lines]}
+    write_json(out / "dryrun.json", result)
+    return result
+
+
+# ----------------------------------------------------------------------------- F3 (section 5)
+
+def stage_f3(config, out, test, panels, r0, val_batch):
+    stage_f3_selfcheck(config, out)
+    directory = out / "f3"
+    runs = {}
+    for alpha in F3_ALPHAS:
+        model_dir = directory / f"alpha_{alpha:.2f}"
+        manifest = directory / f"alpha_{alpha:.2f}.json"
+        if not model_dir.is_dir():
+            done = subprocess.run([config.python, "-B", "-m", "work3.dgr_extrap", "extrapolate", "--init",
+                                   config.models["INIT"], "--base", config.models["BASE0"], "--alpha", repr(alpha),
+                                   "--out", str(model_dir), "--result", str(manifest)], cwd=str(REPO),
+                                  env=child_env(config, cpu_only=True))
+            if done.returncode != 0:
+                detail = read_json(manifest) if manifest.is_file() else {}
+                raise Stop(f"F3 extrapolation alpha={alpha} failed: {json.dumps(detail)[:600]}")
+        runs[alpha] = evaluation(config, f"eval-f3-{alpha:.2f}", str(model_dir), val_batch, test, panels)
+    decision = dgr_stats.f3_decision({alpha: run["em"] for alpha, run in runs.items()}, r0, panels["S"])
+    result = {"verdict": decision["verdict"], "decision": decision,
+              "runs": {f"{alpha:.2f}": strip(run) for alpha, run in runs.items()}}
+    write_json(out / "f3.json", result)
+    return result
+
+
+# ----------------------------------------------------------------------------- G0-B (section 3)
+
+def train_run(config, name, lr, kl, seed, steps, val_batch, test, panels):
+    settings = run_settings(config, name, "train", config.models["INIT"], config.test_files, val_batch, seed=seed,
+                            steps=steps, lr=lr, kl=kl)
+    run_dir = launch(config, settings)
+    lines = read_steps(run_dir)
+    if len(lines) != steps:
+        raise Stop(f"{name}: {len(lines)} steps logged, {steps} expected")
+    if not (run_dir / "ckpt" / "actor" / f"global_step_{steps}").is_dir():
+        raise Stop(f"{name}: no checkpoint of step {steps}")
+    summary = summarise_validation(run_dir, name, test["rows"], test["order_sha256"], panels, ("S",))
+    metrics = parse_step_log((run_dir / "train.log").read_text(encoding="utf-8", errors="replace"))
+    summary.update(train_em=[line["score_mean"] for line in lines],
+                   dead_fraction=[line["dead_fraction"] for line in lines],
+                   all_right_fraction=[line["all_right_groups"] / line["groups"] if line["groups"] else None
+                                       for line in lines],
+                   step_seconds=[metrics.get(step, {}).get("timing_s/step") for step in range(1, steps + 1)],
+                   pairing=[line.get("questions_sha256") for line in lines[:20]],
+                   seconds=read_json(run_dir / "run_done.json")["seconds"])
+    return summary
+
+
+def stage_g0b(config, out, test, panels):
+    dry, g0r = read_json(out / "dryrun.json"), read_json(out / "g0r.json")
+    steps, val_batch = dry["steps_rule"]["steps"], g0r["val_batch"]
+    r0 = read_json(out / "runs" / g0r["r0_run"] / "run.json")
+    r0_m6 = r0["S"]["M6"]
+    result = {"steps": steps, "val_batch": val_batch, "r0_run": g0r["r0_run"], "r0_m6_S": r0_m6, "configs": []}
+    runs = {}
+    for tag, label in (("", "normal"), ("f", "fallback")):
+        rates = LR[label]
+        runs = {}
+        for arm, seeds in (("B0", SEEDS_B0), ("B1", SEEDS_B1)):
+            for seed in seeds:
+                runs[(arm, seed)] = train_run(config, f"train-{arm.lower()}{tag}-s{seed}", rates[arm], rates["kl"],
+                                              seed, steps, val_batch, test, panels)
+        collapse = {f"{arm}-s{seed}": dgr_stats.collapsed(run["S"]["M6"], r0_m6, run["train_em"])
+                    for (arm, seed), run in runs.items()}
+        b0_collapsed = any(collapse[f"B0-s{seed}"]["collapsed"] for seed in SEEDS_B0)
+        result["configs"].append({"config": label, "rates": rates, "collapse": collapse, "b0_collapsed": b0_collapsed,
+                                  "runs": {f"{arm}-s{seed}": strip(run) for (arm, seed), run in runs.items()}})
+        if not b0_collapsed:
+            break
+    else:
+        result["verdict"] = "STOP"
+        write_json(out / "g0b.json", result)
+        raise Stop("continued training collapsed under both configurations (3.4)")
+    final = result["configs"][-1]
+    choice = dgr_stats.strong_baseline([runs[("B0", seed)]["S"]["M6"] for seed in SEEDS_B0],
+                                       [runs[("B1", seed)]["S"]["M6"] for seed in SEEDS_B1])
+    result["strong_baseline"] = choice
+    arm = choice["choice"]
+    tag = "f" if final["config"] == "fallback" else ""
+    if arm == "B1":
+        extra = train_run(config, f"train-b1{tag}-s{SEED_EXTRA}", final["rates"]["B1"], final["rates"]["kl"],
+                          SEED_EXTRA, steps, val_batch, test, panels)
+        runs[("B1", SEED_EXTRA)] = extra
+        final["runs"][f"B1-s{SEED_EXTRA}"] = strip(extra)
+        final["collapse"][f"B1-s{SEED_EXTRA}"] = dgr_stats.collapsed(extra["S"]["M6"], r0_m6, extra["train_em"])
+    seeds = (1, 2, 3)
+    plan = dgr_stats.compare([runs[(arm, 1)]["em"]], [runs[(arm, 2)]["em"]], panels["S"])
+    result["seed_count"] = dgr_stats.seed_count(plan["se_items"], [runs[(arm, seed)]["S"]["M6"] for seed in seeds])
+    result["bstar"] = {"arm": arm, "lr": final["rates"][arm], "kl": final["rates"]["kl"], "config": final["config"],
+                       "runs": [f"{arm}-s{seed}" for seed in seeds],
+                       "any_collapsed": any(final["collapse"][f"{arm}-s{seed}"]["collapsed"] for seed in seeds)}
+    vs_r0 = dgr_stats.compare([runs[(arm, seed)]["em"] for seed in seeds], [em_of(r0)], panels["S"])
+    result["bstar_vs_r0"] = {key: vs_r0.get(key) for key in ("kind", "dbar", "se_items", "sigma_hat", "sigma_u",
+                                                             "se_u")}
+    result["pairing"] = {f"B0-B1-s{seed}": runs[("B0", seed)]["pairing"] == runs[("B1", seed)]["pairing"]
+                         for seed in SEEDS_B1}
+    result["pairing"]["B0-s1-vs-s2-differ"] = runs[("B0", 1)]["pairing"] != runs[("B0", 2)]["pairing"]
+    result["verdict"] = "UNDERPOWERED" if result["seed_count"]["underpowered"] else "DONE"
+    write_json(out / "g0b.json", result)
+    return result
+
+
+# ----------------------------------------------------------------------------- bundle
+
+def git_head():
+    try:
+        done = subprocess.run(["git", "--no-optional-locks", "-c", "safe.directory=*", "-C", str(REPO), "rev-parse",
+                               "HEAD"], capture_output=True, text=True, timeout=30)
+        return done.stdout.strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def bundle(out, experiment, verdict, reason, names, runs=()):
+    """The pure-ASCII return bundle: the named result files, and per run its summary, settings, steps, timing and the
+    tail of its log."""
+    sections = []
+    for name in names:
+        if (out / name).is_file():
+            sections.append((name.replace("/", "_"), (out / name).read_bytes()))
+    for name in runs:
+        run_dir = out / "runs" / name
+        for part in ("run.json", "run_done.json", "events.jsonl", "fit_done.json"):
+            if (run_dir / part).is_file():
+                sections.append((f"{name}_{part}", (run_dir / part).read_bytes()))
+        steps = read_steps(run_dir)
+        if steps:
+            sections.append((f"{name}_steps.json", dump([compact_step(line) for line in steps]).encode("ascii")))
+        tail = ascii_tail(run_dir / "train.log")
+        if tail is not None:
+            sections.append((f"{name}_train_log_tail.txt", tail.encode("ascii")))
+    fingerprint, _ = code_fingerprint(REPO, CODE_FILES)
+    header = {"experiment": experiment, "verdict": verdict, "reason": (reason or "none")[:300].replace("\n", " "),
+              "head": git_head(), "fingerprint": fingerprint, "protocol": PROTOCOL_VERSION,
+              "protocol_sha256": PROTOCOL_SHA256}
+    data = build(header, sections)
+    directory = out / ("bundle_" + experiment)
+    directory.mkdir(parents=True, exist_ok=True)
+    for old in directory.glob("return_bundle*.txt"):
+        old.unlink()
+    parts = split(data)
+    names_written = part_names(len(parts))
+    for name, part in zip(names_written, parts):
+        (directory / name).write_bytes(part)
+    return [str(directory / name) for name in names_written], all(len(part) <= PART_MAX for part in parts)
+
+
+def run_names(out, prefixes):
+    if not (out / "runs").is_dir():
+        return []
+    return sorted(item.name for item in (out / "runs").iterdir()
+                  if item.is_dir() and ".failed-" not in item.name and item.name.startswith(prefixes))
+
+
+def finish(out, experiment, verdict, reason, stages, names, prefixes):
+    summary = {"experiment": experiment, "verdict": verdict, "reason": reason, "stages": stages,
+               "protocol": PROTOCOL_VERSION, "finished_utc": utc_now()}
+    write_json(out / f"{experiment}.json", summary)
+    files, within = bundle(out, experiment, verdict, reason, [f"{experiment}.json"] + list(names),
+                           run_names(out, prefixes))
+    summary.update(bundle=files, bundle_parts_within_limit=within)
+    print(json.dumps(summary, ensure_ascii=True), flush=True)
+    return EXIT_PASS if verdict == "PASS" and within else EXIT_STOP
+
+
+def guarded(function):
+    try:
+        return "PASS", None, function()
+    except Stop as error:
+        return "STOP", str(error), None
+    except Exception as error:  # unexpected: reported with the trace
+        return "FAIL", f"{type(error).__name__}: {error} | {traceback.format_exc()[-1200:]}", None
+
+
+# ----------------------------------------------------------------------------- commands
+
+def run_g0a_selftest(config):
+    out = config.out
+    out.mkdir(parents=True, exist_ok=True)
+    stages = {}
+
+    def body():
+        passed, checks = selftest()
+        stages["offline"] = "PASS" if passed else {key: value for key, value in checks.items() if not value}
+        if not passed:
+            raise Stop(f"offline selftest failed: {stages['offline']}")
+        env = check_environment(config, out, "selftest")
+        stages["env"] = {"probe": env["probe"]["verdict"], "blobs_differ": env["probe"]["blobs_differ"],
+                         "retriever": env["retriever"]["health"].get("first_title")}
+        test, _, smoke = build_panels(config, out)
+        stages["panels"] = {"rows": test["rows"], "duplicates": test["duplicates"], "smoke": smoke["rows"]}
+        stages["smoke"] = stage_smoke(config, out, smoke)
+        check = stage_f3_selfcheck(config, out)
+        stages["f3_selfcheck"] = {"pass": check["pass"], "tensors": check["tensors"]}
+        fingerprint, _ = code_fingerprint(REPO, CODE_FILES)
+        write_json(out / "selftest.json", {"verdict": "PASS", "fingerprint": fingerprint, "stages": stages,
+                                           "finished_utc": utc_now()})
+
+    verdict, reason, _ = guarded(body)
+    return finish(out, "dgr_g0a_selftest", verdict, reason, stages,
+                  ["env/env_selftest.json", "env/probe_selftest.json", "panels/summary.json", "smoke.json",
+                   "f3/selfcheck.json", "gpu_wait.json"], ("smoke-",))
+
+
+def require_selftest(out):
+    path = out / "selftest.json"
+    if not path.is_file() or read_json(path).get("verdict") != "PASS":
+        raise Stop("run the selftest first (run_g0a.sh --selftest) in this output directory")
+    fingerprint, _ = code_fingerprint(REPO, CODE_FILES)
+    if read_json(path).get("fingerprint") != fingerprint:
+        raise Stop("the code changed since the selftest passed; run the selftest again")
+
+
+def run_g0a(config):
+    out = config.out
+    out.mkdir(parents=True, exist_ok=True)
+    stages = {}
+
+    def body():
+        require_selftest(out)
+        check_environment(config, out, "g0a")
+        test, panels, _ = build_panels(config, out)
+        g0r = stage_g0r(config, out, test, panels)
+        stages["g0r"] = {"reproduction": g0r["reproduction"]["verdict"], "val_batch": g0r["val_batch"],
+                         "phi": g0r["consistency"]["phi"]}
+        dry = stage_dryrun(config, out, g0r["val_batch"])
+        stages["dryrun"] = {"tau": dry["tau"], "steps": dry["steps_rule"]["steps"], "pi_dead": dry["pi_dead_train"],
+                            "premise_pi_dead": dry["premise_pi_dead"]}
+        if not (out / "g0c.json").is_file():
+            stages["g0c"] = "not run: delivered by its own entry; F3 follows it (section 8 order)"
+            return
+        stages["g0c"] = "found"
+        r0 = read_json(out / "runs" / g0r["r0_run"] / "run.json")
+        f3 = stage_f3(config, out, test, panels, em_of(r0), g0r["val_batch"])
+        stages["f3"] = {"verdict": f3["verdict"], "alpha_star": f3["decision"]["alpha_star"]}
+
+    verdict, reason, _ = guarded(body)
+    return finish(out, "dgr_g0a", verdict, reason, stages,
+                  ["env/env_g0a.json", "env/probe_g0a.json", "panels/summary.json", "g0r.json", "dryrun.json",
+                   "f3/selfcheck.json", "f3.json", "gpu_wait.json"], ("eval-", "dryrun-"))
+
+
+def run_g0b(config):
+    out = config.out
+    stages = {}
+
+    def body():
+        require_selftest(out)
+        for name in ("g0r.json", "dryrun.json"):
+            if not (out / name).is_file():
+                raise Stop(f"{name} is missing: run A (run_g0a.sh) first")
+        check_environment(config, out, "g0b")
+        test, panels, _ = build_panels(config, out)
+        result = stage_g0b(config, out, test, panels)
+        stages.update(g0b=result["verdict"], bstar=result["bstar"], seeds=result["seed_count"]["seeds"])
+
+    verdict, reason, _ = guarded(body)
+    return finish(out, "dgr_g0b", verdict, reason, stages, ["env/env_g0b.json", "g0b.json", "gpu_wait.json"],
+                  ("train-",))
+
+
+# ----------------------------------------------------------------------------- offline selftest
+
+class _Tensor:
+    """List-backed stand-in for the parts of the tensor API the hooks use on non-torch values."""
+
+    def __init__(self, rows):
+        self.rows = rows
+        self.shape = (len(rows), len(rows[0]) if rows else 0)
+
+    def tolist(self):
+        return [list(row) for row in self.rows]
+
+
+class _Data:
+    def __init__(self, batch, non_tensor):
+        self.batch, self.non_tensor_batch = batch, non_tensor
+
+
+class _Tokenizer:
+    def batch_decode(self, rows):
+        return ["".join(chr(token) for token in row) for row in rows]
+
+
+def _codes(text, width):
+    values = [ord(char) for char in text][:width]
+    keep = min(len(text), width)
+    return values + [0] * (width - len(values)), [1] * keep + [0] * (width - keep)
+
+
+def selftest():
+    """Offline checks of the pieces every factory stage depends on."""
+    from work3 import dgr_extrap, dgr_train, dgr_verl
+
+    checks = {}
+    checks["protocol_sha256"] = protocol_digest() == PROTOCOL_SHA256
+    checks["f_factors"] = [round(dgr_stats.f_factor(count), 3) for count in (3, 5, 8)] == [2.117, 1.558, 1.353]
+    stats = dgr_stats.compare([[1, 0, 1, 1]], [[0, 0, 1, 0]], {"a": [0, 1], "b": [2, 3]}, sources=("a", "b"))
+    checks["deterministic_pair"] = abs(stats["dbar"] - 50.0) < 1e-9 and abs(stats["se_items"] - 35.355339) < 1e-5
+    checks["step_rule"] = dgr_stats.step_rule(110.0)["steps"] == 150 and dgr_stats.step_rule(250.0)["steps"] == 100
+    rows = []
+    for source in dgr_stats.SOURCES7:
+        rows += [(source, f"question {source} {position}", position) for position in range(800)]
+    rows.append(("nq", "question nq 5", 800))
+    test = dgr_panels.test_panels(rows, expected_rows=None)
+    halves = {half: dgr_panels.half_panel(test, half) for half in ("S", "C", "ALL")}
+    size = {half: sum(len(value) for value in panel.values()) for half, panel in halves.items()}
+    checks["panels"] = test["duplicates"] == 1 and len(test["ssub_rows"]) == 2100 and len(test["smoke_rows"]) == 256
+    checks["halves_partition"] = size["S"] + size["C"] == size["ALL"] == len(rows) - 1
+    settings = {"run": "x", "mode": "train", "run_dir": "/tmp/x", "model": "/m", "train_files": "/t",
+                "val_files": "/v", "val_batch_size": 256, "steps": 150, "lr": 1e-6, "kl_coef": 0.001,
+                "retriever_url": "http://h/r"}
+    overrides = dict(item.split("=", 1) for item in dgr_train.compose(settings))
+    total = int(overrides["trainer.total_training_steps"])
+    warm = int(float(overrides["actor_rollout_ref.actor.optim.lr_warmup_steps_ratio"]) * total)
+    checks["overrides_train"] = total == 151 and warm == 10 and overrides["trainer.save_freq"] == "150" and \
+        overrides["max_turns"] == "4" and overrides["retriever.topk"] == "3" and \
+        overrides["+trainer.val_before_train"] == "false"
+    dry = dict(item.split("=", 1) for item in dgr_train.compose(dict(settings, mode="dryrun", steps=16)))
+    checks["overrides_dryrun"] = dry["actor_rollout_ref.actor.optim.lr"] == "0.0" and \
+        dry["trainer.total_training_steps"] == "17" and dry["trainer.save_freq"] == "16"
+    with tempfile.TemporaryDirectory(prefix="dgr-selftest-") as scratch:
+        width = 48
+        texts = ["<answer>a</answer>", "<answer>b</answer>", "x", "<search>q</search><answer>c</answer>"]
+        responses, masks = [], []
+        for text in texts:
+            codes, mask = _codes(text, width)
+            responses.append(codes)
+            masks.append([1, 1] + mask)
+        scores = [[0.0] * width for _ in texts]
+        scores[0][3] = 1.0
+        batch = {"responses": _Tensor(responses), "attention_mask": _Tensor(masks),
+                 "prompts": _Tensor([[7, 8]] * len(texts)), "token_level_scores": _Tensor(scores),
+                 "old_log_probs": _Tensor([[0.5] * width for _ in texts]),
+                 "ref_log_prob": _Tensor([[0.25] * width for _ in texts])}
+        log = os.path.join(scratch, "steps.jsonl")
+        hook = dgr_verl.AdvantageHook(lambda value, *a, **k: value, log, n_agent=2)
+        hook(_Data(batch, {"uid": ["u1", "u1", "u2", "u2"]}))
+        line = json.loads(Path(log).read_text(encoding="ascii"))
+        checks["advantage_hook"] = line["dead_groups"] == 1 and line["live_groups"] == 1 and \
+            abs(line["logprob_absdiff_mean"] - 0.25) < 1e-12 and line["questions"] == 1
+        recorder = dgr_verl.ValRecorder(lambda value: _Tensor(scores), _Tokenizer(), scratch)
+        recorder.begin()
+        recorder(_Data(batch, {"data_source": ["nq", "nq", "popqa", "popqa"], "index": [0, 1, 0, 1]}))
+        result = recorder.end({"val/test_score/nq": 0.5, "val/test_score/popqa": 0.0})
+        records = [json.loads(item) for item in Path(result["path"]).read_text(encoding="ascii").splitlines()]
+        checks["val_recorder"] = result["consistent"] and [record["answer"] for record in records] == \
+            ["a", "b", None, "c"] and records[3]["searches"] == 1 and [r["em"] for r in records] == [1, 0, 0, 0]
+        recorder.begin()
+        recorder(_Data(batch, {"data_source": ["nq", "nq", "popqa", "popqa"], "index": [0, 1, 0, 1]}))
+        checks["val_recorder_mismatch"] = not recorder.end({"val/test_score/nq": 0.75})["consistent"]
+    checks["extrap_exact_ends"] = all(dgr_extrap.value_at(t0, t1, 1.0) == t1 and dgr_extrap.value_at(t0, t1, 0.0) == t0
+                                      for t0, t1 in ((0.1, 0.7), (-3.3e-3, 2.9e-2), (1e-8, -5.0)))
+    pairs, problems = dgr_extrap.plan({"lm_head.weight": [4, 2], "model.embed_tokens.weight": [4, 2]},
+                                      {"model.embed_tokens.weight": [4, 2]}, base_tied=True)
+    checks["extrap_tied_mapping"] = not problems and dict(pairs)["lm_head.weight"] == "model.embed_tokens.weight"
+    header, sections = parse(build({"experiment": "selftest"}, [("a.json", b'{"x": 1}\n')]).decode("ascii"))
+    checks["bundle_roundtrip"] = header["experiment"] == "selftest" and sections[0]["ok"]
+    checks["step_log_parse"] = parse_step_log("step:3 - timing_s/step:101.500 - actor/kl_loss:0.000\n")[3][
+        "timing_s/step"] == 101.5
+    table = [{"pid": 7, "args": ["python", "search_r1/search/retrieval_server.py", "--index_path", "/w/e5_Flat.index",
+                                 "--corpus_path", "/w/wiki-18.jsonl", "--topk", "3", "--retriever_name", "e5",
+                                 "--retriever_model", "/w/e5-base-v2/", "--faiss_gpu"], "cwd": "/r"},
+             {"pid": 9, "args": ["python", "train.py"], "cwd": "/r"}]
+    found = retriever_processes(table)
+    gpus = {"gpus": [{"index": 0, "processes": [{"pid": 7}, {"pid": 9}]}]}
+    checks["gpu_gate"] = found[0]["matches"] and [row["pid"] for row in busy_gpus(gpus, table)] == [9]
+    return all(checks.values()), checks
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    one = sub.add_parser("g0a")
+    add_common(one)
+    one.add_argument("--selftest", action="store_true", help="the checks before any reading")
+    add_common(sub.add_parser("g0b"))
+    sub.add_parser("selftest")
+    args = parser.parse_args(argv)
+    if args.command == "selftest":
+        passed, checks = selftest()
+        print(json.dumps({"selftest": "PASS" if passed else "FAIL", "checks": checks}))
+        return EXIT_PASS if passed else EXIT_STOP
+    config = Config(args)
+    if not os.path.isdir(config.sr1_root):
+        print(json.dumps({"verdict": "REFUSED", "reason": f"{config.sr1_root} is not a directory"}))
+        return EXIT_USAGE
+    if args.command == "g0b":
+        return run_g0b(config)
+    return run_g0a_selftest(config) if args.selftest else run_g0a(config)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

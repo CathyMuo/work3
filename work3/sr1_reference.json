@@ -1,0 +1,1011 @@
+{
+ "commit": "598e61bd1d36895726d28a8d06b3a15bed19f5d3",
+ "commit_date": "2025-11-13T15:56:32-06:00",
+ "files": {
+  ".gitignore": {
+   "blob": "be07f884731029d4ced93aa284b0d3ee06b57371",
+   "size": 1363
+  },
+  "LICENSE": {
+   "blob": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+   "size": 11358
+  },
+  "Notice.txt": {
+   "blob": "ade439da525ac3f82936e131a1ae386f43207fd8",
+   "size": 57
+  },
+  "README.md": {
+   "blob": "86259e3ab90c2a57b459a09584512e62f1189d1a",
+   "size": 16768
+  },
+  "VERL_README.md": {
+   "blob": "b6bc92a6fd3329a1ccdca91c06e2f950b5cd282a",
+   "size": 6481
+  },
+  "docs/experiment_log.md": {
+   "blob": "f6db08ba0d99c527bd672e2b9407062aefeb2808",
+   "size": 2194
+  },
+  "docs/multinode.md": {
+   "blob": "14334b21bced2a10785df0337e8f1f97727f6f7c",
+   "size": 5529
+  },
+  "docs/retriever.md": {
+   "blob": "5a475edf77df2f5b1ffca332f0f4be0479f70ec5",
+   "size": 5470
+  },
+  "example/case.txt": {
+   "blob": "a1193b5d58c2981b285922b0dca9a7fc2446fe71",
+   "size": 8653
+  },
+  "example/corpus.jsonl": {
+   "blob": "a12167be1177c6437a808275079e319d61d5f90d",
+   "size": 6399
+  },
+  "example/multinode/train_grpo_multinode_32b.sh": {
+   "blob": "7add38592fe9194d02189d59669317316839047e",
+   "size": 3247
+  },
+  "example/multinode/train_grpo_multinode_72b.sh": {
+   "blob": "100e928fff67fdfdcfdf00ecd1d3924b97d07d4c",
+   "size": 3020
+  },
+  "example/multinode/train_ppo_multinode_32b.sh": {
+   "blob": "0cc93adaf092829158b06a49245bf7026b04fc14",
+   "size": 3329
+  },
+  "example/retriever/retrieval_launch_ann.sh": {
+   "blob": "f7dc3e7a2b43ef2e5bc84ee340a41be268591cd3",
+   "size": 522
+  },
+  "example/retriever/retrieval_launch_bm25.sh": {
+   "blob": "6c4e1dce623ef6c527743f18289e4e046c4e6b16",
+   "size": 398
+  },
+  "example/retriever/retrieval_launch_google.sh": {
+   "blob": "de0090273dfbca17a7a589dc19ca6366cbcb07dc",
+   "size": 460
+  },
+  "example/retriever/retrieval_launch_hierarchical.sh": {
+   "blob": "7536b80866094c5560fedf345cbfbb48ad8115cd",
+   "size": 861
+  },
+  "example/retriever/retrieval_launch_serpapi.sh": {
+   "blob": "c59d0189a99b2029c39bc80126633a517543a7e7",
+   "size": 311
+  },
+  "infer.py": {
+   "blob": "5b93fa84f09b8fc9e6301f41e291c6cec2fb756b",
+   "size": 5180
+  },
+  "public/head.png": {
+   "blob": "7abb5ea10f137a44900ab31f373472ba44b17d6a",
+   "size": 109219
+  },
+  "public/llama32-3b.png": {
+   "blob": "a86913c1e7a2a479ff750efd33fa6b5d7e2335e9",
+   "size": 112678
+  },
+  "public/logo.png": {
+   "blob": "f6882f521582784f95cc5e3fc8c70d9bc7509494",
+   "size": 1345086
+  },
+  "public/main.png": {
+   "blob": "1415c95dd84171129cfd532c6839602844ece5fa",
+   "size": 456505
+  },
+  "public/multi-turn.png": {
+   "blob": "eb3db0a7c739f3abe9933bd321fcc79f05e260d1",
+   "size": 644091
+  },
+  "public/single-turn.png": {
+   "blob": "c7405e8925d51cf422c069d8d4ff7036b92e47e0",
+   "size": 387393
+  },
+  "public/status.png": {
+   "blob": "5c6d80086a7b8950f9a0abf09f1fa66a2b0e31de",
+   "size": 60021
+  },
+  "public/worker.png": {
+   "blob": "a14b521621baa239aca6ddc772326da41801b553",
+   "size": 31303
+  },
+  "pyproject.toml": {
+   "blob": "3d361848f54f7fc2da0b6cfafedfadc42e91de7b",
+   "size": 2219
+  },
+  "requirements.txt": {
+   "blob": "5381179bae61fa7ef65e98b483544e57b0f671bb",
+   "size": 153
+  },
+  "retrieval_launch.sh": {
+   "blob": "c561b1fc0eaf69472ece7eb96afd42c0186ff284",
+   "size": 578
+  },
+  "scripts/data_process/nq.py": {
+   "blob": "a7fcbf2ae354d9ca2a38805eda842e97a829511f",
+   "size": 3259
+  },
+  "scripts/data_process/nq_rag.py": {
+   "blob": "8ce77376ffbbf0fe7e72809070e225f50e2033eb",
+   "size": 5194
+  },
+  "scripts/data_process/nq_search.py": {
+   "blob": "8d9e04561eee70dc4bf20713b4666cb00f424669",
+   "size": 3570
+  },
+  "scripts/data_process/qa_search_test_merge.py": {
+   "blob": "6bc98b81511824b445c392fe3e5462829ec28463",
+   "size": 4285
+  },
+  "scripts/data_process/qa_search_train_merge.py": {
+   "blob": "ac8de657b97bff9b084dcd718edfcfab9201b2b5",
+   "size": 3790
+  },
+  "scripts/download.py": {
+   "blob": "f8438a45711e4d170f6b3e6c34ca740951a9ab70",
+   "size": 834
+  },
+  "scripts/download.sh": {
+   "blob": "e33e717dfb2900a885d600396dc6bbd9921a1c1c",
+   "size": 118
+  },
+  "scripts/nq_hotpotqa/README.md": {
+   "blob": "ad48c1169e9a9687c057662df49bcd15784e4bcc",
+   "size": 783
+  },
+  "scripts/nq_hotpotqa/data_process.sh": {
+   "blob": "ae1b45be776bf596c3c93e79315fd334ee6d5407",
+   "size": 469
+  },
+  "scripts/nq_hotpotqa/evaluate.sh": {
+   "blob": "1b0067fda90778d0d5d3a8b0c8bf6aef2a7024b1",
+   "size": 2831
+  },
+  "scripts/nq_hotpotqa/v0.1/train_grpo.sh": {
+   "blob": "8386975357a5e3a4ba2ecc465679ad213429f385",
+   "size": 3805
+  },
+  "scripts/nq_hotpotqa/v0.1/train_ppo.sh": {
+   "blob": "8a060d65caf9a571ddc49c9bc4f0d117dda14b24",
+   "size": 4109
+  },
+  "scripts/nq_hotpotqa/v0.2/train_grpo.sh": {
+   "blob": "240acb5a5d7d1e4d99d8e152acee951eb8badbbe",
+   "size": 3553
+  },
+  "scripts/nq_hotpotqa/v0.2/train_ppo.sh": {
+   "blob": "577f17d13c2aa1d486d6af3a605e0030ca4a4387",
+   "size": 3902
+  },
+  "scripts/nq_hotpotqa/v0.3/train_grpo_format.sh": {
+   "blob": "ec766ca0362ade6d2db5222f82b319be3c111c8b",
+   "size": 4118
+  },
+  "scripts/nq_hotpotqa/v0.3/train_ppo_format.sh": {
+   "blob": "15ac4df5706d44a7f220c28dc5c6d16c7d5cc715",
+   "size": 4320
+  },
+  "scripts/upload.py": {
+   "blob": "236339730a881d7dcf7151b975ad4f3550239811",
+   "size": 395
+  },
+  "scripts/upload.sh": {
+   "blob": "0c3a21c79004acfed33e37c1662e411e634d0399",
+   "size": 99
+  },
+  "search_r1/__init__.py": {
+   "blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+   "size": 0
+  },
+  "search_r1/llm_agent/__init__.py": {
+   "blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+   "size": 0
+  },
+  "search_r1/llm_agent/generation.py": {
+   "blob": "6b68cb003ac3f943d45eb8d5cf48a7ebee5cd1f6",
+   "size": 19766
+  },
+  "search_r1/llm_agent/tensor_helper.py": {
+   "blob": "15a7c7c084c4f952533f43b214f987db81075255",
+   "size": 3148
+  },
+  "search_r1/search/build_index.sh": {
+   "blob": "05556a3939471d956360bc1f91d7043e19c73a85",
+   "size": 603
+  },
+  "search_r1/search/google_search_server.py": {
+   "blob": "ad72aeefae69d0796f137557ad8f3bb0d2381be6",
+   "size": 7843
+  },
+  "search_r1/search/index_builder.py": {
+   "blob": "2cba65a65e3656fd6787b5a1fe024c33c630fcaf",
+   "size": 12587
+  },
+  "search_r1/search/rerank_server.py": {
+   "blob": "9edabe881bbc685786d6dde292ae8e72b0216aae",
+   "size": 5342
+  },
+  "search_r1/search/retrieval.py": {
+   "blob": "125643a7bea6e83c612fe6ed02e25ea1a7464670",
+   "size": 12700
+  },
+  "search_r1/search/retrieval.sh": {
+   "blob": "5326ea2840f3a816540fea28f8b557ae02291248",
+   "size": 918
+  },
+  "search_r1/search/retrieval_request.py": {
+   "blob": "de0a4df6d7adc71c8366938572898c6116276c0e",
+   "size": 500
+  },
+  "search_r1/search/retrieval_rerank_server.py": {
+   "blob": "a9e14f7bcde1c8c50076ccf464e5e5acdc1bdcff",
+   "size": 4729
+  },
+  "search_r1/search/retrieval_server.py": {
+   "blob": "f39698980c1da3abdf715dcdd78916cf1dbdc935",
+   "size": 14028
+  },
+  "search_r1/search/serp_search_server.py": {
+   "blob": "30a10de3fa44aa6af20a12417ed9cf215319ad6f",
+   "size": 3922
+  },
+  "setup.py": {
+   "blob": "9aab68a3e8959317a9fbec484b9623912e633250",
+   "size": 1917
+  },
+  "train_grpo.sh": {
+   "blob": "119d348e90d7c082c3b635eee7e022c941d14a57",
+   "size": 3615
+  },
+  "train_ppo.sh": {
+   "blob": "961fa6e98ff189786e3545748729c27e2fb9be05",
+   "size": 3909
+  },
+  "verl/__init__.py": {
+   "blob": "f068717761543cde8dd59ad08b42465160893bb3",
+   "size": 927
+  },
+  "verl/models/README.md": {
+   "blob": "677b92f3871aa2f76a7f5bd8c07d1050bab14564",
+   "size": 1744
+  },
+  "verl/models/__init__.py": {
+   "blob": "1ce90c5eb352d85c59105c0dc85b5f1dd576f095",
+   "size": 600
+  },
+  "verl/models/llama/__init__.py": {
+   "blob": "1ce90c5eb352d85c59105c0dc85b5f1dd576f095",
+   "size": 600
+  },
+  "verl/models/llama/megatron/__init__.py": {
+   "blob": "b188b3ee62cdfb978fc482984b423ce12e40a962",
+   "size": 944
+  },
+  "verl/models/llama/megatron/checkpoint_utils/__init__.py": {
+   "blob": "1ce90c5eb352d85c59105c0dc85b5f1dd576f095",
+   "size": 600
+  },
+  "verl/models/llama/megatron/checkpoint_utils/llama_loader.py": {
+   "blob": "00fb0a9c668be28b4e13abb9a24e42bd7498d088",
+   "size": 19665
+  },
+  "verl/models/llama/megatron/checkpoint_utils/llama_saver.py": {
+   "blob": "0764b6fe5020dc8ab3f69d57af9910e267aab52d",
+   "size": 18189
+  },
+  "verl/models/llama/megatron/layers/__init__.py": {
+   "blob": "3761bae7db33c29c66534b9ae4f1d8ec8f63b829",
+   "size": 838
+  },
+  "verl/models/llama/megatron/layers/parallel_attention.py": {
+   "blob": "f14653fca4ade888f5ee08e32aa57711c1cf5e73",
+   "size": 20129
+  },
+  "verl/models/llama/megatron/layers/parallel_decoder.py": {
+   "blob": "93050a37fefb35d8377a1593f0ea3a4e23938a27",
+   "size": 6036
+  },
+  "verl/models/llama/megatron/layers/parallel_linear.py": {
+   "blob": "bfe5cf4e65e4bdd02ebc64ed8f85943b2f6f3a5f",
+   "size": 2787
+  },
+  "verl/models/llama/megatron/layers/parallel_mlp.py": {
+   "blob": "21ad9b16a642655dd593ce4d1e5fafb31d81c435",
+   "size": 3394
+  },
+  "verl/models/llama/megatron/layers/parallel_rmsnorm.py": {
+   "blob": "7027036bf48d47a7f983226e9308336f85ad0461",
+   "size": 1860
+  },
+  "verl/models/llama/megatron/modeling_llama_megatron.py": {
+   "blob": "c693f33c5872e341368aad4ee4b0f2b99ed5f5cd",
+   "size": 29656
+  },
+  "verl/models/registry.py": {
+   "blob": "55ddbd4493d3287511fcaca1c215a22d8930b1a1",
+   "size": 2535
+  },
+  "verl/models/transformers/__init__.py": {
+   "blob": "1ce90c5eb352d85c59105c0dc85b5f1dd576f095",
+   "size": 600
+  },
+  "verl/models/transformers/llama.py": {
+   "blob": "4e8a5b1906474435c235320d119dd1a7f9c61fa5",
+   "size": 6759
+  },
+  "verl/models/transformers/monkey_patch.py": {
+   "blob": "a11148b4d0ed565d5a9a5b43babe47789a9ce726",
+   "size": 2884
+  },
+  "verl/models/transformers/qwen2.py": {
+   "blob": "b267b8436b9e70cd9ea32f046dfdab71a4ce7565",
+   "size": 6144
+  },
+  "verl/models/weight_loader_registry.py": {
+   "blob": "17f0c5cae957d6bd665fd0f9dcdc84c1206adfa8",
+   "size": 1137
+  },
+  "verl/protocol.py": {
+   "blob": "803da36643a70a69f08541d74e2782ad72db32a9",
+   "size": 24417
+  },
+  "verl/single_controller/__init__.py": {
+   "blob": "bd850b790c7ef7ea88515b58e629cad45c0c84e2",
+   "size": 787
+  },
+  "verl/single_controller/base/__init__.py": {
+   "blob": "75846436cd1285259d2bae6d4a7f190aebed1a80",
+   "size": 699
+  },
+  "verl/single_controller/base/decorator.py": {
+   "blob": "6fdacb6d97bc5897be837863236f6f057a024739",
+   "size": 15531
+  },
+  "verl/single_controller/base/megatron/__init__.py": {
+   "blob": "1ce90c5eb352d85c59105c0dc85b5f1dd576f095",
+   "size": 600
+  },
+  "verl/single_controller/base/megatron/worker.py": {
+   "blob": "2d84d29f16420a5cf976d64f45ecbb599125c43c",
+   "size": 1595
+  },
+  "verl/single_controller/base/megatron/worker_group.py": {
+   "blob": "67c21d309b75f1fc7e76b87c9436efc103570f50",
+   "size": 2080
+  },
+  "verl/single_controller/base/register_center/__init__.py": {
+   "blob": "1ce90c5eb352d85c59105c0dc85b5f1dd576f095",
+   "size": 600
+  },
+  "verl/single_controller/base/register_center/ray.py": {
+   "blob": "430290cf2683d882d35a83256aa363d959265a05",
+   "size": 939
+  },
+  "verl/single_controller/base/worker.py": {
+   "blob": "ad6bab9332b343cfcd3b8e4fdbe55010a995ab04",
+   "size": 6416
+  },
+  "verl/single_controller/base/worker_group.py": {
+   "blob": "bd584580c5c7223309e41ac39a865bd48c58c7d4",
+   "size": 7494
+  },
+  "verl/single_controller/ray/__init__.py": {
+   "blob": "4d5783448e68e7207e45303aaec3894e8ea838d1",
+   "size": 778
+  },
+  "verl/single_controller/ray/base.py": {
+   "blob": "eaa1b00de398a08223e0b7bcb25be943bf614f5b",
+   "size": 19238
+  },
+  "verl/single_controller/ray/megatron.py": {
+   "blob": "2cdb49f95a77dca20c6a8f67ee1b61cfd4a1e8fc",
+   "size": 3035
+  },
+  "verl/single_controller/version/version": {
+   "blob": "7bcd0e3612da7c517106f9b581a8beb53d4b0a97",
+   "size": 5
+  },
+  "verl/third_party/__init__.py": {
+   "blob": "1ce90c5eb352d85c59105c0dc85b5f1dd576f095",
+   "size": 600
+  },
+  "verl/third_party/vllm/__init__.py": {
+   "blob": "290c83781e45d91cfae4643ea72166be65879bf4",
+   "size": 1746
+  },
+  "verl/third_party/vllm/vllm_v_0_3_1/__init__.py": {
+   "blob": "1ce90c5eb352d85c59105c0dc85b5f1dd576f095",
+   "size": 600
+  },
+  "verl/third_party/vllm/vllm_v_0_3_1/arg_utils.py": {
+   "blob": "1ae8f3b8f62fb62a909f4dfe66ede389b64e61b9",
+   "size": 11957
+  },
+  "verl/third_party/vllm/vllm_v_0_3_1/config.py": {
+   "blob": "1e1fead86283e1c9594b7556555158a6dc72e6f0",
+   "size": 25666
+  },
+  "verl/third_party/vllm/vllm_v_0_3_1/llm.py": {
+   "blob": "8d2475998ca2658b14d4a572e10cbfc96cfc3d35",
+   "size": 13604
+  },
+  "verl/third_party/vllm/vllm_v_0_3_1/llm_engine_sp.py": {
+   "blob": "e264a8585bc2bb8c5b64efe339af7c9d02475614",
+   "size": 35525
+  },
+  "verl/third_party/vllm/vllm_v_0_3_1/model_loader.py": {
+   "blob": "450e2f4b49c22b86b5ce424a303c535fb1596a99",
+   "size": 12265
+  },
+  "verl/third_party/vllm/vllm_v_0_3_1/model_runner.py": {
+   "blob": "4acf3422d43c16091977f598111926d636cc3e29",
+   "size": 13381
+  },
+  "verl/third_party/vllm/vllm_v_0_3_1/parallel_state.py": {
+   "blob": "c3b7a45c8d6b8a62efd5100f27a00c399ec4e9e6",
+   "size": 6075
+  },
+  "verl/third_party/vllm/vllm_v_0_3_1/tokenizer.py": {
+   "blob": "b8de24afb834af4e5c8d60b006e0696206519315",
+   "size": 3047
+  },
+  "verl/third_party/vllm/vllm_v_0_3_1/weight_loaders.py": {
+   "blob": "72aa26d06013f5bf29e67bedfcb77fc0af80e1c7",
+   "size": 4215
+  },
+  "verl/third_party/vllm/vllm_v_0_3_1/worker.py": {
+   "blob": "50eebd70b86c1160896ded81deeb7e6eedd6d605",
+   "size": 13214
+  },
+  "verl/third_party/vllm/vllm_v_0_4_2/__init__.py": {
+   "blob": "1ce90c5eb352d85c59105c0dc85b5f1dd576f095",
+   "size": 600
+  },
+  "verl/third_party/vllm/vllm_v_0_4_2/arg_utils.py": {
+   "blob": "089bbd748b202ccceb524f91271e7bf91dc9bdfe",
+   "size": 16002
+  },
+  "verl/third_party/vllm/vllm_v_0_4_2/config.py": {
+   "blob": "6af04417b43a2d3672298fcf887b71fc230bb8ae",
+   "size": 9527
+  },
+  "verl/third_party/vllm/vllm_v_0_4_2/dtensor_weight_loaders.py": {
+   "blob": "6668b7509161e7d19d4b37f13318a80d59147448",
+   "size": 12378
+  },
+  "verl/third_party/vllm/vllm_v_0_4_2/hf_weight_loader.py": {
+   "blob": "0d562e596b8b75ac0a3e81ae651c77cfdc58f3a1",
+   "size": 4032
+  },
+  "verl/third_party/vllm/vllm_v_0_4_2/llm.py": {
+   "blob": "94623a41423e841ae8e388a1d508da5b624a559a",
+   "size": 15147
+  },
+  "verl/third_party/vllm/vllm_v_0_4_2/llm_engine_sp.py": {
+   "blob": "75bf11ab319a623daf9d6d57668e17c46c2cc4ec",
+   "size": 12403
+  },
+  "verl/third_party/vllm/vllm_v_0_4_2/megatron_weight_loaders.py": {
+   "blob": "1a7c2e2cfe57f1bd3a4b49b61d1085a76b0a9b0a",
+   "size": 15726
+  },
+  "verl/third_party/vllm/vllm_v_0_4_2/model_loader.py": {
+   "blob": "5f4013451ff7e4e4612719251f48d5849fdc15d5",
+   "size": 13600
+  },
+  "verl/third_party/vllm/vllm_v_0_4_2/model_runner.py": {
+   "blob": "1604b03630456a8adc44b31cec767f69f709899e",
+   "size": 12581
+  },
+  "verl/third_party/vllm/vllm_v_0_4_2/parallel_state.py": {
+   "blob": "be7464a2a50e3a968f8d0636e7a40f2d6cf57f56",
+   "size": 12798
+  },
+  "verl/third_party/vllm/vllm_v_0_4_2/spmd_gpu_executor.py": {
+   "blob": "b97bb600ac318cc4b769805a5dcedc24b296f4b3",
+   "size": 8647
+  },
+  "verl/third_party/vllm/vllm_v_0_4_2/tokenizer.py": {
+   "blob": "aa625a0338686d61816e838ef802cde327fc95c4",
+   "size": 3310
+  },
+  "verl/third_party/vllm/vllm_v_0_4_2/worker.py": {
+   "blob": "1fab3e41fe87ea599f251f5da2ebb67b54f84b81",
+   "size": 13310
+  },
+  "verl/third_party/vllm/vllm_v_0_5_4/__init__.py": {
+   "blob": "1ce90c5eb352d85c59105c0dc85b5f1dd576f095",
+   "size": 600
+  },
+  "verl/third_party/vllm/vllm_v_0_5_4/arg_utils.py": {
+   "blob": "6c577277b8621421cb5e1c3dbb713dcb34519215",
+   "size": 23746
+  },
+  "verl/third_party/vllm/vllm_v_0_5_4/config.py": {
+   "blob": "5fc61e6fe60661d7b5c4bfc77b5c1d3843997e46",
+   "size": 11948
+  },
+  "verl/third_party/vllm/vllm_v_0_5_4/dtensor_weight_loaders.py": {
+   "blob": "732b543db6347d2f22db22745a3a7c037636737e",
+   "size": 15827
+  },
+  "verl/third_party/vllm/vllm_v_0_5_4/hf_weight_loader.py": {
+   "blob": "7af4953f35e7107c9e7e6cd4f597b4a2715d441d",
+   "size": 1895
+  },
+  "verl/third_party/vllm/vllm_v_0_5_4/llm.py": {
+   "blob": "5f56f1e07af01e646e3a096e8a3b931a43dc3747",
+   "size": 12271
+  },
+  "verl/third_party/vllm/vllm_v_0_5_4/llm_engine_sp.py": {
+   "blob": "8d161e747066ece4b19984dac4aecfa32cecf6e5",
+   "size": 14689
+  },
+  "verl/third_party/vllm/vllm_v_0_5_4/megatron_weight_loaders.py": {
+   "blob": "4f2b19a904e77a9c2d10e259d061f797da67ddd8",
+   "size": 13939
+  },
+  "verl/third_party/vllm/vllm_v_0_5_4/model_loader.py": {
+   "blob": "1b675bb79df378b187d856136905104f7aca1146",
+   "size": 14974
+  },
+  "verl/third_party/vllm/vllm_v_0_5_4/model_runner.py": {
+   "blob": "d6ab232558a4bcdce568cae6e24f658c28628a4e",
+   "size": 6857
+  },
+  "verl/third_party/vllm/vllm_v_0_5_4/parallel_state.py": {
+   "blob": "0830093bca658fa4fdb4adc1d449b2dd678b73d5",
+   "size": 13091
+  },
+  "verl/third_party/vllm/vllm_v_0_5_4/spmd_gpu_executor.py": {
+   "blob": "e9040d52b57558ced35cc37dcbb96014255ccf95",
+   "size": 10184
+  },
+  "verl/third_party/vllm/vllm_v_0_5_4/tokenizer.py": {
+   "blob": "aa625a0338686d61816e838ef802cde327fc95c4",
+   "size": 3310
+  },
+  "verl/third_party/vllm/vllm_v_0_5_4/worker.py": {
+   "blob": "a5deb675a1180fc9a575ca0898be27f21c173151",
+   "size": 15305
+  },
+  "verl/third_party/vllm/vllm_v_0_6_3/__init__.py": {
+   "blob": "1ce90c5eb352d85c59105c0dc85b5f1dd576f095",
+   "size": 600
+  },
+  "verl/third_party/vllm/vllm_v_0_6_3/arg_utils.py": {
+   "blob": "bc4685c5f7968e827491f2bc02fdbd59bfac220c",
+   "size": 3142
+  },
+  "verl/third_party/vllm/vllm_v_0_6_3/config.py": {
+   "blob": "d7cee451416eb1d7d6c9b4b83fc53dc25a336ccf",
+   "size": 4167
+  },
+  "verl/third_party/vllm/vllm_v_0_6_3/dtensor_weight_loaders.py": {
+   "blob": "a3042cabcc4112472b4bbf70a540471eae9e4073",
+   "size": 17356
+  },
+  "verl/third_party/vllm/vllm_v_0_6_3/hf_weight_loader.py": {
+   "blob": "a3e5b22b2fed3b17f22f66c7acef8094c1c7871a",
+   "size": 1773
+  },
+  "verl/third_party/vllm/vllm_v_0_6_3/llm.py": {
+   "blob": "cd3d646db46e0b6085a94a49da695d5a6feb1403",
+   "size": 10236
+  },
+  "verl/third_party/vllm/vllm_v_0_6_3/llm_engine_sp.py": {
+   "blob": "10b112b2595d83514698589bba472efb07dea562",
+   "size": 17823
+  },
+  "verl/third_party/vllm/vllm_v_0_6_3/megatron_weight_loaders.py": {
+   "blob": "7fd6c0e624f7f51f9a16b7d5e8059aa1dbef905b",
+   "size": 13909
+  },
+  "verl/third_party/vllm/vllm_v_0_6_3/model_loader.py": {
+   "blob": "f146a0eae22563650ec87bc7e5ad3ce2c19e9398",
+   "size": 14439
+  },
+  "verl/third_party/vllm/vllm_v_0_6_3/model_runner.py": {
+   "blob": "b0cceffb52fd29ae02466b3eec51faaf0bda2bfb",
+   "size": 7587
+  },
+  "verl/third_party/vllm/vllm_v_0_6_3/parallel_state.py": {
+   "blob": "0150c1c678e43dc5a6cb3f4426b5854ab45d8e4a",
+   "size": 12915
+  },
+  "verl/third_party/vllm/vllm_v_0_6_3/spmd_gpu_executor.py": {
+   "blob": "229a424c840226e2f6c148418d7c69a97807afa1",
+   "size": 10115
+  },
+  "verl/third_party/vllm/vllm_v_0_6_3/tokenizer.py": {
+   "blob": "b0b4d0e27c84fc0358411d7bf29e0702aac929b9",
+   "size": 1649
+  },
+  "verl/third_party/vllm/vllm_v_0_6_3/worker.py": {
+   "blob": "cb1a7ab80c7526177cc0e53963f0e2e85d683334",
+   "size": 15138
+  },
+  "verl/trainer/__init__.py": {
+   "blob": "1ce90c5eb352d85c59105c0dc85b5f1dd576f095",
+   "size": 600
+  },
+  "verl/trainer/config/evaluation.yaml": {
+   "blob": "0d8ccff888f65e831ec702291b904a4a8a6f8a22",
+   "size": 160
+  },
+  "verl/trainer/config/generation.yaml": {
+   "blob": "ed805a8c04949ff02d0a7de67a2cf78788217ced",
+   "size": 779
+  },
+  "verl/trainer/config/ppo_megatron_trainer.yaml": {
+   "blob": "6ae26851f38d32715789777b2af741c5da19cae2",
+   "size": 4467
+  },
+  "verl/trainer/config/ppo_trainer.yaml": {
+   "blob": "25452ac960964bf1170655701c9fd45a1a2fad5c",
+   "size": 5844
+  },
+  "verl/trainer/config/sft_trainer.yaml": {
+   "blob": "7f2e9d865957dee7d7223b059bf9dff7c547e9e5",
+   "size": 1147
+  },
+  "verl/trainer/fsdp_sft_trainer.py": {
+   "blob": "77ccebf1ca661f11b64c7375f4ea4028f3a39fcc",
+   "size": 19679
+  },
+  "verl/trainer/main_eval.py": {
+   "blob": "018bdd8fdbe01dddda5da009694246021320ab44",
+   "size": 2204
+  },
+  "verl/trainer/main_generation.py": {
+   "blob": "8c3bd923fc30b20b07ff831b75657a1e949b6e43",
+   "size": 5760
+  },
+  "verl/trainer/main_ppo.py": {
+   "blob": "6abd2b6c4963519caa83312b03e8e13dff75ec5c",
+   "size": 7773
+  },
+  "verl/trainer/main_ppo_format.py": {
+   "blob": "6620b8e032d9fb5781d8bfbbc0bddfd651c41937",
+   "size": 8213
+  },
+  "verl/trainer/ppo/__init__.py": {
+   "blob": "1ce90c5eb352d85c59105c0dc85b5f1dd576f095",
+   "size": 600
+  },
+  "verl/trainer/ppo/core_algos.py": {
+   "blob": "d3f4aff3034d5b4c202d04582e2f04eed6e7cfec",
+   "size": 9911
+  },
+  "verl/trainer/ppo/ray_trainer.py": {
+   "blob": "4304e0584813c36857265f17238eab38d4b816c3",
+   "size": 42315
+  },
+  "verl/trainer/runtime_env.yaml": {
+   "blob": "87bd05a9aabbc5db602626895518bb19add408d1",
+   "size": 122
+  },
+  "verl/utils/__init__.py": {
+   "blob": "e453070a16370cd7006e0a7700c8550a56f19051",
+   "size": 678
+  },
+  "verl/utils/config.py": {
+   "blob": "5c9298c42adf89467d047a3d0fdf8919bf772a5a",
+   "size": 839
+  },
+  "verl/utils/dataset/README.md": {
+   "blob": "f886a70aabf443fb167453d667529b62f3311765",
+   "size": 797
+  },
+  "verl/utils/dataset/__init__.py": {
+   "blob": "a7f9b71c54c253a1cfabc7e9942ece086ec84903",
+   "size": 670
+  },
+  "verl/utils/dataset/rl_dataset.py": {
+   "blob": "6b5f65f4a841c4272ce3311a9f01b52ea60b1351",
+   "size": 5690
+  },
+  "verl/utils/dataset/rm_dataset.py": {
+   "blob": "cba178db3d816b5291d836cbc4b30fed5b817944",
+   "size": 5494
+  },
+  "verl/utils/debug/__init__.py": {
+   "blob": "0d0b3432eb4d6200ed84da0f735afa46735ef58e",
+   "size": 646
+  },
+  "verl/utils/debug/performance.py": {
+   "blob": "615475a66a5e45853540df2efd09c25991b43e12",
+   "size": 1214
+  },
+  "verl/utils/debug/trajectory_tracker.py": {
+   "blob": "33b254685221a86b03f120b57659cd55b29ea0a2",
+   "size": 3174
+  },
+  "verl/utils/distributed.py": {
+   "blob": "6fea5a29cd943ef91c8f27f44db2a69e40702cf7",
+   "size": 1124
+  },
+  "verl/utils/flops_counter.py": {
+   "blob": "3c5ac1a91160fc3265589fb6e93e93c8c1efb53e",
+   "size": 4887
+  },
+  "verl/utils/fs.py": {
+   "blob": "80c1889be3582fffcdef5267f5e9ac55e1d7e059",
+   "size": 2821
+  },
+  "verl/utils/fsdp_utils.py": {
+   "blob": "d0243cd15c2d2defe8e54164c6e07a05c5f6232d",
+   "size": 13201
+  },
+  "verl/utils/hdfs_io.py": {
+   "blob": "08c4ecb9a5956865ce35651d6eaaf6844ba87f41",
+   "size": 4562
+  },
+  "verl/utils/import_utils.py": {
+   "blob": "e5690512d144a30d2a1f0bd128a40eb8876936b7",
+   "size": 1351
+  },
+  "verl/utils/logger/__init__.py": {
+   "blob": "1ce90c5eb352d85c59105c0dc85b5f1dd576f095",
+   "size": 600
+  },
+  "verl/utils/logger/aggregate_logger.py": {
+   "blob": "ac57cf58e3de2862b5443189ccec276a7d2fc283",
+   "size": 1400
+  },
+  "verl/utils/logging_utils.py": {
+   "blob": "1bf6e1f0fa70784edb6a7e6efecdba07f0c399b3",
+   "size": 843
+  },
+  "verl/utils/megatron/__init__.py": {
+   "blob": "1ce90c5eb352d85c59105c0dc85b5f1dd576f095",
+   "size": 600
+  },
+  "verl/utils/megatron/memory.py": {
+   "blob": "5e8570ed495d83e74a1d0c7b1d17181271ce92a6",
+   "size": 1534
+  },
+  "verl/utils/megatron/optimizer.py": {
+   "blob": "9ae70b0876d5255ffd24e132ca4d60faab883582",
+   "size": 4349
+  },
+  "verl/utils/megatron/optimizer_config.py": {
+   "blob": "3401de4163aadcad7f3a586587da38989ee19d3d",
+   "size": 4051
+  },
+  "verl/utils/megatron/pipeline_parallel.py": {
+   "blob": "3a3790bb1a0fe0340390b7c9083f94d9d56b9383",
+   "size": 2119
+  },
+  "verl/utils/megatron/sequence_parallel.py": {
+   "blob": "4b76cb295ef681e30b22d45404d4d5c26493f051",
+   "size": 1810
+  },
+  "verl/utils/megatron/tensor_parallel.py": {
+   "blob": "25a8ce422c42498a5e5cbdddc74d6c9f3ae8d06b",
+   "size": 7257
+  },
+  "verl/utils/megatron_utils.py": {
+   "blob": "fcb6b65a79ea302e3f7eaccd5145e29adbb9edd6",
+   "size": 11812
+  },
+  "verl/utils/memory_buffer.py": {
+   "blob": "2e07e42f7bc4648d3376dba404ae122e07ccb0d0",
+   "size": 7964
+  },
+  "verl/utils/model.py": {
+   "blob": "9002451a1dce34b8c844f907ee6ac487351b5314",
+   "size": 12885
+  },
+  "verl/utils/py_functional.py": {
+   "blob": "8f5a0e176779cc19d3035a3af77a1bdf1f39349a",
+   "size": 1656
+  },
+  "verl/utils/ray_utils.py": {
+   "blob": "9a75df6c37bc5a295aaa192b2a56cca2423e94b9",
+   "size": 1401
+  },
+  "verl/utils/rendezvous/__init__.py": {
+   "blob": "1ce90c5eb352d85c59105c0dc85b5f1dd576f095",
+   "size": 600
+  },
+  "verl/utils/rendezvous/ray_backend.py": {
+   "blob": "c0d2bd906fe14584896627143dea2d3ec032d912",
+   "size": 2720
+  },
+  "verl/utils/reward_score/__init__.py": {
+   "blob": "1ce90c5eb352d85c59105c0dc85b5f1dd576f095",
+   "size": 600
+  },
+  "verl/utils/reward_score/countdown.py": {
+   "blob": "14d414018314b6f0950cd201d09927f883e2216d",
+   "size": 3778
+  },
+  "verl/utils/reward_score/gsm8k.py": {
+   "blob": "7091037643bc656f93c5c1a6acefb643d58421fe",
+   "size": 2385
+  },
+  "verl/utils/reward_score/math.py": {
+   "blob": "50792aa6edd082091a786f4d4fa29d0a601702cf",
+   "size": 6717
+  },
+  "verl/utils/reward_score/multiply.py": {
+   "blob": "71737f94f0b095e1bb49f8f85290c7bee8539bc0",
+   "size": 1977
+  },
+  "verl/utils/reward_score/qa_em.py": {
+   "blob": "6e0282034b0099c09ed200f78215cf239b45ec68",
+   "size": 4567
+  },
+  "verl/utils/reward_score/qa_em_format.py": {
+   "blob": "a95f70e22c86a813e9f0e7316c255988898d828f",
+   "size": 7454
+  },
+  "verl/utils/seqlen_balancing.py": {
+   "blob": "fee45da0d33264ea40591f95a98bdf35ef0ea4ad",
+   "size": 10327
+  },
+  "verl/utils/tokenizer.py": {
+   "blob": "b64b6623ac62b6b3f4288dccf8f5307fc87439c7",
+   "size": 2384
+  },
+  "verl/utils/torch_dtypes.py": {
+   "blob": "bb63df13b9c26802dff23c92ae8e36f5c23ae4fd",
+   "size": 2217
+  },
+  "verl/utils/torch_functional.py": {
+   "blob": "3d53ca7a4e40efc715ceba1f3a8c725c2fe256a0",
+   "size": 18349
+  },
+  "verl/utils/tracking.py": {
+   "blob": "b1fbd6f330451b89286644e226fb743237bc436c",
+   "size": 3839
+  },
+  "verl/utils/ulysses.py": {
+   "blob": "c085becc591d29a9517966cdee601843bdf24371",
+   "size": 10619
+  },
+  "verl/version/version": {
+   "blob": "ceab6e11ece0bcec917c12e11d350946f085d549",
+   "size": 3
+  },
+  "verl/workers/__init__.py": {
+   "blob": "1ce90c5eb352d85c59105c0dc85b5f1dd576f095",
+   "size": 600
+  },
+  "verl/workers/actor/__init__.py": {
+   "blob": "7a1404e17695436516c55794f9094c094dba61ce",
+   "size": 727
+  },
+  "verl/workers/actor/base.py": {
+   "blob": "144f0b90ef1efa77e5f1d4d26a07291ea89990cf",
+   "size": 2071
+  },
+  "verl/workers/actor/dp_actor.py": {
+   "blob": "4717efc03afabaf4a9b1168ebdd0a8d465644b32",
+   "size": 14366
+  },
+  "verl/workers/actor/megatron_actor.py": {
+   "blob": "e674a28f6bbafabbfdb7b3c84e6d92833d1d8166",
+   "size": 18814
+  },
+  "verl/workers/critic/__init__.py": {
+   "blob": "80808f10634b74ee3be94e3dc19e86855f884cc8",
+   "size": 732
+  },
+  "verl/workers/critic/base.py": {
+   "blob": "9d1055df4e04d80624d2ca28afcf6f6df3642b91",
+   "size": 1094
+  },
+  "verl/workers/critic/dp_critic.py": {
+   "blob": "0842ff4a489cacd4331112aaefd6719ca22c1294",
+   "size": 9785
+  },
+  "verl/workers/critic/megatron_critic.py": {
+   "blob": "a39ad4b460e609373f0283f7171f39127f813189",
+   "size": 10641
+  },
+  "verl/workers/fsdp_workers.py": {
+   "blob": "e5ba4ea39448b3b4af59f5340f75212761ca4e72",
+   "size": 54106
+  },
+  "verl/workers/megatron_workers.py": {
+   "blob": "1143b7baa9ed1f15a9660fe892e77a57155b399e",
+   "size": 36430
+  },
+  "verl/workers/reward_model/__init__.py": {
+   "blob": "a0b48a750841888b1e220b72422659d8073c22a0",
+   "size": 638
+  },
+  "verl/workers/reward_model/base.py": {
+   "blob": "c02487db3846d0fcec76c1c216fbbb52d15c64bd",
+   "size": 1710
+  },
+  "verl/workers/reward_model/megatron/__init__.py": {
+   "blob": "b0956b4cc53b81bf4c675c235968e1fc577a49f9",
+   "size": 647
+  },
+  "verl/workers/reward_model/megatron/reward_model.py": {
+   "blob": "c7b3bb4c128bc528ae3d68b8ba34c3cea31c6c0d",
+   "size": 13316
+  },
+  "verl/workers/rollout/__init__.py": {
+   "blob": "083848c77faafa61d2a449e23707431925fafb40",
+   "size": 753
+  },
+  "verl/workers/rollout/base.py": {
+   "blob": "8c2733325bbf7ba4e8c3438a53c4e2b97d60ee83",
+   "size": 1141
+  },
+  "verl/workers/rollout/hf_rollout.py": {
+   "blob": "1d929e5dd439a5c1a3b92b73bd6cb134cbb29f09",
+   "size": 5867
+  },
+  "verl/workers/rollout/naive/__init__.py": {
+   "blob": "df81c8603fc41731b2ec2cf007a06f5976e43c06",
+   "size": 641
+  },
+  "verl/workers/rollout/naive/naive_rollout.py": {
+   "blob": "6f2e8d59b9c664912f9ce81e5410f667985f0726",
+   "size": 4821
+  },
+  "verl/workers/rollout/tokenizer.py": {
+   "blob": "c0dfa3a530329605d7af48a2186d304198774e09",
+   "size": 5747
+  },
+  "verl/workers/rollout/vllm_rollout/__init__.py": {
+   "blob": "4f06d209f9d7d58c5aa41efad7cd237164a9fb8b",
+   "size": 638
+  },
+  "verl/workers/rollout/vllm_rollout/vllm_rollout.py": {
+   "blob": "947d558fb1910c09a61ec0c81087815d92d16f94",
+   "size": 10319
+  },
+  "verl/workers/sharding_manager/__init__.py": {
+   "blob": "e72fdf011c2455d920d0857eb3e6eadbaeebc332",
+   "size": 1169
+  },
+  "verl/workers/sharding_manager/base.py": {
+   "blob": "d8717890f2e2cf4d2c5e7683398e32fa8ebf3765",
+   "size": 982
+  },
+  "verl/workers/sharding_manager/fsdp_ulysses.py": {
+   "blob": "3969a6fc519c7b5f46ff57c29f57605d0d184e00",
+   "size": 3542
+  },
+  "verl/workers/sharding_manager/fsdp_vllm.py": {
+   "blob": "19490f4ea50d50a6ca885bd07da4e3dc4f74e954",
+   "size": 6186
+  },
+  "verl/workers/sharding_manager/megatron_vllm.py": {
+   "blob": "bc07a5a656445f4ea442440b8634422e1b836ce0",
+   "size": 18595
+  }
+ },
+ "key_files": [
+  "train_grpo.sh",
+  "train_ppo.sh",
+  "retrieval_launch.sh",
+  "scripts/nq_hotpotqa/evaluate.sh",
+  "scripts/nq_hotpotqa/v0.2/train_grpo.sh",
+  "scripts/nq_hotpotqa/v0.3/train_grpo_format.sh",
+  "search_r1/llm_agent/generation.py",
+  "search_r1/llm_agent/tensor_helper.py",
+  "search_r1/search/retrieval_server.py",
+  "verl/protocol.py",
+  "verl/trainer/main_ppo.py",
+  "verl/trainer/main_ppo_format.py",
+  "verl/trainer/config/ppo_trainer.yaml",
+  "verl/trainer/ppo/ray_trainer.py",
+  "verl/trainer/ppo/core_algos.py",
+  "verl/utils/dataset/rl_dataset.py",
+  "verl/utils/reward_score/qa_em.py",
+  "verl/utils/torch_functional.py",
+  "verl/utils/tracking.py",
+  "verl/workers/fsdp_workers.py",
+  "verl/workers/actor/dp_actor.py",
+  "verl/workers/rollout/vllm_rollout/vllm_rollout.py"
+ ],
+ "note": "Git blob ids of the upstream Search-R1 tree at the reference commit (public, Apache-2.0)."
+}
