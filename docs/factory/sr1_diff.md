@@ -5,6 +5,7 @@ DGR 第一批（协议 [`DGR-P1-v1`](../../research/protocols/dgr_p1_v1.md)）�
 - **只用 CPU，不联网，不占显卡。保活训练照常，不用停。**
 - **只读。** 不启动、不停止任何进程，不改动两处目录里的任何文件。
 - **一条命令完成导出、自动验收和打包。** 预计几分钟。只需回传文本包和终端输出。
+- **代码指纹** `e7fa9b3e74b4bf7dfde7e632fed10ec1a98d252327d1a8f4237599e0fbf235ca`（入口脚本、`sr1_diff.py`、`sr1_reference.json`、`dgr_train.py`、`asset_formats.py`、`asset_inventory.py`、`rspo_bundle.py`、`wiki_rsi_progress.py` 逐个算 SHA-256 后合成），回传包包头的 `fingerprint` 应与它相同。
 
 ## 冻结条件
 

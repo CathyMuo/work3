@@ -1,4 +1,5 @@
 """Board: the research roadmap card (research/STATE.json), the empty run area and the frozen-gate list."""
+import hashlib
 import json
 import tempfile
 import unittest
@@ -120,10 +121,13 @@ class StateRoadmapTest(unittest.TestCase):
     def test_repository_state_and_page(self):
         state = json.loads((B.ROOT / "research" / "STATE.json").read_text(encoding="utf-8"))
         rm = B.roadmap(state, NOW)
-        self.assertEqual([p["key"] for p in rm["phases"]], ["explore", "newdir", "writing"])
-        self.assertEqual([p["progress"] for p in rm["phases"]], [100.0, 25.0, 0.0])
+        self.assertEqual([p["key"] for p in rm["phases"]], ["explore", "newdir", "dgr1", "writing"])
+        self.assertEqual([p["progress"] for p in rm["phases"]], [100.0, 75.0, 14.0, 0.0])
         self.assertEqual([(s["title"], s["progress"]) for s in rm["phases"][1]["substeps"]],
-                         [("离线盘点", 100.0), ("联网查新", 0.0), ("训练链路清点", 0.0), ("选定并冻结", 0.0)])
+                         [("离线盘点", 100.0), ("训练链路只读清点", 100.0), ("选定方案与第一批协议", 100.0),
+                          ("一级查新与冻结登记", 0.0)])
+        self.assertEqual([s["progress"] for s in rm["phases"][2]["substeps"]], [100.0] + [0.0] * 6)
+        self.assertTrue(rm["phases"][2]["eta_text"].endswith("（估计）"))
         self.assertFalse(state["timeline"]["start_confirmed"])
         self.assertIn("待用户确认", rm["timeline"]["start_note"])
         self.assertTrue(rm["phases"][1]["eta_text"].endswith("（估计）"))
@@ -142,9 +146,16 @@ class StateRoadmapTest(unittest.TestCase):
 
     def test_only_current_gates_remain(self):
         gates = json.loads((B.ROOT / "research" / "STATE.json").read_text(encoding="utf-8"))["frozen_gates"]
-        self.assertEqual(sorted(gates), ["JIA_TEST_V1", "MIXREAD_V2", "MV_DIAG_V1"])
-        for key in gates:  # none of these is a live plan: each one says how it ended
+        self.assertEqual(sorted(gates), ["DGR_P1_V1", "JIA_TEST_V1", "MIXREAD_V2", "MV_DIAG_V1"])
+        for key in gates:  # each one says how it ended, or for the live plan where it stands
             self.assertIn("status", gates[key], key)
+        dgr = gates["DGR_P1_V1"]
+        self.assertIn("待登记冻结", dgr["status"])
+        self.assertEqual(dgr["file"], "research/protocols/dgr_p1_v1.md")
+        protocol = (B.ROOT / dgr["file"]).read_bytes()
+        self.assertEqual(hashlib.sha256(protocol).hexdigest(), dgr["sha256"])
+        self.assertIn("1.2816", dgr["SCREEN"])
+        self.assertIn("2.394", dgr["F3"])
         mix = gates["MIXREAD_V2"]
         self.assertIn("MIX_PILOT_STOP", mix["status"])
         self.assertIn("< 40", mix["S2"])

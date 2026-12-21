@@ -1577,3 +1577,13 @@ Decision: `CLOSE_RSPO_DIAG_V1_UNTESTABLE_NO_NEARMISS`.
 Decision: `CLOSE_MIXREAD_V2_MIX_PILOT_STOP`.
 
 [冻结协议 v2](protocols/mixread_v2.md) · [v1](protocols/mixread_v1.md) · [厂内指南（已收束）](../docs/factory/mixread.md)
+
+## 2026-12-21: Choose DGR; publish protocol DGR-P1-v1 and the G0 entries
+
+方向选定为 DGR：GRPO 的零方差组（全错组）不产生梯度，同一份金答案在答案段（F1 特权自对比）、查询段（F4、F5）与检索器（F2 查询塔适配）三处局部化使用；F3（任务向量外推）为零训练的附加项。基座改为官方 Search-R1 3B 指令版 GRPO 检查点续训；测试集按散列分 S、C 两半，筛选只读 S，确证只读 C。
+
+- 第一批协议 [DGR-P1-v1](protocols/dgr_p1_v1.md) 公开，SHA-256 `3b1cd0b6667075737539f7d95e81aa02826a164970ddbb0410ec1bcc4f1509b9`，入口运行前核对。登记冻结待做，须在读到第一批任何数据之前。
+- 已实现：统计与题集、进程内启动器（设种子、逐题验证记录、优势钩子空实现）、续训入口（B0、B1）、`lr=0` 干跑、F3 外推、官方检查点复现入口，以及 Search-R1 本地差异的只读导出。厂内指南：[只读差异导出](../docs/factory/sr1_diff.md)、[G0](../docs/factory/dgr_g0.md)。
+- 厂内未开跑，没有任何读数。先跑只读差异导出；确认差异不影响协议引用的默认值后再占卡。
+
+Decision: `CHOOSE_DGR_PUBLISH_P1_V1_ENTRIES`.
