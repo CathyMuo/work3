@@ -14,9 +14,10 @@
 - 第 3 步的命令加了 `--skip f3`：跑到 G0-C 为止，F3 留给后面再执行一次不带参数的同一条命令。
 - 第 2 步分两层：核心部分（到 F3 自检为止）通过后，G0-R、干跑与第 4 步就可以跑；最后的 G0-C 小样只决定 G0-C 能不能启动。
 - 技术停止补了两处：分词器为左填充即停；G0-C 的打分位置核对不过时，`g0c.json` 只留核对结果，不写任何比例与前提。干跑的权重比较若失败过、检查点还在，重跑同一条命令会重新比较。
+- G0-C 的各阶段不会再无限期等下去：分块全部写完即算完成，工作进程不退出也不影响；连续 60 分钟没有写出新的分块就停下（已完成的分块保留），命令链接着往下走。
 - G0-C 的 `bounds_other_readings` 多一个只报告的口径 `first_token_rank_strict`。
 
-代码指纹 `79bfdf430085014c6669f6284e7dab0b60a6a1cbf53059dd5df5bf59a88f7eea`（下列文件逐个算 SHA-256 后合成：`scripts/dgr/run_g0a.sh`、`scripts/dgr/run_g0b.sh`、`work3/` 下的 `dgr_run.py`、`dgr_stats.py`、`dgr_panels.py`、`dgr_verl.py`、`dgr_train.py`、`dgr_extrap.py`、`dgr_census.py`、`dgr_census_gpu.py`、`rspo_text.py`、`answer_prior_text.py`、`mv_core.py`、`mv_votes.py`、`sr1_reference.json`、`rspo_bundle.py`、`asset_inventory.py`、`asset_formats.py`、`wiki_rsi_progress.py` 与协议文件）。回传包包头的 `fingerprint` 应与它相同。
+代码指纹 `7dfd102736edafe1f28c8be82d3ce45b56ccbf4403cacfccc360ec88dc67b84a`（下列文件逐个算 SHA-256 后合成：`scripts/dgr/run_g0a.sh`、`scripts/dgr/run_g0b.sh`、`work3/` 下的 `dgr_run.py`、`dgr_stats.py`、`dgr_panels.py`、`dgr_verl.py`、`dgr_train.py`、`dgr_extrap.py`、`dgr_census.py`、`dgr_census_gpu.py`、`rspo_text.py`、`answer_prior_text.py`、`mv_core.py`、`mv_votes.py`、`sr1_reference.json`、`rspo_bundle.py`、`asset_inventory.py`、`asset_formats.py`、`wiki_rsi_progress.py` 与协议文件）。回传包包头的 `fingerprint` 应与它相同。
 
 ## 第 3 步（G0-R 与干跑）`PASS` 之后：一条命令链接着跑
 
@@ -35,7 +36,7 @@ git status --short                       # 预期只列出 work3/dgr_extrap.py �
 git checkout -- work3/dgr_extrap.py work3/dgr_train.py
 git fetch origin refs/heads/main && git merge --ff-only FETCH_HEAD
 git rev-parse HEAD                       # 应等于交付的提交号
-"$DGR_PYTHON" -m unittest discover -s tests -p 'test_dgr_*.py'     # OK，共 201 项
+"$DGR_PYTHON" -m unittest discover -s tests -p 'test_dgr_*.py'     # OK，共 204 项
 bash /root/sr1_overlay/keepalive_up.sh down
 ```
 
@@ -59,7 +60,7 @@ bash scripts/dgr/run_g0a.sh --selftest ; bash scripts/dgr/run_g0a.sh --skip f3 ;
 - **哪一条停了都不用守着处理**，链会自己往下走，能跑的照跑：
   - 第 1 条核心部分没过：后面三条各自在几秒内 `STOP`（要求先过自检），随后保活恢复。回传，等答复。
   - 第 1 条只有 G0-C 小样没过（`stages.core` 为 `PASS`，终端判定 `STOP`）：第 2 条到 G0-C 处 `STOP`，第 3 条 G0-B 照常跑，第 4 条仍在 G0-C 处 `STOP`（F3 排在 G0-C 之后，不单独跑）。
-  - 第 2 条的 G0-C 技术停止：第 3 条 G0-B 照常跑；第 4 条会把 G0-C 从已完成的分块接着重试一次，过了就跑 F3。
+  - 第 2 条的 G0-C 技术停止，或某一阶段 60 分钟没有进展而停下：第 3 条 G0-B 照常跑；第 4 条会把 G0-C 从已完成的分块接着重试一次，过了就跑 F3。
   - 第 3 条 G0-B 停了：第 4 条照常跑 F3。
 - **要中途叫停**：在运行的终端按 Ctrl-C，整条链随之结束（若下一条命令仍然启动，再按一次）。已完成的运行与分块都保留，之后重跑同一条命令即可接上。
 - **回传分三次，不用等整条链结束**：
@@ -108,7 +109,7 @@ export WIKI_RSI_ROOT=/root/develop/workspace/work3/outputs/wiki_rsi             
 
 unset INIT_GLOBAL_STEP
 
-# 0. 单元测试（CPU，约半分钟）：应为 OK，共 201 项（装了 torch 与 safetensors 时不跳过任何一项）
+# 0. 单元测试（CPU，约半分钟）：应为 OK，共 204 项（装了 torch 与 safetensors 时不跳过任何一项）
 "$DGR_PYTHON" -m unittest discover -s tests -p 'test_dgr_*.py'
 
 # 1. 离线自测（CPU，几秒）：最后一行应含 "selftest": "PASS"
@@ -201,7 +202,7 @@ bash scripts/dgr/run_g0a.sh
 | `verdict` | 退出码 | 含义 | 处理 |
 | --- | --- | --- | --- |
 | `PASS` | 0 | 本步按协议走完。判定结果（复现成立或以实测为准、π_dead 前提、G0-C 的路由与各项前提、F3 过筛与否、B*、S_scr、`UNDERPOWERED`）都在 `stages` 与结果文件里，它们不是失败 | 回传 |
-| `STOP` | 1 | 技术停止或协议停止线：指纹不符、接口探针不符、检索服务不可用、逐题记录与指标不一致、评测不可复现、与已发表数字差距超过 3.0、`lr=0` 改变了权重、续训两档都崩溃、F3 自检不过；Search-R1 源码不是已审内容；`verl` 不是从 `--sr1-root` 导入；可用空间不足 40 GB；续训或干跑出现非有限更新、步数没跑满、日志读不到逐步指标；干跑期间有保活训练；G0-C 的工作进程出错、检索服务不能返回合格的前 50 名、分词器核对不过或为左填充、打分位置与生成的 token 对不上（一致率低于 80%）、第 2 步的 G0-C 小样没过就要跑 G0-C。`reason` 写明原因 | 回传，不要自行改参数重跑；命令链里后面的命令照常执行，不用拦。只有「磁盘不足」与「干跑期间有保活」这两种可以在排除原因后自行重跑同一条命令 |
+| `STOP` | 1 | 技术停止或协议停止线：指纹不符、接口探针不符、检索服务不可用、逐题记录与指标不一致、评测不可复现、与已发表数字差距超过 3.0、`lr=0` 改变了权重、续训两档都崩溃、F3 自检不过；Search-R1 源码不是已审内容；`verl` 不是从 `--sr1-root` 导入；可用空间不足 40 GB；续训或干跑出现非有限更新、步数没跑满、日志读不到逐步指标；干跑期间有保活训练；G0-C 的工作进程出错或某一阶段 60 分钟没有写出新的分块（`reason` 含 `stalled`）、检索服务不能返回合格的前 50 名、分词器核对不过或为左填充、打分位置与生成的 token 对不上（一致率低于 80%）、第 2 步的 G0-C 小样没过就要跑 G0-C。`reason` 写明原因 | 回传，不要自行改参数重跑；命令链里后面的命令照常执行，不用拦。只有「磁盘不足」与「干跑期间有保活」这两种可以在排除原因后自行重跑同一条命令 |
 | `FAIL` | 1 | 意外异常，`reason` 带调用栈末段 | 回传 |
 | `REFUSED` | 2 | Search-R1 目录不存在 | 核对 `--sr1-root` |
 
@@ -209,7 +210,7 @@ bash scripts/dgr/run_g0a.sh
 
 - **出现非有限更新时（`reason` 含 `non-finite updates`）**：不要重跑，也不要移动或删除那个运行目录。这次运行不产生读数，后续怎么处理由家服按协议决定。
 - **`lr=0` 改变了权重（`reason` 含 `changed the weights or their names`）**：不要删 `dgr-g0/runs/dryrun-init/`，把 `reason` 全文回传（里面列出只在一侧出现的张量名与不相等的张量）。G0-R 的全部评测与干跑运行都保留；等家服答复后更新代码，重过第 2 步，再执行同一条第 3 步命令，它只重做这一次比较。
-- **挂起。** 入口没有挂起检测。续训期间 `runs/<运行名>/steps.jsonl` 每步加一行；超过 1 小时没有新行、又还没到第 T 步时，请回传该运行 `train.log` 的末段，等答复，先不要终止。跑满 T 步后的末次评测期间没有新行是正常的。
+- **挂起。** 续训与评测没有挂起检测。续训期间 `runs/<运行名>/steps.jsonl` 每步加一行；超过 1 小时没有新行、又还没到第 T 步时，请回传该运行 `train.log` 的末段，等答复，先不要终止。跑满 T 步后的末次评测期间没有新行是正常的。G0-C 有检测：某一阶段连续 60 分钟没有写出新的分块即 `STOP`（按第 2 步实测的速度外推，采样的一个分块至多约 10 分钟）；已写完的分块保留，重跑同一条命令从断点接着跑。是卡住还是只是慢，由家服看回传判断，需要时会让加 `--census-stall-minutes 0` 关掉这条检测。
 
 ## 回传清单
 
@@ -228,7 +229,7 @@ bash scripts/dgr/run_g0a.sh
 | 用别的 Search-R1 目录 | `--sr1-root <目录>`，须先经家服确认；目录里的 245 个参照文件必须是已审内容 |
 | 检索服务不在 8000 端口 | `--retriever-url http://127.0.0.1:<端口>/retrieve` |
 | 换输出目录 | `--out <目录>`（续跑须用同一个） |
-| 显存不够或想提吞吐 | 工程参数 `--val-batch-fast`、`--gpu-memory-utilization`、`--max-num-batched-tokens`、`--ppo-micro-batch-size`；改了它们，已完成的运行不复用。G0-C 单独用 `--census-gpu-memory-utilization`（默认 0.78）、`--census-chunk`（每卡同时跑的轨迹数，默认 512；改了它已完成的分块不复用）、`--census-max-num-batched-tokens`（32768）、`--census-score-tokens`（24576） |
+| 显存不够或想提吞吐 | 工程参数 `--val-batch-fast`、`--gpu-memory-utilization`、`--max-num-batched-tokens`、`--ppo-micro-batch-size`；改了它们，已完成的运行不复用。G0-C 单独用 `--census-gpu-memory-utilization`（默认 0.78）、`--census-chunk`（每卡同时跑的轨迹数，默认 512；改了它已完成的分块不复用）、`--census-max-num-batched-tokens`（32768）、`--census-score-tokens`（24576）、`--census-stall-minutes`（多久没有新分块就停下，默认 60，0 为不检测；不影响已完成的分块） |
 
 ## 跑完之后
 

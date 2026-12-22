@@ -186,6 +186,7 @@ class Config:
                             "max_num_batched_tokens": args.max_num_batched_tokens,
                             "ppo_micro_batch_size": args.ppo_micro_batch_size}
         self.census = {"chunk": args.census_chunk, "score_tokens": args.census_score_tokens,
+                       "stall_seconds": args.census_stall_minutes * 60.0,
                        "engine": {"gpu_memory_utilization": args.census_gpu_memory_utilization,
                                   "max_num_seqs": args.census_chunk,
                                   "max_num_batched_tokens": args.census_max_num_batched_tokens}}
@@ -211,6 +212,8 @@ def add_common(parser):
     parser.add_argument("--census-gpu-memory-utilization", type=float, default=0.78, help="engineering")
     parser.add_argument("--census-max-num-batched-tokens", type=int, default=32768, help="engineering")
     parser.add_argument("--census-score-tokens", type=int, default=24576, help="engineering: fp32 batch, in tokens")
+    parser.add_argument("--census-stall-minutes", type=float, default=CENSUS_STALL_SECONDS / 60.0,
+                        help="engineering: stop a G0-C phase that finished no chunk for this long (0: never)")
     parser.add_argument("--no-gpu-wait", action="store_true", help="do not wait for the GPUs to be free")
 
 
@@ -828,6 +831,7 @@ def stage_dryrun(config, out, val_batch):
 
 CENSUS_MODULE = "work3.dgr_census_gpu"
 CENSUS_POLL_SECONDS = 5.0
+CENSUS_STALL_SECONDS = 3600.0  # a phase in which no chunk is finished for this long is stopped (its chunks are kept)
 REPLAY_QUESTIONS = 50
 
 
@@ -944,9 +948,22 @@ def missing_chunks(directory, chunks):
     return [chunk["name"] for chunk in chunks if read_chunk(directory / "chunks" / (chunk["name"] + ".jsonl")) is None]
 
 
+def chunk_state(directory):
+    """The chunk files of a phase as they are now (name, size, time): it changes whenever a chunk is finished."""
+    try:
+        with os.scandir(directory) as entries:
+            return sorted((entry.name, entry.stat().st_size, entry.stat().st_mtime_ns) for entry in entries
+                          if entry.name.endswith(".jsonl"))
+    except FileNotFoundError:
+        return []
+
+
 def census_phase(config, out, plan, cpu_only=False):
     """Run one phase of the census: one worker per GPU (or CPU worker) takes the plan's chunks in turn. Finished
-    chunks of the same plan are kept. Returns (chunk files in order, what the phase cost)."""
+    chunks of the same plan are kept. The phase is finished when its chunks are: a worker that does not exit after
+    that is stopped, and so are all of them when no chunk was finished for config.census["stall_seconds"] (the
+    command then stops and the next call goes on from the finished chunks). Returns (chunk files in order, what the
+    phase cost)."""
     identity = {key: plan[key] for key in ("phase", "model", "items_sha256", "chunks")}
     key = dgr_census.digest([dgr_census.CONTRACT_VERSION, identity])[:12]
     directory = out / "g0c" / f"{plan['label']}-{key}"
@@ -968,7 +985,8 @@ def census_phase(config, out, plan, cpu_only=False):
     logs[0].parent.mkdir(parents=True, exist_ok=True)
     sampler = ResourceSampler()
     sampler.start()
-    started, processes = time.time(), []
+    limit = config.census.get("stall_seconds", CENSUS_STALL_SECONDS)
+    started, processes, stalled = time.time(), [], False
     try:
         for rank, log_path in enumerate(logs):
             env = dict(child_env(config, cpu_only=cpu_only), VLLM_HOST_IP="127.0.0.1")
@@ -978,9 +996,18 @@ def census_phase(config, out, plan, cpu_only=False):
                 processes.append(subprocess.Popen(
                     [config.python, "-B", "-m", CENSUS_MODULE, "worker", "--plan", str(plan_path), "--rank",
                      str(rank)], cwd=str(REPO), env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True))
+        seen, progress = None, time.time()
         while True:
             codes = [process.poll() for process in processes]
             if any(code not in (None, 0) for code in codes) or None not in codes:
+                break
+            state = chunk_state(directory / "chunks")
+            if state != seen:
+                seen, progress = state, time.time()
+                if len(state) >= len(files) and not missing_chunks(directory, plan["chunks"]):
+                    break  # every chunk is written
+            elif limit and time.time() - progress > limit:
+                stalled = True
                 break
             time.sleep(CENSUS_POLL_SECONDS)
     finally:
@@ -988,12 +1015,14 @@ def census_phase(config, out, plan, cpu_only=False):
         resources = sampler.stop()
     seconds = round(time.time() - started, 1)
     missing = missing_chunks(directory, plan["chunks"])
-    say(event="census_end", phase=plan["label"], returncodes=codes, seconds=seconds, missing=len(missing))
+    say(event="census_end", phase=plan["label"], returncodes=codes, seconds=seconds, missing=len(missing),
+        stalled=stalled)
     if missing or any(codes):
         failed = next((rank for rank, code in enumerate(codes) if code), 0)
         tail = ascii_tail(logs[failed], LOG_TAIL_UNFINISHED) or ""
         (out / "g0c" / "worker_tail.txt").write_text(tail, encoding="ascii")
-        raise Stop(f"G0-C phase {plan['label']} failed (exit codes {codes}, {len(missing)} chunks missing): "
+        what = f"stalled (no chunk finished in {limit:.0f} seconds)" if stalled else "failed"
+        raise Stop(f"G0-C phase {plan['label']} {what} (exit codes {codes}, {len(missing)} chunks missing): "
                    f"{tail[-2500:]}")
     if (out / "g0c" / "worker_tail.txt").is_file():  # of an earlier attempt
         (out / "g0c" / "worker_tail.txt").unlink()

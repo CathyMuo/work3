@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -108,6 +109,32 @@ class Stage(Base):
         self.assertFalse((self.out / "g0c.json").exists())
         self.assertEqual(self.stage()["verdict"], "DONE")
         self.assertFalse((self.out / "g0c" / "worker_tail.txt").exists())
+
+    def test_stalled_workers_stop(self):
+        """Workers that finish no chunk for the time allowed are stopped and the command stops with them, so that
+        whatever follows it can run; the next call goes on as usual."""
+        started = time.time()
+        with mock.patch.dict(os.environ, CENSUS_STUB_HANG="1"), mock.patch.object(dr, "CENSUS_STALL_SECONDS", 0.5):
+            with self.assertRaisesRegex(dr.Stop, r"phase greedy stalled \(no chunk finished in 0 seconds\).*"
+                                                 r"4 chunks missing.*loading the engine"):
+                self.stage()
+        self.assertLess(time.time() - started, 60)
+        self.assertFalse((self.out / "g0c.json").exists())
+        self.assertEqual(self.stage()["verdict"], "DONE")
+
+    def test_workers_that_do_not_exit(self):
+        """A phase is finished when its chunks are written: workers that stay alive after that do not hold it."""
+        started = time.time()
+        with mock.patch.dict(os.environ, CENSUS_STUB_LINGER="1"):
+            result = self.stage()
+        self.assertLess(time.time() - started, 120)
+        self.assertEqual(result["verdict"], "DONE")
+        self.expected(result)
+
+    def test_stall_limit_can_be_turned_off(self):
+        self.config.census["stall_seconds"] = 0
+        with mock.patch.object(dr, "CENSUS_STALL_SECONDS", 0.0):
+            self.assertEqual(self.stage()["verdict"], "DONE")
 
     def test_misplaced_positions_stop(self):
         """The technical check comes before the readings: a census whose scoring positions fail it leaves no rate,

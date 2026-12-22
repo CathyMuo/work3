@@ -5,6 +5,7 @@ seeing it, 6 and 7 answer wrong with the answer at rank 9, 8 and 9 never answer.
 import json
 import os
 import sys
+import time
 
 from dgr_census_fakes import EOS, StableCodec, corpus
 from work3 import dgr_census as census
@@ -72,8 +73,14 @@ def main():
     if os.environ.get("CENSUS_STUB_FAIL") and arguments["--rank"] == "1":
         print("engine out of memory")
         return 3
-    return gpu.worker(arguments["--plan"], int(arguments["--rank"]),
+    if os.environ.get("CENSUS_STUB_HANG"):  # an engine that never comes up
+        print("loading the engine", flush=True)
+        time.sleep(600)
+    code = gpu.worker(arguments["--plan"], int(arguments["--rank"]),
                       {"sample": sample_phase, "replay": replay_phase, "score": score_phase}, lambda seconds: None)
+    if os.environ.get("CENSUS_STUB_LINGER"):  # a worker that has done its chunks and does not exit
+        time.sleep(600)
+    return code
 
 
 if __name__ == "__main__":
