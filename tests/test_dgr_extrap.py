@@ -107,7 +107,8 @@ class Checkpoints(unittest.TestCase):
         base, init = self.tensors
         reader = dx.Reader(target)
         head = reader.get("lm_head.weight")
-        expected = init["lm_head.weight"] + 1.5 * (init["lm_head.weight"] - base["model.embed_tokens.weight"].float())
+        theta0 = base["model.embed_tokens.weight"].float()
+        expected = theta0 + 1.5 * (init["lm_head.weight"] - theta0)
         self.assertTrue(torch.allclose(head, expected, atol=1e-6))
         self.assertEqual(head.dtype, torch.float32)
         reader.close()
