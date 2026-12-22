@@ -125,7 +125,7 @@ class StateRoadmapTest(unittest.TestCase):
         self.assertEqual([p["progress"] for p in rm["phases"]], [100.0, 75.0, 14.0, 0.0])
         self.assertEqual([(s["title"], s["progress"]) for s in rm["phases"][1]["substeps"]],
                          [("离线盘点", 100.0), ("训练链路只读清点", 100.0), ("选定方案与第一批协议", 100.0),
-                          ("一级查新与冻结登记", 0.0)])
+                          ("一级查新", 0.0)])
         self.assertEqual([s["progress"] for s in rm["phases"][2]["substeps"]], [100.0] + [0.0] * 6)
         self.assertTrue(rm["phases"][2]["eta_text"].endswith("（估计）"))
         self.assertFalse(state["timeline"]["start_confirmed"])
@@ -150,7 +150,7 @@ class StateRoadmapTest(unittest.TestCase):
         for key in gates:  # each one says how it ended, or for the live plan where it stands
             self.assertIn("status", gates[key], key)
         dgr = gates["DGR_P1_V1"]
-        self.assertIn("待登记冻结", dgr["status"])
+        self.assertIn("冻结（2026-12-21）", dgr["status"])
         self.assertEqual(dgr["file"], "research/protocols/dgr_p1_v1.md")
         protocol = (B.ROOT / dgr["file"]).read_bytes()
         self.assertEqual(hashlib.sha256(protocol).hexdigest(), dgr["sha256"])
