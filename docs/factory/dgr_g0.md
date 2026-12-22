@@ -7,11 +7,15 @@
 - **甲**：G0-R（官方检查点复现与评测一致性，第二节）→ `lr=0` 干跑（4.6）→ G0-C（另行交付）→ F3（任务向量外推，第五节）。
 - **乙**：G0-B（续训基线 B0、B1，第三节），只依赖甲里干跑量出的步时 τ。
 
-代码指纹 `2f9a396bb373cad4d481619c4fa852e738760a7bd958aeaae674b0cc42ce39a6`（下列文件逐个算 SHA-256 后合成：`scripts/dgr/run_g0a.sh`、`scripts/dgr/run_g0b.sh`、`work3/dgr_run.py`、`work3/dgr_stats.py`、`work3/dgr_panels.py`、`work3/dgr_verl.py`、`work3/dgr_train.py`、`work3/dgr_extrap.py`、`work3/sr1_reference.json`、`work3/rspo_bundle.py`、`work3/asset_inventory.py`、`work3/asset_formats.py`、`work3/wiki_rsi_progress.py` 与协议文件）。回传包包头的 `fingerprint` 应与它相同。
+实现修订 r1（协议、门槛、判定规则与每个运行的配置都没有变）。代码指纹 `fc41a4c87faa98d22ab02dea9b32c12801b6178951e03527ae5c5686a9e7d089`（下列文件逐个算 SHA-256 后合成：`scripts/dgr/run_g0a.sh`、`scripts/dgr/run_g0b.sh`、`work3/dgr_run.py`、`work3/dgr_stats.py`、`work3/dgr_panels.py`、`work3/dgr_verl.py`、`work3/dgr_train.py`、`work3/dgr_extrap.py`、`work3/sr1_reference.json`、`work3/rspo_bundle.py`、`work3/asset_inventory.py`、`work3/asset_formats.py`、`work3/wiki_rsi_progress.py` 与协议文件）。回传包包头的 `fingerprint` 应与它相同。
 
 ## 冻结条件
 
-- **放行前提。** 先跑只读差异导出（[sr1_diff.md](sr1_diff.md)），家服确认厂内 Search-R1 的受控改动与 `/root/sr1_overlay` 不影响协议引用的官方默认值，并登记协议冻结之后，才开始本指南的第 2 步。家服会在交付时写明用仓库还是 overlay（`--sr1-root`）以及检索服务地址。
+- **放行前提。** 只读差异导出（[sr1_diff.md](sr1_diff.md)）已回传并审过：厂内 Search-R1 仓库相对上游只有 4 个 Python 文件不同（`verl/trainer/main_ppo.py`、`verl/trainer/ppo/ray_trainer.py`、`verl/utils/torch_functional.py`、`verl/workers/actor/dp_actor.py`），改动是 NaN/Inf 防护、起始步环境变量与死策略熔断，数值有限时不改变任何计算，不影响协议引用的官方默认值。协议冻结日期 2026-12-21。
+- **用仓库，不用 overlay。** Search-R1 目录为 `/root/develop/workspace/Search-R1-main`，检索服务为 `http://127.0.0.1:8000/retrieve`。两者都是入口的默认值，命令不用加参数。
+- **源码绑定到已审的版本。** 接口探针与每个运行启动前都核对 245 个参照文件：上面 4 个必须是已审的内容（git blob 号写在 `work3/dgr_train.py` 的 `REVIEWED_BLOBS`），其余必须与上游相同，缺一个或变一个即技术停止。运行期间请不要改动这个目录。训练进程实际导入的 `verl` 路径也会落盘核对。
+- **非有限更新是技术停止线。** 官方代码遇到非有限的损失或梯度会把权重写成 NaN；厂内版的防护会跳过这次更新，运行照常结束。所以每个续训与干跑运行结束后，入口先扫描整份 `train.log`（任何一张卡的防护打印、逐步指标里的非有限值与跳过比例），并核对步数跑满；命中即技术停止，不读该运行的验证结果。中途崩溃或被终止的运行同样扫描，有命中时不会重跑。
+- **起始步必须为 0。** 厂内版训练器把环境变量 `INIT_GLOBAL_STEP` 当作起始步；入口脚本、子进程环境与训练进程三处都清掉它，仍非 0 时拒绝开始。
 - **模型与数据（协议 1.1、1.2）。** 入口逐个核对五个检查点的指纹（`digest16`），不符即技术停止：
 
   | 代号 | 目录（`/root/develop/workspace/models/` 下） | `digest16` |
@@ -29,8 +33,9 @@
 - **一致性核对是技术停止线。** 每次评测的逐题记录在数据源、键与顺序上必须与 parquet 行一一对应，各数据源均值必须与 verl 自己报告的 `val/test_score/*` 相等，否则技术停止。
 - **工程参数（不冻结，只影响吞吐）。** 默认值：高吞吐验证批 1024（`--val-batch-fast`）、`gpu_memory_utilization=0.55`（与常驻检索服务同卡共存，`--gpu-memory-utilization`）、`max_num_batched_tokens=8192`、actor 微批 64、对数概率微批 128、参数与梯度及优化器卸载开启。验证批 256 与 1024 是否等价由 G0-R 的评测一致性规则决定。
 - **资源读数只报告。** 显卡利用率、功率、显存、墙钟每 60 秒采样一次写进每个运行的 `run_done.json`，不作任何停止或通过判据。
-- **读数顺序（协议第八节）。** 技术自检 → 前提 → TEST-S 上的读数。训练运行与 F3 的汇总只算 TEST-S；TEST-C 只以逐题 EM 位图随包回传并封存，任何汇总都不计算它。全量（含 TEST-C）汇总只用于 G0-R 对官方检查点的复现对照。
-- **四卡满载，暂停保活训练，保留常驻检索服务。** 每个占卡运行启动前，入口等待到卡上只剩检索服务进程（每 30 秒查一次，等待中写 `gpu_wait.json`）；不会自己停任何进程。全部跑完再恢复保活训练。
+- **读数顺序（协议第八节）。** 技术自检 → 前提 → TEST-S 上的读数。训练运行与 F3 的汇总只算 TEST-S；TEST-C 只以逐题 EM 位图随包回传并封存，任何汇总都不计算它；verl 在日志里打印的全量验证均值在回传的日志末段里换成 `<validation metrics withheld>`。全量（含 TEST-C）汇总只用于 G0-R 对官方检查点的复现对照。
+- **四卡满载，暂停保活训练，保留常驻检索服务。** 每个占卡运行启动前，入口等待到卡上只剩检索服务进程（每 30 秒查一次，等待中写 `gpu_wait.json`）；不会自己停任何进程。具体口径见「保活训练的暂停与恢复」。
+- **磁盘。** 全部产物写在 `$WIKI_RSI_ROOT/dgr-g0/`（`/root/develop` 的 NFS），不需要改到别的盘。续训、干跑、F3 自检与外推启动前要求该处可用空间不少于 40 GB，否则技术停止。本批总量估计不超过 250 GB：F3 外推模型 3 个约 42 GB；续训末检查点每个约 14 GB，不降档 5 至 6 个（70–84 GB），降档重跑时至多约 170 GB；干跑与 F3 自检的临时检查点核对完即删；日志与逐题记录不到 5 GB。Ray 与 vLLM 的临时文件在 `/tmp`，可用空间只记录、不作停止条件。
 
 ## 运行顺序与第一条命令
 
@@ -43,13 +48,17 @@ git rev-parse HEAD                       # 应等于交付的提交号
 export DGR_PYTHON=/root/develop/persistent-miniconda3/envs/searchr1/bin/python3   # 保活所用的 Search-R1 环境
 export WIKI_RSI_ROOT="$PWD/outputs/wiki_rsi"                                     # 输出在 $WIKI_RSI_ROOT/dgr-g0/
 
-# 0. 单元测试（CPU，几秒）：应为 OK，共 100 项（装了 torch 与 safetensors 时不跳过任何一项）
+unset INIT_GLOBAL_STEP
+
+# 0. 单元测试（CPU，几秒）：应为 OK，共 129 项（装了 torch 与 safetensors 时不跳过任何一项）
 "$DGR_PYTHON" -m unittest discover -s tests -p 'test_dgr_*.py'
 
 # 1. 离线自测（CPU，几秒）：最后一行应含 "selftest": "PASS"
 "$DGR_PYTHON" -m work3.dgr_run selftest
 
-# —— 暂停保活训练；常驻检索服务保持运行 ——
+# 暂停保活训练；常驻检索服务保持运行
+bash /root/sr1_overlay/keepalive_up.sh down
+bash /root/sr1_overlay/keepalive_up.sh status    # 应为：检索服务 OK，保活训练 STOPPED
 
 # 2. 第一条占卡命令：厂内自检（约 30–60 分钟，估计）：最后一行应含 "verdict": "PASS"
 bash scripts/dgr/run_g0a.sh --selftest
@@ -57,7 +66,7 @@ bash scripts/dgr/run_g0a.sh --selftest
 # 3. 运行甲：G0-R 与干跑（约 4–8 小时，估计）：最后一行应含 "verdict": "PASS"
 bash scripts/dgr/run_g0a.sh
 
-# 4. 运行乙：G0-B（约 1.5–3 天，估计；取决于 τ 与是否降档）：最后一行应含 "verdict": "PASS"
+# 4. 运行乙：G0-B（约 1.5–3 天，估计；取决于 τ 与是否降档；前置条件见下）：最后一行应含 "verdict": "PASS"
 bash scripts/dgr/run_g0b.sh
 ```
 
@@ -65,10 +74,37 @@ bash scripts/dgr/run_g0b.sh
 - 所有占卡命令都可断点续跑：中断后重跑同一条命令，完成的运行复用，未完成的那个改名为 `<运行名>.failed-<时间>` 后重跑。
 - 代码一变（指纹不同），第 3、4 步会要求先重跑第 2 步。
 
+### 第 4 步的前置条件
+
+1. 第 2、3 步都是 `PASS`，回传包已经家服看过，并且家服明确放行第 4 步。
+2. 仓库在 r1 或更新的提交上。第 2、3 步若是用 r1 之前的代码跑完的，**那些运行不用重跑**：运行配置没有变，直接复用。在两条命令之间更新代码（不要在命令运行中更新），然后：
+
+   ```bash
+   git fetch origin refs/heads/main && git merge --ff-only FETCH_HEAD
+   git rev-parse HEAD                       # 应等于交付的提交号
+   export DGR_PYTHON=/root/develop/persistent-miniconda3/envs/searchr1/bin/python3
+   export WIKI_RSI_ROOT="$PWD/outputs/wiki_rsi"
+   unset INIT_GLOBAL_STEP
+   "$DGR_PYTHON" -m unittest discover -s tests -p 'test_dgr_*.py'
+   bash /root/sr1_overlay/keepalive_up.sh down
+   bash scripts/dgr/run_g0a.sh --selftest     # 代码变了要重过一遍；已完成的小评测与 F3 自检复用，约几分钟（估计）
+   bash scripts/dgr/run_g0b.sh
+   ```
+
+3. 保活训练已停，检索服务在运行，输出目录可用空间不少于 40 GB。
+4. 第 4 步开头先扫描第 3 步干跑的日志（保留 `dgr-g0/runs/dryrun-init/`），有非有限更新、或日志里读不到逐步指标时技术停止，不启动任何续训。
+
+### 保活训练的暂停与恢复
+
+- 暂停用 `bash /root/sr1_overlay/keepalive_up.sh down`，恢复用不带参数的 `bash /root/sr1_overlay/keepalive_up.sh`，查看用 `status`。检索服务全程不停。
+- **DGR 运行期间不要执行不带参数的 `keepalive_up.sh`**，也请先停掉任何定时或自动拉起保活的机制：它认不出 DGR 的进程，会在同样的卡上再拉起保活训练。
+- 入口每 60 秒查一次有没有保活训练在同时运行，次数与进程号写进该运行的 `run_done.json`。干跑期间命中时步时 τ 无效，技术停止且不记为完成，停掉保活后重跑同一条命令即可；其他运行只记录。
+- 第 2 步 `PASS` 后直接接第 3 步，中间不恢复保活。第 3 步或第 4 步结束后，或者任何一步停下来等答复时，恢复保活；下次开跑前再 `down`。
+
 ### 第 2 步做什么（`--selftest`）
 
 1. 离线自测再跑一遍；核对协议散列与五个检查点指纹。
-2. 接口探针（CPU 子进程）：在所用的 Search-R1 目录里导入 verl，核对启动器依赖的 23 项接口（`main_task` 是 Ray 任务、`compute_advantage` 的签名与调用处、步数与末次验证、`val_only`、`uid` 取自 `index`、保存规则与 HF 格式、验证贪心、各数据源指标名、数据集的 `index`、GRPO 的组标准差、`qa_em`、恒定预热调度、配置键），并把 22 个关键文件的 git blob 号与上游参照比对（只报告）。任一接口不符即技术停止。
+2. 接口探针（CPU 子进程）：在所用的 Search-R1 目录里导入 verl，核对启动器依赖的 23 项接口（`main_task` 是 Ray 任务、`compute_advantage` 的签名与调用处、步数与末次验证、`val_only`、`uid` 取自 `index`、保存规则与 HF 格式、验证贪心、各数据源指标名、数据集的 `index`、GRPO 的组标准差、`qa_em`、恒定预热调度、配置键），核对 `verl` 确实从 `--sr1-root` 导入，并把 245 个参照文件逐个与已审内容比对。任一项不符即技术停止。`stages.env.blobs_differ` 列出与上游不同的文件，恰好是上面那 4 个是预期结果；`stages.env.blobs_unreviewed` 应为空。
 3. 检索服务：进程命令行里要有 E5 Flat 索引、wiki-18 语料、e5-base-v2；向 `--retriever-url`（默认 `http://127.0.0.1:8000/retrieve`）发一条查询，应返回 3 篇带正文的段落。
 4. 题集（协议 1.3，CPU）：按散列分出 TEST-S 与 TEST-C、S-sub（六集各 350 题）、TRAIN-P 与 MINE，并从 TEST-S 取 256 题（七个数据源按 37、37、37、37、36、36、36）写成小评测集。
 5. **256 题小评测**：INIT 在官方验证批 256 上走完整的验证路径。逐题记录与小评测集的行一一对应，且逐数据源均值与 verl 报告的指标相等。
@@ -77,13 +113,13 @@ bash scripts/dgr/run_g0b.sh
 ### 第 3 步做什么（运行甲）
 
 1. **G0-R（协议第二节）**：INIT 在验证批 256 与高吞吐批上各评一次全量测试集。翻转率 φ ≤ 1.0% 且全量 M6 之差的绝对值 ≤ 0.20 时此后都用高吞吐批；否则用 256，并把 256 再评一次，重复仍有 φ > 1.0% 即技术停止。R0 取此后所用批的那次 INIT 评测。M7 与已发表数字（均值 33.6）之差超过 3.0 即技术停止；1.5 到 3.0 之间继续、以实测 R0 为准。三个参照检查点各评一次，只报告。
-2. **`lr=0` 干跑（协议 4.6）**：续训入口把学习率设为 0，在训练数据流上跑 16 步（2,048 题），不做验证。读出 τ（第 6 至 16 步 `timing_s/step` 的中位数）与步数规则给出的 T、训练流上的全错组占比 π_dead,train（前提 ≥ 0.20）、每步的组状态与 KL。**一致性自检**：第 16 步保存的检查点与 INIT 按张量名、形状、数值逐个完全相等，否则技术停止；核对完删除该检查点。
+2. **`lr=0` 干跑（协议 4.6）**：续训入口把学习率设为 0，在训练数据流上跑 16 步（2,048 题），不做验证。读出 τ（第 6 至 16 步 `timing_s/step` 的中位数）与步数规则给出的 T、训练流上的全错组占比 π_dead,train（前提 ≥ 0.20）、每步的组状态与 KL。干跑的日志先过非有限更新的扫描。τ 只读一次：重跑本命令时，已读出的 τ 与 T 保持不变（协议 3.2）。**一致性自检**：第 16 步保存的检查点与 INIT 按张量名、形状、数值逐个完全相等，否则技术停止；核对完删除该检查点。
 3. **G0-C**：另行交付。没有 `g0c.json` 时本步到此结束，终端最后一行的 `stages.g0c` 写明「not run」，判定仍为 `PASS`。
 4. **F3（协议第五节）**：G0-C 跑完后重跑本命令时执行。外推 α = 1.15、1.30、1.50 三个检查点（fp32 计算，按 INIT 的格式保存在 `dgr-g0/f3/`，各约 14 GB），各评一次 TEST-S，按 5.3 判定过筛与否及 α*。
 
 ### 第 4 步做什么（运行乙）
 
-按协议第三节：B0 种子 1、2、3，B1 种子 1、2，每个运行 T 步、只存末检查点并在末尾评一次。任一 B0 崩溃（M6 低于 R0 超过 3.0，或末 20 步训练 EM 低于前 20 步一半）即整套降为学习率 5e-7、KL 0.005（B1 为 1e-6）重跑一次；仍崩溃即技术停止。B1 的 M6 均值高出 B0 不少于 0.5 时 B* = B1，并补跑 B1 种子 3。最后按 3.6 算筛选用的种子对数 S_scr；8 对仍不够时判 `UNDERPOWERED`（前提不成立，须改协议），终端判定仍为 `PASS`。
+先扫描第 3 步干跑的日志（见前置条件）。然后按协议第三节：B0 种子 1、2、3，B1 种子 1、2，每个运行 T 步、只存末检查点并在末尾评一次。每个运行结束后先过非有限更新的扫描，再读它的验证结果。任一 B0 崩溃（M6 低于 R0 超过 3.0，或末 20 步训练 EM 低于前 20 步一半）即整套降为学习率 5e-7、KL 0.005（B1 为 1e-6）重跑一次；仍崩溃即技术停止。B1 的 M6 均值高出 B0 不少于 0.5 时 B* = B1，并补跑 B1 种子 3。最后按 3.6 算筛选用的种子对数 S_scr；8 对仍不够时判 `UNDERPOWERED`（前提不成立，须改协议），终端判定仍为 `PASS`。
 
 ## 预期完成数
 
@@ -103,18 +139,22 @@ bash scripts/dgr/run_g0b.sh
 | `verdict` | 退出码 | 含义 | 处理 |
 | --- | --- | --- | --- |
 | `PASS` | 0 | 本步按协议走完。判定结果（复现成立或以实测为准、π_dead 前提、F3 过筛与否、B*、S_scr、`UNDERPOWERED`）都在 `stages` 与结果文件里，它们不是失败 | 回传 |
-| `STOP` | 1 | 技术停止或协议停止线：指纹不符、接口探针不符、检索服务不可用、逐题记录与指标不一致、评测不可复现、与已发表数字差距超过 3.0、`lr=0` 改变了权重、续训两档都崩溃、F3 自检不过。`reason` 写明原因 | 回传，不要自行改参数重跑 |
+| `STOP` | 1 | 技术停止或协议停止线：指纹不符、接口探针不符、检索服务不可用、逐题记录与指标不一致、评测不可复现、与已发表数字差距超过 3.0、`lr=0` 改变了权重、续训两档都崩溃、F3 自检不过；Search-R1 源码不是已审内容；`verl` 不是从 `--sr1-root` 导入；可用空间不足 40 GB；续训或干跑出现非有限更新、步数没跑满、日志读不到逐步指标；干跑期间有保活训练。`reason` 写明原因 | 回传，不要自行改参数重跑。只有「磁盘不足」与「干跑期间有保活」这两种可以在排除原因后自行重跑同一条命令 |
 | `FAIL` | 1 | 意外异常，`reason` 带调用栈末段 | 回传 |
 | `REFUSED` | 2 | Search-R1 目录不存在 | 核对 `--sr1-root` |
 
 单测或离线自测不是 OK、PASS 时停下，回传完整输出与 `git rev-parse HEAD`。
 
+- **出现非有限更新时（`reason` 含 `non-finite updates`）**：不要重跑，也不要移动或删除那个运行目录。这次运行不产生读数，后续怎么处理由家服按协议决定。
+- **挂起。** 入口没有挂起检测。续训期间 `runs/<运行名>/steps.jsonl` 每步加一行；超过 1 小时没有新行、又还没到第 T 步时，请回传该运行 `train.log` 的末段，等答复，先不要终止。跑满 T 步后的末次评测期间没有新行是正常的。
+
 ## 回传清单
 
 - `$WIKI_RSI_ROOT/dgr-g0/` 下 `bundle_dgr_g0a_selftest/`、`bundle_dgr_g0a/`、`bundle_dgr_g0b/` 里全部 `return_bundle*.txt` 的全文（分块时每块都要，整份粘贴，不删改、不截断）。
 - 每条命令终端的最后一行 JSON，以及 `git rev-parse HEAD`。
+- `STOP` 或 `FAIL` 时不用另附 `train.log`：包里带没跑完的那个运行的日志末段（20,000 字节，已脱敏）。要手工贴日志时，请先去掉含 `val/test_score` 与 `validation metrics` 的行。
 
-包里有：各步结果文件（`g0r.json`、`dryrun.json`、`f3.json`、`g0b.json` 等）；环境与接口探针（`env_*.json`、`probe_*.json`）；题集摘要；每个运行的摘要（`run.json`：逐题 EM 位图、TEST-S 汇总、检索次数）、配置与耗时及资源读数（`run_done.json`）、事件、每步统计、日志末段（脱敏）。逐题完整记录（`runs/*/val/val_1.jsonl`，含提取的答案）留在厂内磁盘，请保留，家服按需再取。检查点与外推模型不用回传，也请保留。
+包里有：各步结果文件（`g0r.json`、`dryrun.json`、`f3.json`、`g0b.json` 等）；环境与接口探针（`env_*.json`、`probe_*.json`）；题集摘要；每个运行的摘要（`run.json`：逐题 EM 位图、TEST-S 汇总、检索次数）、配置与耗时及资源读数（`run_done.json`）、事件、每步统计、非有限更新的扫描结果（`log_scan.json`）、日志末段（脱敏）。逐题完整记录（`runs/*/val/val_1.jsonl`，含提取的答案）留在厂内磁盘，请保留，家服按需再取。检查点与外推模型不用回传，也请保留。
 
 ## 路径或环境与预想不同时
 
@@ -122,19 +162,21 @@ bash scripts/dgr/run_g0b.sh
 | --- | --- |
 | 工作区不在 `/root/develop/workspace` | `--workspace <目录>`（模型与数据按协议的相对位置查找） |
 | 数据不在默认位置 | `--train-files`、`--test-files` |
-| 用 overlay 或别的 Search-R1 目录 | `--sr1-root <目录>`（按家服确认的那个） |
+| 用别的 Search-R1 目录 | `--sr1-root <目录>`，须先经家服确认；目录里的 245 个参照文件必须是已审内容 |
 | 检索服务不在 8000 端口 | `--retriever-url http://127.0.0.1:<端口>/retrieve` |
 | 换输出目录 | `--out <目录>`（续跑须用同一个） |
 | 显存不够或想提吞吐 | 工程参数 `--val-batch-fast`、`--gpu-memory-utilization`、`--max-num-batched-tokens`、`--ppo-micro-batch-size`；改了它们，已完成的运行不复用 |
 
 ## 跑完之后
 
-恢复保活训练。检索服务本来就没停。
+恢复保活训练：`bash /root/sr1_overlay/keepalive_up.sh`，再用 `status` 确认。检索服务本来就没停。
 
 ## 未验证
 
 - 全部 GPU 路径（Ray、verl、vLLM、FSDP、检索交互）只在家服用替身对象做过单测，未在厂内跑过；第 2 步就是为此设的。
-- 接口探针的 23 项检查与 22 个关键文件的参照取自公开的上游提交 `598e61bd`；厂内仓库与 overlay 的差异以只读导出为准。
+- 接口探针的 23 项检查与 245 个文件的参照取自公开的上游提交 `598e61bd`，已在厂内 4 个改动文件的原文上静态核对过，没有在厂内环境里跑过 r1 版。
+- 非有限更新的扫描只用构造的日志做过单测。它依赖 Ray 把各卡的打印转发进 `train.log`；逐步指标的格式以第 3 步干跑的真实日志为准（第 4 步开头会核对，读不到就停）。
+- 可用空间取自文件系统的报告；如果 NFS 另设配额，入口看不到。
 - `lr=0` 时 AdamW 是否逐位不改权重、verl 保存的检查点与 INIT 张量名是否一致，以第 3 步的干跑自检为准。
 - 启动器设的种子能否完全决定数据顺序，以第 4 步 `g0b.json` 的 `pairing`（同种子 B0 与 B1 前 20 步题目散列相同、不同种子不同）为准。
 - 步时、评测耗时、显存占用都未实测，上面的耗时都是估计。

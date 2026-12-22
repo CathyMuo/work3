@@ -8,8 +8,8 @@ Search-R1 directory (protocol research/protocols/dgr_p1_v1.md, sections 1.1, 1.2
                                                              hooks and then runs the original main_task body)
     python -m work3.dgr_train probe --out FILE [--reference J]
                                                              CPU only: check every interface of the trainer this
-                                                             launcher relies on and compare the key files with the
-                                                             upstream reference; no GPU, no Ray, no data
+                                                             launcher relies on and that every reference file has
+                                                             its reviewed content; no GPU, no Ray, no data
 
 Modes of the settings file: "eval" (val_only of a checkpoint), "train" (continued GRPO for `steps` steps, the
 checkpoint of the last step saved, the final validation recorded), "dryrun" (learning rate 0, `steps` steps, the last
@@ -30,6 +30,12 @@ from pathlib import Path
 ENTRY_MODULE = "verl.trainer.main_ppo"
 MODES = ("eval", "train", "dryrun")
 REFERENCE = Path(__file__).resolve().parent / "sr1_reference.json"
+# The four files in which the factory repository differs from the upstream reference, at the content that was reviewed
+# (numeric guards, a start-step variable, a dead-policy stop; no change to any finite computation).
+REVIEWED_BLOBS = {"verl/trainer/main_ppo.py": "380b07d843a82d2f13d284ace1eb85e83c7e4242",
+                  "verl/trainer/ppo/ray_trainer.py": "6061fde3201c74e5c8d0c3df24581abadf6729e3",
+                  "verl/utils/torch_functional.py": "e69b58f782244b3f9034a24141c76639ce946a31",
+                  "verl/workers/actor/dp_actor.py": "1b46e73e60e09351afc5f32cc1f9274c38f9b051"}
 
 # 1.2 and 3.1 (frozen); max_prompt_length and the other lengths are those of the official scripts.
 FROZEN = {"train_batch_size": 128, "n_agent": 5, "ppo_mini_batch_size": 64, "max_prompt_length": 4096,
@@ -176,6 +182,7 @@ def _install():
         return INSTALLER()
     from work3 import dgr_verl
 
+    dgr_verl.record_process()
     return dgr_verl.install_from_env()
 
 
@@ -202,11 +209,13 @@ def run(settings_path):
         settings = json.load(stream)
     overrides = compose(settings)
     os.environ["DGR_SETTINGS"] = settings_path
+    os.environ.pop("INIT_GLOBAL_STEP", None)  # the factory trainer starts counting steps from it
     entry = importlib.import_module(ENTRY_MODULE)
     kind = patch_entry(entry, ray)
-    env_vars = {"TOKENIZERS_PARALLELISM": "true", "NCCL_DEBUG": "WARN", "DGR_SETTINGS": settings_path}
-    for name in ("PYTHONPATH", "VLLM_ATTENTION_BACKEND", "HF_HUB_OFFLINE", "HF_DATASETS_OFFLINE", "TRANSFORMERS_OFFLINE",
-                 "WANDB_MODE"):
+    env_vars = {"TOKENIZERS_PARALLELISM": "true", "NCCL_DEBUG": "WARN", "DGR_SETTINGS": settings_path,
+                "INIT_GLOBAL_STEP": "0"}
+    for name in ("PYTHONPATH", "VLLM_ATTENTION_BACKEND", "HF_HUB_OFFLINE", "HF_DATASETS_OFFLINE",
+                 "TRANSFORMERS_OFFLINE", "WANDB_MODE", "DGR_SR1_ROOT"):
         if os.environ.get(name):
             env_vars[name] = os.environ[name]
     if not ray.is_initialized():
@@ -331,23 +340,31 @@ def probe(reference_path=REFERENCE):
     checks["config_keys"] = not missing
     facts["config_missing"] = missing
     facts["checks"] = checks
-    facts["blobs"] = compare_blobs(root, reference_path)
-    facts["verdict"] = "PASS" if all(checks.values()) else "FAIL"
+    blobs = compare_blobs(root, reference_path)
+    facts["blobs"] = dict(blobs, same=len(blobs["same"]))
+    facts["verdict"] = "PASS" if all(checks.values()) and blobs["reviewed"] else "FAIL"
     return facts
 
 
-def compare_blobs(root, reference_path=REFERENCE):
-    """Git blob ids of the reference's key files under `root` against the upstream reference commit."""
+def compare_blobs(root, reference_path=REFERENCE, reviewed_blobs=None):
+    """Git blob ids of every reference file under `root`: "same", "differ" and "missing" relative to the upstream
+    commit; "unreviewed" lists the files whose content is not the reviewed one (REVIEWED_BLOBS for the files the
+    factory changed, the upstream content for all others)."""
+    expected = REVIEWED_BLOBS if reviewed_blobs is None else reviewed_blobs
     with open(reference_path, encoding="utf-8") as stream:
         reference = json.load(stream)
-    out = {"commit": reference["commit"], "same": [], "differ": [], "missing": []}
-    for relative in reference["key_files"]:
+    out = {"commit": reference["commit"], "files": len(reference["files"]), "same": [], "differ": [], "missing": [],
+           "unreviewed": []}
+    for relative, entry in sorted(reference["files"].items()):
         path = Path(root) / relative
         if not path.is_file():
             out["missing"].append(relative)
             continue
         found = blob_sha1(path.read_bytes())
-        (out["same"] if found == reference["files"][relative]["blob"] else out["differ"]).append(relative)
+        (out["same"] if found == entry["blob"] else out["differ"]).append(relative)
+        if found != expected.get(relative, entry["blob"]):
+            out["unreviewed"].append(relative)
+    out["reviewed"] = not out["unreviewed"] and not out["missing"]
     return out
 
 
@@ -370,7 +387,9 @@ def main(argv=None):
         facts = probe(args.reference)
         Path(args.out).write_text(json.dumps(facts, ensure_ascii=True, indent=1) + "\n", encoding="ascii")
         print(json.dumps({"verdict": facts["verdict"], "failed": [key for key, ok in facts["checks"].items() if not ok],
-                          "verl_file": facts["verl_file"], "differ": facts["blobs"]["differ"]}, ensure_ascii=True))
+                          "verl_file": facts["verl_file"], "differ": facts["blobs"]["differ"],
+                          "unreviewed": facts["blobs"]["unreviewed"], "missing": facts["blobs"]["missing"]},
+                         ensure_ascii=True))
         return 0 if facts["verdict"] == "PASS" else 1
     return run(args.settings)
 

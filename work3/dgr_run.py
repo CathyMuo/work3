@@ -14,14 +14,18 @@
 Every GPU run is a subprocess of the Search-R1 interpreter (work3.dgr_train run) started from the Search-R1
 directory; finished runs are kept and reused, so the same command resumes after an interruption. A technical stop
 ends the command with verdict STOP and the reason; decision outcomes (a component that does not pass, a collapse)
-are results, not failures. Resource readings are reported only. Screening summaries read TEST-S only; the full
-test set is summarised only for the G0-R evaluations of the official checkpoints, and TEST-C is never summarised.
+are results, not failures. The factory trainer skips non-finite updates that would destroy the policy under the
+official code; every continued-training and dry run is therefore audited for them, and a run that had one stops the
+command before its validation is read and is not repeated. Resource readings are reported only. Screening summaries
+read TEST-S only; the full test set is summarised only for the G0-R evaluations of the official checkpoints, and
+TEST-C is never summarised.
 Standard library only at import time (pyarrow and torch are used by subprocesses); Python 3.9 compatible.
 """
 
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -38,7 +42,9 @@ from pathlib import Path
 
 from work3 import dgr_panels, dgr_stats
 from work3.asset_formats import redact
-from work3.asset_inventory import code_fingerprint, gpu_facts, process_table, summarize_model, utc_now
+from work3.asset_inventory import code_fingerprint, gpu_facts, nearest, process_table, summarize_model, utc_now
+from work3.dgr_train import compare_blobs
+from work3.dgr_verl import is_under
 from work3.rspo_bundle import PART_MAX, build, parse, part_names, split
 
 REPO = Path(__file__).resolve().parents[1]
@@ -71,7 +77,18 @@ F3_ALPHAS = (1.15, 1.30, 1.50)
 GPU_WAIT_SECONDS = 30
 RESOURCE_SECONDS = 60
 LOG_TAIL = 4000
-STEP_LINE = re.compile(r"^step:(\d+)\s+-\s+(.*)$")
+LOG_TAIL_UNFINISHED = 20000
+DISK_MIN_BYTES = 40 * 10 ** 9
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+# Ray forwards the lines of its workers as "(task pid=123) line" or "(task pid=123, ip=10.0.0.1) line".
+STEP_LINE = re.compile(r"^(?:\([^()]*\bpid=\d+[^()]*\)\s*)?step:(\d+)\s+-\s+(.*)$")
+GUARD_MARKERS = ("[dp_actor] non-finite", "[dead-policy-guard]")  # printed by the factory trainer's guards
+SKIPPED_METRIC = "actor/skipped_micro_batch"
+FINITE_METRICS = ("actor/grad_norm", "actor/pg_loss", "actor/kl_loss", "actor/entropy_loss")
+KEEPALIVE_MODULE, KEEPALIVE_SCRIPT = "verl.trainer.main_ppo", "train_grpo_keep_latest.sh"
+SHELLS = ("bash", "sh", "dash")
+VALIDATION_TEXT = re.compile(r"validation metrics|val/test_score", re.IGNORECASE)
+WITHHELD = "<validation metrics withheld>"
 EXIT_PASS, EXIT_STOP, EXIT_USAGE = 0, 1, 2
 
 
@@ -104,14 +121,46 @@ def protocol_digest(root=REPO):
     return hashlib.sha256((Path(root) / PROTOCOL).read_bytes()).hexdigest()
 
 
+def withhold_validation(text):
+    """The text without verl's printed validation metrics: they cover the whole test set, TEST-C included, which no
+    summary may show. verl pretty-prints them over several lines, so everything up to the closing brace goes (at
+    most 12 lines after the last one that names a metric)."""
+    out, left = [], 0
+    for line in text.splitlines():
+        found = VALIDATION_TEXT.search(line)
+        if found or left:
+            closed = "}" in line or STEP_LINE.match(ANSI.sub("", line).strip())
+            left = 0 if closed else 12 if found else left - 1
+            if not out or out[-1] != WITHHELD:
+                out.append(WITHHELD)
+            continue
+        out.append(line)
+    return "\n".join(out) + ("\n" if text.endswith("\n") else "")
+
+
 def ascii_tail(path, limit=LOG_TAIL):
+    """The last `limit` bytes of a log: validation metrics withheld, redacted, pure ASCII."""
+    margin = 2000  # so that a metrics block cut by the window is still recognised
     try:
         with open(path, "rb") as stream:
-            stream.seek(max(0, os.path.getsize(path) - limit))
+            stream.seek(max(0, os.path.getsize(path) - limit - margin))
             text = stream.read().decode("utf-8", "replace")
     except OSError:
         return None
-    return redact(text).encode("ascii", "backslashreplace").decode("ascii")
+    text = redact(withhold_validation(text)).encode("utf-8")[-limit:].decode("utf-8", "replace")
+    return text.encode("ascii", "backslashreplace").decode("ascii")[-3 * limit:]
+
+
+def disk_free(path):
+    usage = shutil.disk_usage(nearest(path))
+    return {"path": str(path), "free_gb": round(usage.free / 1e9, 1), "total_gb": round(usage.total / 1e9, 1)}
+
+
+def require_disk(config, purpose):
+    """Checkpoints of about 14 GB are written next to the results; stop before a run that could fill the disk."""
+    free = shutil.disk_usage(nearest(config.out)).free
+    if free < DISK_MIN_BYTES:
+        raise Stop(f"{purpose}: {free / 1e9:.1f} GB free at {config.out}, {DISK_MIN_BYTES / 1e9:.0f} GB needed")
 
 
 # ----------------------------------------------------------------------------- configuration
@@ -200,6 +249,8 @@ def child_env(config, cpu_only=False):
                 "WANDB_MODE": "disabled", "VLLM_NO_USAGE_STATS": "1", "DO_NOT_TRACK": "1",
                 "RAY_USAGE_STATS_ENABLED": "0", "TOKENIZERS_PARALLELISM": "true", "PYTHONDONTWRITEBYTECODE": "1"})
     env.setdefault("VLLM_ATTENTION_BACKEND", "XFORMERS")
+    env.pop("INIT_GLOBAL_STEP", None)  # the factory trainer would start counting steps from it
+    env["DGR_SR1_ROOT"] = config.sr1_root
     if cpu_only:
         env["CUDA_VISIBLE_DEVICES"] = ""
     return env
@@ -210,6 +261,7 @@ def check_environment(config, out, label):
              "protocol_sha256": protocol_digest(), "started_utc": utc_now(), "python": config.python,
              "sr1_root": config.sr1_root}
     facts["code_fingerprint"], _ = code_fingerprint(REPO, CODE_FILES)
+    facts["disk"] = {"out": disk_free(config.out), "tmp": disk_free("/tmp")}
     if facts["protocol_sha256"] != PROTOCOL_SHA256:
         raise Stop(f"protocol file changed: {facts['protocol_sha256']} != {PROTOCOL_SHA256}")
     models = {}
@@ -235,20 +287,51 @@ def check_environment(config, out, label):
     probe = read_json(probe_path)
     facts["probe"] = {"verdict": probe["verdict"], "failed": [key for key, ok in probe["checks"].items() if not ok],
                       "verl_file": probe["verl_file"], "blobs_differ": probe["blobs"]["differ"],
-                      "blobs_missing": probe["blobs"]["missing"], "python": probe["python"],
+                      "blobs_missing": probe["blobs"]["missing"], "blobs_unreviewed": probe["blobs"]["unreviewed"],
+                      "python": probe["python"], "sr1_root": probe["sr1_root"],
                       "config_missing": probe.get("config_missing")}
     processes = retriever_processes()
     health = retriever_health(config.retriever_url)
     facts["retriever"] = {"url": config.retriever_url, "processes": processes, "health": health}
     facts["gpus"] = gpu_facts()
     write_json(out / "env" / f"env_{label}.json", facts)
-    if probe["verdict"] != "PASS":
+    if facts["probe"]["failed"]:
         raise Stop(f"interface probe failed: {facts['probe']['failed']}")
+    if os.path.realpath(probe["sr1_root"]) != os.path.realpath(config.sr1_root):
+        raise Stop(f"verl is imported from {probe['sr1_root']}, not from {config.sr1_root}")
+    if probe["verdict"] != "PASS":
+        raise Stop(f"Search-R1 files without reviewed content: {tree_problem(probe['blobs'])}")
     if not any(row["matches"] for row in processes):
         raise Stop("no running retrieval server with the E5 Flat index, the wiki-18 corpus and e5-base-v2")
     if not health["ok"]:
         raise Stop(f"retrieval server at {config.retriever_url} does not answer the contract: {health}")
     return facts
+
+
+def tree_problem(blobs):
+    return f"changed {blobs['unreviewed'][:10]}, missing {blobs['missing'][:10]}"
+
+
+def require_reviewed_tree(config):
+    """The trainer's source is still the reviewed one (checked before every run: a batch takes days)."""
+    blobs = compare_blobs(config.sr1_root)
+    if not blobs["reviewed"]:
+        raise Stop(f"Search-R1 files without reviewed content: {tree_problem(blobs)}")
+
+
+def keepalive_processes(table):
+    """Pids of the keep-alive training: a Python running the module verl.trainer.main_ppo, or a shell running its
+    launcher script. This package's own runs use another module; viewing the script does not count."""
+    found = []
+    for row in table:
+        args = row["args"]
+        program = os.path.basename(args[0])
+        trainer = program.startswith("python") and any(
+            pair == ("-m", KEEPALIVE_MODULE) for pair in zip(args, args[1:]))
+        launcher = program in SHELLS and any(os.path.basename(arg) == KEEPALIVE_SCRIPT for arg in args[1:])
+        if trainer or launcher:
+            found.append(row["pid"])
+    return found
 
 
 def busy_gpus(facts, table):
@@ -280,15 +363,31 @@ def wait_for_gpus(config, label):
 
 
 class ResourceSampler(threading.Thread):
-    """Samples utilization, power and memory of every GPU while a run goes on (reported only)."""
+    """Samples utilization, power and memory of every GPU while a run goes on (reported only), and looks for a
+    keep-alive training that runs at the same time (it would make the dry run's step time meaningless)."""
 
-    def __init__(self, seconds=RESOURCE_SECONDS, facts=gpu_facts):
+    def __init__(self, seconds=RESOURCE_SECONDS, facts=gpu_facts, table=process_table):
         super().__init__(daemon=True)
-        self.seconds, self.facts, self.samples = seconds, facts, {}
+        self.seconds, self.facts, self.table, self.samples = seconds, facts, table, {}
+        self.keepalive = {"checks": 0, "hits": 0, "pids": [], "first_utc": None, "last_utc": None}
         self.halt = threading.Event()
 
+    def look(self):
+        try:
+            pids = keepalive_processes(self.table())
+        except Exception:  # a failed look must not end the sampling; "checks" shows how many succeeded
+            return
+        self.keepalive["checks"] += 1
+        if pids:
+            self.keepalive["hits"] += 1
+            self.keepalive["pids"] = sorted(set(self.keepalive["pids"]) | set(pids))[:50]
+            self.keepalive["first_utc"] = self.keepalive["first_utc"] or utc_now()
+            self.keepalive["last_utc"] = utc_now()
+
     def run(self):
+        self.look()
         while not self.halt.wait(self.seconds):
+            self.look()
             found = self.facts()
             for gpu in found.get("gpus", []) if found.get("ok") else []:
                 rows = self.samples.setdefault(str(gpu["index"]), [])
@@ -349,12 +448,39 @@ def run_settings(config, name, mode, model, val_files, val_batch, seed=1, steps=
             "skip_validation": bool(skip_validation), "val_keep_last": True, "engineering": dict(config.engineering)}
 
 
+def finished(settings):
+    """The record of the finished run with exactly these settings, or None."""
+    path = Path(settings["run_dir"]) / "run_done.json"
+    done = read_json(path) if path.is_file() else {}
+    return done if done.get("settings") == settings else None
+
+
+def check_process(config, run_dir, required):
+    """The trainer process imported verl from the chosen Search-R1 directory. Runs finished before this record
+    existed have no such event (required=False)."""
+    events = []
+    if (run_dir / "events.jsonl").is_file():
+        with open(run_dir / "events.jsonl", encoding="ascii") as stream:
+            events = [json.loads(line) for line in stream if line.strip()]
+    found = [event["verl_file"] for event in events if event.get("event") == "process"]
+    if (required and not found) or any(not is_under(path, config.sr1_root) for path in found):
+        raise Stop(f"{run_dir.name}: the trainer process used verl from {found or 'an unrecorded place'}, "
+                   f"expected under {config.sr1_root}")
+
+
 def launch(config, settings):
     """Run one verl job; a finished run with the same settings is reused. Returns the run directory."""
     run_dir = Path(settings["run_dir"])
     done_path = run_dir / "run_done.json"
-    if done_path.is_file() and read_json(done_path).get("settings") == settings:
+    if finished(settings):
+        check_process(config, run_dir, required=False)
         return run_dir
+    require_reviewed_tree(config)
+    trains = settings["mode"] in ("train", "dryrun")
+    if trains:
+        require_disk(config, settings["run"])
+        if (run_dir / "train.log").is_file():  # an attempt that crashed or was killed
+            refuse_nonfinite(run_dir, scan_run(run_dir, settings["steps"]))
     if run_dir.exists():
         run_dir.rename(run_dir.with_name(run_dir.name + ".failed-" + time.strftime("%Y%m%d%H%M%S")))
     run_dir.mkdir(parents=True)
@@ -372,9 +498,16 @@ def launch(config, settings):
     resources = sampler.stop()
     say(event="run_end", run=settings["run"], returncode=code, seconds=seconds)
     if code != 0 or not (run_dir / "fit_done.json").is_file():
+        if trains:
+            refuse_nonfinite(run_dir, scan_run(run_dir, settings["steps"]))
         raise Stop(f"run {settings['run']} failed (exit {code}): {ascii_tail(run_dir / 'train.log', 2500)}")
+    check_process(config, run_dir, required=True)
+    if settings["mode"] == "dryrun" and sampler.keepalive["hits"]:  # not recorded as done: the next call reruns it
+        write_json(run_dir / "keepalive.json", sampler.keepalive)
+        raise Stop(f"the keep-alive training ran during {settings['run']} (pids {sampler.keepalive['pids'][:10]}): "
+                   "its step time is not valid; stop the keep-alive and run the same command again")
     write_json(done_path, {"settings": settings, "seconds": seconds, "gpu_wait_seconds": waited,
-                           "resources": resources, "finished_utc": utc_now()})
+                           "resources": resources, "keepalive": sampler.keepalive, "finished_utc": utc_now()})
     return run_dir
 
 
@@ -448,6 +581,7 @@ def stage_f3_selfcheck(config, out):
     directory.mkdir(parents=True, exist_ok=True)
     check_path = directory / "selfcheck.json"
     if not check_path.is_file() or not read_json(check_path).get("pass"):
+        require_disk(config, "F3 self-check")
         subprocess.run([config.python, "-B", "-m", "work3.dgr_extrap", "selfcheck", "--init", config.models["INIT"],
                         "--base", config.models["BASE0"], "--scratch", str(directory / "scratch"), "--result",
                         str(check_path)], cwd=str(REPO), env=child_env(config, cpu_only=True))
@@ -494,23 +628,98 @@ def stage_g0r(config, out, test, panels):
 
 # ----------------------------------------------------------------------------- dry run (4.6)
 
-def parse_step_log(text):
-    """{step: {metric: value}} from verl's console lines "step:N - key:value - ..."."""
-    steps = {}
-    for line in text.splitlines():
-        match = STEP_LINE.match(line.strip())
-        if not match:
+def parse_step_line(line):
+    """(step, {metric: value}) of one of verl's console lines "step:N - key:value - ...", as printed or as Ray
+    forwards it (task prefix, colours); None for any other line."""
+    match = STEP_LINE.match(ANSI.sub("", line).strip())
+    if not match:
+        return None
+    values = {}
+    for part in match.group(2).split(" - "):
+        key, colon, value = part.rpartition(":")
+        if colon:
+            try:
+                values[key.strip()] = float(value)
+            except ValueError:
+                pass
+    return int(match.group(1)), values
+
+
+def parse_step_log(lines):
+    """{step: {metric: value}} of a log given as text or as an iterable of lines."""
+    found = (parse_step_line(line) for line in (lines.splitlines() if isinstance(lines, str) else lines))
+    return dict(item for item in found if item)
+
+
+def read_step_log(run_dir):
+    with open(Path(run_dir) / "train.log", encoding="utf-8", errors="replace") as stream:
+        return parse_step_log(stream)
+
+
+def scan_updates(lines, steps):
+    """What a continued-training log says about non-finite updates: the lines of the trainer's guards (any worker),
+    and the per-step metrics (worker 0). `steps_missing` are the steps whose metrics the log does not show."""
+    markers = {marker: 0 for marker in GUARD_MARKERS}
+    samples, hits, seen, total = [], [], set(), 0
+    for line in lines:
+        total += 1
+        present = [marker for marker in GUARD_MARKERS if marker in line]
+        for marker in present:
+            markers[marker] += 1
+        if present and len(samples) < 20:
+            samples.append(redact(ANSI.sub("", line).strip())[:300].encode("ascii", "backslashreplace").decode("ascii"))
+        parsed = parse_step_line(line)
+        if not parsed:
             continue
-        values = {}
-        for part in match.group(2).split(" - "):
-            key, colon, value = part.rpartition(":")
-            if colon:
-                try:
-                    values[key.strip()] = float(value)
-                except ValueError:
-                    pass
-        steps[int(match.group(1))] = values
-    return steps
+        step, metrics = parsed
+        if all(name in metrics for name in FINITE_METRICS):
+            seen.add(step)
+        hits += [{"step": step, "metric": name, "value": repr(metrics[name])} for name in FINITE_METRICS
+                 if name in metrics and not math.isfinite(metrics[name])]
+        if metrics.get(SKIPPED_METRIC, 0.0) != 0.0:
+            hits.append({"step": step, "metric": SKIPPED_METRIC, "value": repr(metrics[SKIPPED_METRIC])})
+    missing = [step for step in range(1, steps + 1) if step not in seen]
+    return {"lines": total, "guard_lines": markers, "guard_samples": samples, "metric_hits": hits[:100],
+            "metric_hit_count": len(hits), "steps_expected": steps, "steps_missing": missing[:50],
+            "steps_missing_count": len(missing), "nonfinite": bool(hits or any(markers.values()))}
+
+
+def scan_run(run_dir, steps):
+    """scan_updates of a run's whole log, with the step count of fit(), written to log_scan.json."""
+    run_dir = Path(run_dir)
+    try:
+        with open(run_dir / "train.log", encoding="utf-8", errors="replace") as stream:
+            scan = scan_updates(stream, steps)
+    except OSError as error:
+        raise Stop(f"{run_dir.name}: the check for non-finite updates needs the run's log: {error}")
+    done = run_dir / "fit_done.json"
+    scan["global_steps"] = read_json(done).get("global_steps") if done.is_file() else None
+    scan["global_steps_expected"] = steps + 1
+    write_json(run_dir / "log_scan.json", scan)
+    return scan
+
+
+def refuse_nonfinite(run_dir, scan):
+    """Technical stop when the run had a non-finite update. The official code would have destroyed the policy there;
+    the factory's guards skip the update and go on, so this is not a run of the frozen configuration. An attempt that
+    broke off is refused too: repeating it would quietly drop the event."""
+    if scan["nonfinite"]:
+        raise Stop(f"{Path(run_dir).name}: non-finite updates were skipped by the trainer's guards "
+                   f"({sum(scan['guard_lines'].values())} guard lines, {scan['metric_hit_count']} step metrics; "
+                   "log_scan.json). No reading is taken from this run; return the bundle and do not rerun")
+
+
+def audit_updates(run_dir, steps):
+    """The check of a finished continued-training or dry run before anything of it is read: no non-finite update, all
+    steps done, and a log that shows the step metrics this check needs (if it does not, the run itself is kept)."""
+    name, scan = Path(run_dir).name, scan_run(run_dir, steps)
+    refuse_nonfinite(run_dir, scan)
+    if scan["global_steps"] != steps + 1:
+        raise Stop(f"{name}: training ended at global step {scan['global_steps']}, {steps + 1} expected")
+    if scan["steps_missing_count"]:
+        raise Stop(f"{name}: the log shows no actor metrics for {scan['steps_missing_count']} of {steps} steps, so "
+                   "non-finite updates cannot be ruled out; the run is kept, return the bundle")
+    return scan
 
 
 def read_steps(run_dir):
@@ -523,7 +732,7 @@ def read_steps(run_dir):
 
 def step_time(run_dir, first, last):
     """tau: median of verl's timing_s/step over steps first..last; the hook's cycle times when the log lacks them."""
-    metrics = parse_step_log((Path(run_dir) / "train.log").read_text(encoding="utf-8", errors="replace"))
+    metrics = read_step_log(run_dir)
     values = [metrics[step]["timing_s/step"] for step in range(first, last + 1)
               if "timing_s/step" in metrics.get(step, {})]
     if len(values) == last - first + 1:
@@ -541,14 +750,31 @@ def compact_step(line):
     return {key: line.get(key) for key in keep}
 
 
+def settled_tau(out, before):
+    """tau is read once: when this dry run had already finished and been read, its tau stays, because T follows from
+    it and is fixed for every arm and batch (3.2). `before` is the run's record from before this command."""
+    path = out / "dryrun.json"
+    if not before or not path.is_file():
+        return None
+    earlier = read_json(path)
+    if earlier.get("run_finished_utc", before.get("finished_utc")) != before.get("finished_utc"):
+        return None  # read from another execution of the dry run
+    return earlier["tau"], earlier["tau_source"]
+
+
 def stage_dryrun(config, out, val_batch):
     settings = run_settings(config, "dryrun-init", "dryrun", config.models["INIT"], config.test_files, val_batch,
                             seed=1, steps=DRYRUN_STEPS, lr=0.0, skip_validation=True)
+    before = finished(settings)
     run_dir = launch(config, settings)
+    audit_updates(run_dir, DRYRUN_STEPS)
     lines = read_steps(run_dir)
     if len(lines) != DRYRUN_STEPS:
         raise Stop(f"the dry run logged {len(lines)} steps, {DRYRUN_STEPS} expected")
     tau, source, metrics = step_time(run_dir, *TAU_STEPS)
+    settled = settled_tau(out, before)
+    if settled:
+        tau, source = settled
     checkpoint = run_dir / "ckpt" / "actor" / f"global_step_{DRYRUN_STEPS}"
     compare_path = run_dir / "weights_vs_init.json"
     if not compare_path.is_file():
@@ -567,7 +793,9 @@ def stage_dryrun(config, out, val_batch):
     groups = sum(line["groups"] for line in lines)
     dead = sum(line["dead_groups"] for line in lines)
     pi_dead = dead / groups if groups else None
-    result = {"tau": tau, "tau_source": source, "steps_rule": dgr_stats.step_rule(tau, gpus=config.n_gpus),
+    record = finished(settings) or {}
+    result = {"tau": tau, "tau_source": source, "run_finished_utc": record.get("finished_utc"),
+              "keepalive": record.get("keepalive"), "steps_rule": dgr_stats.step_rule(tau, gpus=config.n_gpus),
               "pi_dead_train": pi_dead, "premise_pi_dead": pi_dead is not None and pi_dead >= PI_DEAD_PREMISE,
               "dead_groups": dead, "groups": groups,
               "odd_size_groups": sum(line["odd_size_groups"] for line in lines),
@@ -591,6 +819,7 @@ def stage_f3(config, out, test, panels, r0, val_batch):
         model_dir = directory / f"alpha_{alpha:.2f}"
         manifest = directory / f"alpha_{alpha:.2f}.json"
         if not model_dir.is_dir():
+            require_disk(config, f"F3 extrapolation alpha={alpha}")
             done = subprocess.run([config.python, "-B", "-m", "work3.dgr_extrap", "extrapolate", "--init",
                                    config.models["INIT"], "--base", config.models["BASE0"], "--alpha", repr(alpha),
                                    "--out", str(model_dir), "--result", str(manifest)], cwd=str(REPO),
@@ -612,13 +841,14 @@ def train_run(config, name, lr, kl, seed, steps, val_batch, test, panels):
     settings = run_settings(config, name, "train", config.models["INIT"], config.test_files, val_batch, seed=seed,
                             steps=steps, lr=lr, kl=kl)
     run_dir = launch(config, settings)
+    audit_updates(run_dir, steps)
     lines = read_steps(run_dir)
     if len(lines) != steps:
         raise Stop(f"{name}: {len(lines)} steps logged, {steps} expected")
     if not (run_dir / "ckpt" / "actor" / f"global_step_{steps}").is_dir():
         raise Stop(f"{name}: no checkpoint of step {steps}")
     summary = summarise_validation(run_dir, name, test["rows"], test["order_sha256"], panels, ("S",))
-    metrics = parse_step_log((run_dir / "train.log").read_text(encoding="utf-8", errors="replace"))
+    metrics = read_step_log(run_dir)
     summary.update(train_em=[line["score_mean"] for line in lines],
                    dead_fraction=[line["dead_fraction"] for line in lines],
                    all_right_fraction=[line["all_right_groups"] / line["groups"] if line["groups"] else None
@@ -703,13 +933,14 @@ def bundle(out, experiment, verdict, reason, names, runs=()):
             sections.append((name.replace("/", "_"), (out / name).read_bytes()))
     for name in runs:
         run_dir = out / "runs" / name
-        for part in ("run.json", "run_done.json", "events.jsonl", "fit_done.json"):
+        for part in ("run.json", "run_done.json", "events.jsonl", "fit_done.json", "log_scan.json", "keepalive.json"):
             if (run_dir / part).is_file():
                 sections.append((f"{name}_{part}", (run_dir / part).read_bytes()))
         steps = read_steps(run_dir)
         if steps:
             sections.append((f"{name}_steps.json", dump([compact_step(line) for line in steps]).encode("ascii")))
-        tail = ascii_tail(run_dir / "train.log")
+        tail = ascii_tail(run_dir / "train.log",
+                          LOG_TAIL if (run_dir / "run_done.json").is_file() else LOG_TAIL_UNFINISHED)
         if tail is not None:
             sections.append((f"{name}_train_log_tail.txt", tail.encode("ascii")))
     fingerprint, _ = code_fingerprint(REPO, CODE_FILES)
@@ -769,6 +1000,7 @@ def run_g0a_selftest(config):
             raise Stop(f"offline selftest failed: {stages['offline']}")
         env = check_environment(config, out, "selftest")
         stages["env"] = {"probe": env["probe"]["verdict"], "blobs_differ": env["probe"]["blobs_differ"],
+                         "blobs_unreviewed": env["probe"]["blobs_unreviewed"], "disk": env["disk"],
                          "retriever": env["retriever"]["health"].get("first_title")}
         test, _, smoke = build_panels(config, out)
         stages["panels"] = {"rows": test["rows"], "duplicates": test["duplicates"], "smoke": smoke["rows"]}
@@ -832,14 +1064,15 @@ def run_g0b(config):
         for name in ("g0r.json", "dryrun.json"):
             if not (out / name).is_file():
                 raise Stop(f"{name} is missing: run A (run_g0a.sh) first")
+        audit_updates(out / "runs" / "dryrun-init", DRYRUN_STEPS)  # it may have run before this check existed
         check_environment(config, out, "g0b")
         test, panels, _ = build_panels(config, out)
         result = stage_g0b(config, out, test, panels)
         stages.update(g0b=result["verdict"], bstar=result["bstar"], seeds=result["seed_count"]["seeds"])
 
     verdict, reason, _ = guarded(body)
-    return finish(out, "dgr_g0b", verdict, reason, stages, ["env/env_g0b.json", "g0b.json", "gpu_wait.json"],
-                  ("train-",))
+    return finish(out, "dgr_g0b", verdict, reason, stages,
+                  ["env/env_g0b.json", "runs/dryrun-init/log_scan.json", "g0b.json", "gpu_wait.json"], ("train-",))
 
 
 # ----------------------------------------------------------------------------- offline selftest
@@ -941,6 +1174,44 @@ def selftest():
     checks["bundle_roundtrip"] = header["experiment"] == "selftest" and sections[0]["ok"]
     checks["step_log_parse"] = parse_step_log("step:3 - timing_s/step:101.500 - actor/kl_loss:0.000\n")[3][
         "timing_s/step"] == 101.5
+    good = " - ".join(f"{name}:0.010" for name in FINITE_METRICS)
+    prefix = "\x1b[36m(dgr_task pid=41)\x1b[0m "
+    clean = [f"{prefix}step:{step} - {good} - {SKIPPED_METRIC}:0.000\n" for step in (1, 2)]
+    other_rank = "(WorkerDict pid=43) [dp_actor] non-finite grad_norm (nan), skipping optimizer step\n"
+    scans = {"clean": scan_updates(clean, 2), "upstream": scan_updates([f"step:1 - {good}\n"], 1),
+             "other_rank": scan_updates(clean + [other_rank], 2),
+             "skipped": scan_updates([clean[0], clean[1].replace(":0.000", ":0.100")], 2),
+             "nan": scan_updates([clean[0], clean[1].replace("grad_norm:0.010", "grad_norm:nan")], 2),
+             "blind": scan_updates(clean[:1], 2)}
+    checks["nonfinite_scan"] = {key: scan["nonfinite"] for key, scan in scans.items()} == {
+        "clean": False, "upstream": False, "other_rank": True, "skipped": True, "nan": True, "blind": False}
+    checks["nonfinite_scan_blind"] = [scans[key]["steps_missing"] for key in ("clean", "upstream", "blind")] == \
+        [[], [], [2]]
+    held = withhold_validation("a\n(\"Final validation metrics: {'val/test_score/nq': 0.4, \"\n ' 0.5}')\nb\n")
+    checks["validation_withheld"] = held == f"a\n{WITHHELD}\nb\n"
+    checks["keepalive_seen"] = keepalive_processes([
+        {"pid": 1, "args": ["/e/bin/python3", "-m", "verl.trainer.main_ppo", "x=1"]},
+        {"pid": 2, "args": ["bash", "/o/train_grpo_keep_latest.sh"]},
+        {"pid": 3, "args": ["/e/bin/python3", "-B", "-m", "work3.dgr_train", "run"]},
+        {"pid": 4, "args": ["tail", "-n", "5", "/o/train_grpo_keep_latest.sh"]}]) == [1, 2]
+    with tempfile.TemporaryDirectory(prefix="dgr-selftest-") as scratch:
+        for name, data in (("a.py", b"a\n"), ("b.py", b"reviewed\n")):
+            Path(scratch, name).write_bytes(data)
+        blob = dgr_train.blob_sha1
+        reference = Path(scratch, "reference.json")
+        reference.write_text(json.dumps({"commit": "c", "key_files": [], "files": {
+            "a.py": {"blob": blob(b"a\n")}, "b.py": {"blob": blob(b"upstream\n")}}}), encoding="ascii")
+        reviewed = compare_blobs(scratch, reference, {"b.py": blob(b"reviewed\n")})
+        Path(scratch, "a.py").write_bytes(b"drifted\n")
+        drifted = compare_blobs(scratch, reference, {"b.py": blob(b"reviewed\n")})
+        checks["tree_reviewed"] = reviewed["reviewed"] and reviewed["differ"] == ["b.py"] and \
+            not drifted["reviewed"] and drifted["unreviewed"] == ["a.py"]
+    saved = os.environ.get("INIT_GLOBAL_STEP")
+    os.environ["INIT_GLOBAL_STEP"] = "50"
+    try:
+        checks["start_step_cleared"] = "INIT_GLOBAL_STEP" not in child_env(argparse.Namespace(sr1_root="/r"))
+    finally:
+        os.environ.pop("INIT_GLOBAL_STEP") if saved is None else os.environ.update(INIT_GLOBAL_STEP=saved)
     table = [{"pid": 7, "args": ["python", "search_r1/search/retrieval_server.py", "--index_path", "/w/e5_Flat.index",
                                  "--corpus_path", "/w/wiki-18.jsonl", "--topk", "3", "--retriever_name", "e5",
                                  "--retriever_model", "/w/e5-base-v2/", "--faiss_gpu"], "cwd": "/r"},

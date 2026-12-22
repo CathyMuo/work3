@@ -2,13 +2,17 @@
 arithmetic, the replacement of main_task by a Ray task that installs the hooks, the interface-probe helpers and the
 upstream reference file."""
 
+import contextlib
+import io
 import json
+import os
 import re
 import sys
 import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from work3 import dgr_train as dt
 
@@ -152,6 +156,32 @@ class Entry(unittest.TestCase):
         self.assertEqual(order, [("install",), ("body", {"x": 1})])
 
 
+class Run(unittest.TestCase):
+    """run() with stand-ins of ray and main_ppo: what the trainer process gets in its environment."""
+
+    def test_environment_of_the_trainer(self):
+        seen = {}
+        ray = types.ModuleType("ray")
+        ray.is_initialized = lambda: False
+        ray.init = lambda runtime_env: seen.update(runtime_env["env_vars"], driver=os.environ.get("INIT_GLOBAL_STEP"))
+        ray.shutdown = lambda: None
+        ray.remote = Ray().remote
+        entry = types.ModuleType(dt.ENTRY_MODULE)
+        entry.__file__ = "/sr1/verl/trainer/main_ppo.py"
+        entry.main_task = RemoteTask(len)
+        entry.main = lambda: seen.update(argv=len(sys.argv))
+        with tempfile.TemporaryDirectory() as scratch, \
+                mock.patch.dict(sys.modules, {"ray": ray, dt.ENTRY_MODULE: entry}), \
+                mock.patch.object(sys, "argv", ["x"]), \
+                mock.patch.dict(os.environ, {"INIT_GLOBAL_STEP": "250", "DGR_SR1_ROOT": "/sr1"}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            path = Path(scratch) / "settings.json"
+            path.write_text(json.dumps(BASE), encoding="ascii")
+            self.assertEqual(dt.run(str(path)), 0)
+        self.assertEqual((seen["INIT_GLOBAL_STEP"], seen["driver"], seen["DGR_SR1_ROOT"]), ("0", None, "/sr1"))
+        self.assertEqual(seen["argv"], len(dt.compose(BASE)) + 1)
+
+
 class Probe(unittest.TestCase):
     def test_flat_contains(self):
         source = "        batch = compute_advantage(batch,\n                                  adv_estimator=x)"
@@ -173,6 +203,41 @@ class Probe(unittest.TestCase):
                 "c.py": {"blob": "0" * 40}}}), encoding="ascii")
             out = dt.compare_blobs(root, reference)
         self.assertEqual((out["same"], out["differ"], out["missing"]), (["a.py"], ["b.py"], ["c.py"]))
+        self.assertEqual((out["unreviewed"], out["reviewed"]), (["b.py"], False))
+
+    def test_reviewed_tree(self):
+        """Every reference file counts, not only the key files; a changed file passes at its reviewed content only."""
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "plain.py").write_bytes(b"x\n")
+            (root / "guarded.py").write_bytes(b"reviewed\n")
+            reference = root / "ref.json"
+            reference.write_text(json.dumps({"commit": "c" * 40, "key_files": [], "files": {
+                "plain.py": {"blob": dt.blob_sha1(b"x\n")}, "guarded.py": {"blob": dt.blob_sha1(b"upstream\n")}}}),
+                encoding="ascii")
+            reviewed = {"guarded.py": dt.blob_sha1(b"reviewed\n")}
+
+            def state():
+                out = dt.compare_blobs(root, reference, reviewed)
+                return out["reviewed"], out["unreviewed"], out["missing"]
+
+            self.assertEqual(state(), (True, [], []))
+            (root / "guarded.py").write_bytes(b"edited again\n")
+            self.assertEqual(state(), (False, ["guarded.py"], []))
+            (root / "guarded.py").write_bytes(b"upstream\n")
+            self.assertEqual(state(), (False, ["guarded.py"], []))
+            (root / "guarded.py").write_bytes(b"reviewed\n")
+            (root / "plain.py").unlink()
+            self.assertEqual(state(), (False, [], ["plain.py"]))
+
+    def test_reviewed_blobs(self):
+        reference = json.loads(dt.REFERENCE.read_text(encoding="ascii"))
+        self.assertEqual(sorted(dt.REVIEWED_BLOBS), [
+            "verl/trainer/main_ppo.py", "verl/trainer/ppo/ray_trainer.py", "verl/utils/torch_functional.py",
+            "verl/workers/actor/dp_actor.py"])
+        for path, blob in dt.REVIEWED_BLOBS.items():
+            self.assertRegex(blob, r"^[0-9a-f]{40}$")
+            self.assertNotEqual(blob, reference["files"][path]["blob"])
 
     def test_reference_file(self):
         data = dt.REFERENCE.read_bytes()

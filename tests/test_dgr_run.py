@@ -1,10 +1,12 @@
 """DGR orchestrator: the offline selftest, the protocol hash, retriever and GPU checks, the per-question record checks,
-and the stage logic of G0-R (section 2), the dry run (4.6), G0-B (section 3) and the run-A order (section 8) with the
-GPU runs replaced by stand-ins."""
+the audit for non-finite updates, the guards around a run (reviewed tree, disk, keep-alive, trainer process), and the
+stage logic of G0-R (section 2), the dry run (4.6), G0-B (section 3) and the run-A order (section 8) with the GPU runs
+replaced by stand-ins."""
 
 import contextlib
 import io
 import json
+import os
 import tempfile
 import types
 import unittest
@@ -32,6 +34,14 @@ def flip(em, rows):
     for row in rows:
         em[row] = 1 - em[row]
     return em
+
+
+def actor_line(step, prefix="", **changes):
+    """One console line of verl with the actor metrics the audit reads."""
+    values = {"actor/grad_norm": "0.310", "actor/pg_loss": "0.001", "actor/kl_loss": "0.000",
+              "actor/entropy_loss": "0.420", "actor/skipped_micro_batch": "0.000", "timing_s/step": "100.000"}
+    values.update({key.replace("__", "/"): value for key, value in changes.items()})
+    return f"{prefix}step:{step} - " + " - ".join(f"{k}:{v}" for k, v in values.items() if v is not None) + "\n"
 
 
 def config(out, **changes):
@@ -190,8 +200,9 @@ class DryRun(unittest.TestCase):
                   "logprob_absdiff_mean": 0.0, "questions": 128, "score_mean": 0.4, "dead_fraction": 0.25,
                   "cycle_seconds": None} for s in range(1, 17)]
         (run_dir / "steps.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="ascii")
-        log = "".join(f"step:{s} - timing_s/step:{tau[s - 1]:.3f} - actor/kl_loss:0.000\n" for s in range(1, 17))
+        log = "".join(actor_line(s, timing_s__step=f"{tau[s - 1]:.3f}") for s in range(1, 17))
         (run_dir / "train.log").write_text(log, encoding="ascii")
+        (run_dir / "fit_done.json").write_text(json.dumps({"global_steps": 17}), encoding="ascii")
         (run_dir / "weights_vs_init.json").write_text(json.dumps({"equal": equal, "tensors": 434, "dtype": []}),
                                                       encoding="ascii")
 
@@ -213,13 +224,334 @@ class DryRun(unittest.TestCase):
             out = Path(scratch)
             self.make_run(out / "runs" / "dryrun-init", equal=False)
             with mock.patch.object(dr, "launch", lambda cfg, settings: Path(settings["run_dir"])):
-                with self.assertRaises(dr.Stop):
+                with self.assertRaisesRegex(dr.Stop, "changed the weights"):
                     dr.stage_dryrun(config(out), out, 1024)
+
+    def test_nonfinite_update_stops_before_any_reading(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch)
+            run_dir = out / "runs" / "dryrun-init"
+            self.make_run(run_dir)
+            with open(run_dir / "train.log", "a", encoding="ascii") as stream:
+                stream.write("(WorkerDict pid=9) [dp_actor] non-finite grad_norm (inf), skipping optimizer step\n")
+            with mock.patch.object(dr, "launch", lambda cfg, settings: Path(settings["run_dir"])):
+                with self.assertRaisesRegex(dr.Stop, "non-finite updates"):
+                    dr.stage_dryrun(config(out), out, 1024)
+            self.assertFalse((out / "dryrun.json").exists())
+
+    def test_tau_is_read_once(self):
+        """A second pass over the same finished run (run A again after G0-C) keeps tau and T; another execution of
+        the dry run is read afresh."""
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch)
+            cfg = config(out)
+            run_dir = out / "runs" / "dryrun-init"
+            self.make_run(run_dir)
+            settings = dr.run_settings(cfg, "dryrun-init", "dryrun", cfg.models["INIT"], cfg.test_files, 1024, seed=1,
+                                       steps=16, lr=0.0, skip_validation=True)
+            dr.write_json(run_dir / "run_done.json", {"settings": settings, "finished_utc": "t1"})
+            # as the first release wrote it: read from the hook's cycle times, without run_finished_utc
+            dr.write_json(out / "dryrun.json", {"tau": 121.0, "tau_source": "hook_cycle_seconds"})
+            with mock.patch.object(dr, "launch", lambda c, s: Path(s["run_dir"])):
+                kept = dr.stage_dryrun(cfg, out, 1024)
+                again = dr.stage_dryrun(cfg, out, 1024)
+                dr.write_json(run_dir / "run_done.json", {"settings": settings, "finished_utc": "t2"})
+                fresh = dr.stage_dryrun(cfg, out, 1024)
+        self.assertEqual((kept["tau"], kept["tau_source"], kept["steps_rule"]["steps"]),
+                         (121.0, "hook_cycle_seconds", 150))
+        self.assertEqual((again["tau"], again["run_finished_utc"]), (121.0, "t1"))
+        self.assertEqual((fresh["tau"], fresh["tau_source"], fresh["steps_rule"]["steps"]),
+                         (100.0, "timing_s/step", 200))
 
     def test_dry_run_settings(self):
         settings = dr.run_settings(config("/o"), "dryrun-init", "dryrun", "/m", "/t", 1024, steps=16,
                                    skip_validation=True)
         self.assertEqual((settings["lr"], settings["steps"], settings["skip_validation"]), (0.0, 16, True))
+
+
+RAY = "\x1b[36m(dgr_task pid=4121)\x1b[0m "
+RAY_IP = "(dgr_task pid=4121, ip=10.0.0.7) "
+
+
+class Audit(unittest.TestCase):
+    """The audit for non-finite updates that the factory trainer's guards skip."""
+
+    def test_step_lines_as_ray_forwards_them(self):
+        for prefix in ("", RAY, RAY_IP):
+            step, metrics = dr.parse_step_line(actor_line(7, prefix))
+            self.assertEqual((step, metrics["actor/grad_norm"], metrics["timing_s/step"]), (7, 0.31, 100.0), prefix)
+        self.assertIsNone(dr.parse_step_line("(dgr_task pid=4121) epoch 0, step 7"))
+        self.assertIsNone(dr.parse_step_line("text step:7 - a:1.0"))
+
+    def test_clean_logs(self):
+        ours = [actor_line(s, RAY) for s in (1, 2, 3)] + [f"{RAY}step:4 - val/test_score/nq:0.400\n"]
+        upstream = [actor_line(s, RAY, actor__skipped_micro_batch=None) for s in (1, 2, 3)]
+        for log in (ours, upstream):
+            scan = dr.scan_updates(log, 3)
+            self.assertEqual((scan["nonfinite"], scan["steps_missing"], scan["metric_hits"]), (False, [], []))
+
+    def test_guard_line_of_another_worker(self):
+        """Worker 0's metrics are clean; only another worker's print shows the skipped update."""
+        line = "\x1b[36m(WorkerDict pid=77)\x1b[0m [dp_actor] non-finite loss (pg nan, kl 0.1), skipping micro-batch"
+        scan = dr.scan_updates([actor_line(1, RAY), line + " backward\n", actor_line(2, RAY)], 2)
+        self.assertTrue(scan["nonfinite"])
+        self.assertEqual((scan["guard_lines"]["[dp_actor] non-finite"], scan["metric_hit_count"]), (1, 0))
+        self.assertTrue(scan["guard_samples"][0].startswith("(WorkerDict pid=77) [dp_actor]"))
+
+    def test_lines_merged_by_ray(self):
+        merged = ("(WorkerDict pid=78) [dp_actor] non-finite grad_norm (nan), skipping optimizer step and zeroing "
+                  "grads\x1b[32m [repeated 3x across cluster]\x1b[0m\n")
+        self.assertTrue(dr.scan_updates([actor_line(1), merged], 1)["nonfinite"])
+
+    def test_dead_policy_guard(self):
+        line = RAY + "'[dead-policy-guard] step 12: non-finite actor metrics (1/5)'\n"
+        self.assertEqual(dr.scan_updates([line], 0)["guard_lines"]["[dead-policy-guard]"], 1)
+
+    def test_metrics(self):
+        for change, metric in (({"actor__grad_norm": "nan"}, "actor/grad_norm"),
+                               ({"actor__pg_loss": "-inf"}, "actor/pg_loss"),
+                               ({"actor__kl_loss": "inf"}, "actor/kl_loss"),
+                               ({"actor__entropy_loss": "nan"}, "actor/entropy_loss"),
+                               ({"actor__skipped_micro_batch": "0.006"}, "actor/skipped_micro_batch")):
+            scan = dr.scan_updates([actor_line(1, RAY), actor_line(2, RAY, **change)], 2)
+            self.assertTrue(scan["nonfinite"], metric)
+            self.assertEqual([(hit["step"], hit["metric"]) for hit in scan["metric_hits"]], [(2, metric)])
+
+    def audit(self, log, global_steps, steps):
+        with tempfile.TemporaryDirectory() as scratch:
+            run = Path(scratch) / "train-b0-s1"
+            run.mkdir()
+            (run / "train.log").write_text("".join(log), encoding="utf-8")
+            if global_steps is not None:
+                (run / "fit_done.json").write_text(json.dumps({"global_steps": global_steps}), encoding="ascii")
+            try:
+                dr.audit_updates(run, steps)
+                reason = None
+            except dr.Stop as error:
+                reason = str(error)
+            path = run / "log_scan.json"
+            return reason, json.loads(path.read_text(encoding="ascii")) if path.is_file() else None
+
+    def test_audit_outcomes(self):
+        log = [actor_line(s, RAY) for s in (1, 2, 3)]
+        reason, scan = self.audit(log, 4, 3)
+        self.assertIsNone(reason)
+        self.assertEqual((scan["global_steps"], scan["global_steps_expected"]), (4, 4))
+        reason, scan = self.audit(log[:2] + [actor_line(3, RAY, actor__grad_norm="nan")], 4, 3)
+        self.assertIn("No reading is taken", reason)
+        self.assertEqual(scan["metric_hits"], [{"step": 3, "metric": "actor/grad_norm", "value": "nan"}])
+        self.assertIn("ended at global step 3", self.audit(log, 3, 3)[0])
+        self.assertIn("cannot be ruled out", self.audit(log[:2], 4, 3)[0])
+        self.assertIn("ended at global step None", self.audit(log, None, 3)[0])
+
+    def test_training_run_is_not_read_after_a_hit(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch)
+
+            def launch(cfg, settings):
+                run = Path(settings["run_dir"])
+                run.mkdir(parents=True)
+                (run / "train.log").write_text(actor_line(1) + actor_line(2, actor__skipped_micro_batch="0.100"))
+                (run / "fit_done.json").write_text('{"global_steps": 3}')
+                return run
+
+            def forbidden(*args):
+                raise AssertionError("the validation of a run with non-finite updates was read")
+
+            with mock.patch.object(dr, "launch", launch), mock.patch.object(dr, "summarise_validation", forbidden):
+                with self.assertRaisesRegex(dr.Stop, "train-b0-s1: non-finite updates"):
+                    dr.train_run(config(out), "train-b0-s1", 1e-6, 0.001, 1, 2, 1024, {}, {})
+            self.assertTrue((out / "runs" / "train-b0-s1" / "log_scan.json").is_file())
+
+    def test_run_b_audits_the_finished_dry_run_first(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch)
+            fingerprint, _ = dr.code_fingerprint(dr.REPO, dr.CODE_FILES)
+            (out / "selftest.json").write_text(json.dumps({"verdict": "PASS", "fingerprint": fingerprint}))
+            for name in ("g0r.json", "dryrun.json"):
+                (out / name).write_text("{}")
+            run = out / "runs" / "dryrun-init"
+            run.mkdir(parents=True)
+            (run / "fit_done.json").write_text('{"global_steps": 17}')
+            (run / "train.log").write_text("".join(actor_line(s, RAY) for s in range(1, 17)) +
+                                           "(WorkerDict pid=5) [dp_actor] non-finite grad_norm (nan), skipping\n")
+            called = []
+            with mock.patch.object(dr, "check_environment", lambda *a: called.append("env")), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                code = dr.run_g0b(config(out))
+            summary = json.loads((out / "dgr_g0b.json").read_text())
+            header, sections = parse("".join(path.read_text(encoding="ascii") for path in
+                                             (out / "bundle_dgr_g0b").glob("*.txt")))
+        self.assertEqual((code, called, summary["verdict"], header["verdict"]), (1, [], "STOP", "STOP"))
+        self.assertIn("dryrun-init: non-finite updates", summary["reason"])
+        self.assertIn("runs_dryrun-init_log_scan.json", [section["path"] for section in sections])
+
+
+class Launch(unittest.TestCase):
+    """The guards around one run, with the trainer subprocess replaced by a stand-in that writes its files."""
+
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.root = Path(self.scratch.name) / "sr1"
+        (self.root / "verl").mkdir(parents=True)
+        self.config = config(Path(self.scratch.name) / "out", sr1_root=str(self.root))
+        self.verl_file = str(self.root / "verl" / "__init__.py")
+        self.runs, self.table, self.free, self.log, self.returncode = [], [], 10 ** 13, "", 0
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def settings(self, mode="dryrun", name="dryrun-init"):
+        return dr.run_settings(self.config, name, mode, "/m", "/t", 1024, steps=16)
+
+    def launch(self, settings, tree=True):
+        def run(command, cwd, env, **options):
+            run_dir = Path(settings["run_dir"])
+            self.runs.append(env)
+            options["stdout"].write(self.log)
+            if self.returncode:
+                return types.SimpleNamespace(returncode=self.returncode)
+            (run_dir / "fit_done.json").write_text('{"global_steps": 17}')
+            if self.verl_file:
+                event = {"event": "process", "verl_file": self.verl_file}
+                (run_dir / "events.jsonl").write_text(json.dumps(event) + "\n")
+            return types.SimpleNamespace(returncode=0)
+
+        sampler = dr.ResourceSampler
+        with contextlib.ExitStack() as stack:
+            for patch in (mock.patch.object(dr.subprocess, "run", run),
+                          mock.patch.object(dr, "ResourceSampler", lambda: sampler(table=lambda: self.table)),
+                          mock.patch.object(dr, "compare_blobs", lambda root: {
+                              "reviewed": tree, "unreviewed": [] if tree else ["verl/x.py"], "missing": []}),
+                          mock.patch.object(dr.shutil, "disk_usage", lambda path: types.SimpleNamespace(
+                              free=self.free, total=10 ** 13))):
+                stack.enter_context(patch)
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            return dr.launch(self.config, settings)
+
+    def test_finished_run_is_reused(self):
+        run_dir = self.launch(self.settings())
+        done = json.loads((run_dir / "run_done.json").read_text())
+        self.assertEqual(done["keepalive"]["hits"], 0)
+        self.assertGreaterEqual(done["keepalive"]["checks"], 1)
+        self.launch(self.settings(), tree=False)  # reused: nothing starts, so nothing is checked
+        self.assertEqual(len(self.runs), 1)
+
+    def test_run_finished_by_the_first_release_is_reused(self):
+        settings = self.settings()
+        run_dir = Path(settings["run_dir"])
+        run_dir.mkdir(parents=True)
+        dr.write_json(run_dir / "run_done.json", {"settings": settings, "seconds": 1.0})
+        (run_dir / "events.jsonl").write_text('{"event": "seed"}\n')
+        self.launch(settings)
+        self.assertEqual(self.runs, [])
+
+    def test_keepalive_invalidates_the_dry_run_only(self):
+        self.table = [{"pid": 31, "args": ["/e/bin/python3", "-m", "verl.trainer.main_ppo", "max_turns=2"]}]
+        with self.assertRaisesRegex(dr.Stop, "keep-alive training ran"):
+            self.launch(self.settings())
+        run_dir = Path(self.settings()["run_dir"])
+        self.assertFalse((run_dir / "run_done.json").exists())
+        self.assertEqual(json.loads((run_dir / "keepalive.json").read_text())["pids"], [31])
+        trained = self.launch(self.settings("train", "train-b0-s1"))
+        self.assertGreaterEqual(json.loads((trained / "run_done.json").read_text())["keepalive"]["hits"], 1)
+        self.table = []
+        self.launch(self.settings())  # the same command again reruns it
+        self.assertTrue((run_dir / "run_done.json").exists())
+
+    def test_trainer_process_outside_the_chosen_directory(self):
+        self.verl_file = str(Path(self.scratch.name) / "sr1-other" / "verl" / "__init__.py")
+        with self.assertRaisesRegex(dr.Stop, "expected under"):
+            self.launch(self.settings())
+        self.verl_file = None
+        with self.assertRaisesRegex(dr.Stop, "unrecorded"):
+            self.launch(self.settings())
+
+    def test_unreviewed_tree_and_full_disk_start_nothing(self):
+        with self.assertRaisesRegex(dr.Stop, "verl/x.py"):
+            self.launch(self.settings(), tree=False)
+        self.free = dr.DISK_MIN_BYTES - 1
+        for mode, name in (("dryrun", "dryrun-init"), ("train", "train-b0-s1")):
+            with self.assertRaisesRegex(dr.Stop, "40 GB needed"):
+                self.launch(self.settings(mode, name))
+        self.assertEqual(self.runs, [])
+        self.launch(self.settings("eval", "eval-init-fast"))  # evaluations write no checkpoint
+        self.assertEqual(len(self.runs), 1)
+
+    def test_broken_off_attempt(self):
+        """A crash or kill is resumed by running again, unless the attempt had a non-finite update."""
+        settings = self.settings("train", "train-b0-s1")
+        self.returncode, self.log = 1, "Traceback: out of memory\n"
+        with self.assertRaisesRegex(dr.Stop, "failed .exit 1.*out of memory"):
+            self.launch(settings)
+        self.log = "(WorkerDict pid=6) [dp_actor] non-finite loss (pg nan, kl 0.0), skipping micro-batch backward\n"
+        with self.assertRaisesRegex(dr.Stop, "non-finite updates"):
+            self.launch(settings)
+        self.returncode, self.log = 0, ""
+        with self.assertRaisesRegex(dr.Stop, "do not rerun"):
+            self.launch(settings)
+        self.assertEqual(len(self.runs), 2)
+        names = sorted(path.name for path in (self.config.out / "runs").iterdir())
+        self.assertEqual(len(names), 2)  # the attempt that ran out of memory was set aside, the other one stays
+        self.assertEqual(names[0], "train-b0-s1")
+        self.assertTrue((self.config.out / "runs" / "train-b0-s1" / "log_scan.json").is_file())
+
+    def test_child_environment(self):
+        with mock.patch.dict(os.environ, {"INIT_GLOBAL_STEP": "250"}):
+            self.launch(self.settings())
+        self.assertNotIn("INIT_GLOBAL_STEP", self.runs[0])
+        self.assertEqual(self.runs[0]["DGR_SR1_ROOT"], str(self.root))
+
+    def test_run_settings_unchanged(self):
+        """Runs finished by the first release are reused only while the settings keep exactly these keys."""
+        self.assertEqual(sorted(self.settings()), sorted([
+            "run", "mode", "run_dir", "model", "train_files", "val_files", "val_batch_size", "seed", "steps", "lr",
+            "kl_coef", "n_agent", "n_gpus", "retriever_url", "method", "skip_validation", "val_keep_last",
+            "engineering"]))
+
+
+class Environment(unittest.TestCase):
+    """The technical stops of check_environment, with the probe and the machine replaced by stand-ins."""
+
+    def check(self, **changes):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "sr1"
+            root.mkdir()
+            probe = {"verdict": "PASS", "checks": {"a": True}, "verl_file": str(root / "verl" / "__init__.py"),
+                     "sr1_root": str(root), "python": "3.9", "blobs": {"differ": [], "missing": [], "unreviewed": []}}
+            probe.update(changes)
+
+            def run(command, **options):
+                Path(command[command.index("--out") + 1]).write_text(json.dumps(probe))
+                return types.SimpleNamespace(returncode=0, stderr="")
+
+            server = {"matches": True}
+            cfg = config(Path(scratch) / "out", sr1_root=str(root), models={key: scratch for key in dr.MODELS})
+            digests = iter([value for _, value in dr.MODELS.values()])
+            patches = [mock.patch.object(dr.subprocess, "run", run),
+                       mock.patch.object(dr, "summarize_model", lambda path: {
+                           "digest16": next(digests), "dtype": "F32", "params": 1}),
+                       mock.patch.object(dr, "retriever_processes", lambda: [server]),
+                       mock.patch.object(dr, "retriever_health", lambda url: {"ok": True}),
+                       mock.patch.object(dr, "gpu_facts", lambda: {"ok": True, "gpus": []})]
+            with contextlib.ExitStack() as stack:
+                for patch in patches:
+                    stack.enter_context(patch)
+                return dr.check_environment(cfg, cfg.out, "test")
+
+    def test_pass_records_disk(self):
+        facts = self.check()
+        self.assertEqual(sorted(facts["disk"]), ["out", "tmp"])
+        self.assertGreater(facts["disk"]["out"]["free_gb"], 0)
+
+    def test_stops(self):
+        with self.assertRaisesRegex(dr.Stop, "interface probe failed: .'b'"):
+            self.check(verdict="FAIL", checks={"a": True, "b": False})
+        with self.assertRaisesRegex(dr.Stop, "verl is imported from /elsewhere"):
+            self.check(sr1_root="/elsewhere")
+        with self.assertRaisesRegex(dr.Stop, "without reviewed content.*core_algos"):
+            self.check(verdict="FAIL", blobs={"differ": ["verl/trainer/ppo/core_algos.py"], "missing": [],
+                                              "unreviewed": ["verl/trainer/ppo/core_algos.py"]})
 
 
 class G0B(unittest.TestCase):
@@ -352,6 +684,43 @@ class Bundle(unittest.TestCase):
         self.assertEqual(names, ["g0r.json", "eval-init-fast_run.json", "eval-init-fast_train_log_tail.txt"])
         self.assertTrue(all(section["ok"] for section in sections))
         self.assertNotIn("A" * 30, sections[2]["content"].decode("ascii"))
+
+    def test_longer_tail_for_an_unfinished_run(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch)
+            sizes = {}
+            for name in ("train-b0-s1", "train-b0-s2"):
+                run = out / "runs" / name
+                run.mkdir(parents=True)
+                (run / "train.log").write_text("".join(f"line {k:06d}\n" for k in range(5000)), encoding="ascii")
+                (run / "log_scan.json").write_text("{}\n", encoding="ascii")
+            (out / "runs" / "train-b0-s1" / "run_done.json").write_text("{}\n", encoding="ascii")
+            files, _ = dr.bundle(out, "dgr_g0b", "STOP", "x", [], ["train-b0-s1", "train-b0-s2"])
+            _, sections = parse(Path(files[0]).read_text(encoding="ascii"))
+            sizes = {section["path"]: section["bytes"] for section in sections}
+        self.assertEqual((sizes["train-b0-s1_train_log_tail.txt"], sizes["train-b0-s2_train_log_tail.txt"]),
+                         (dr.LOG_TAIL, dr.LOG_TAIL_UNFINISHED))
+        self.assertIn("train-b0-s2_log_scan.json", sizes)
+
+    def test_tail_withholds_whole_test_set_metrics(self):
+        """verl prints means over the whole test set after training; TEST-C must stay sealed (section 8)."""
+        block = [f"{RAY}(\"Final validation metrics: {{'val/test_score/nq': 0.3971, \"",
+                 f"{RAY} \"'val/test_score/musique': 0.1241, 'val/test_score/bamboogle': \"", f"{RAY} '0.2326}}')",
+                 f"{RAY}step:151 - val/test_score/nq:0.397 - val/test_score/musique:0.124", "after the block"]
+        with tempfile.TemporaryDirectory() as scratch:
+            log = Path(scratch) / "train.log"
+            log.write_text("before\n" + "\n".join(block) + "\n", encoding="utf-8")
+            text = dr.ascii_tail(log)
+            self.assertEqual(text, f"before\n{dr.WITHHELD}\nafter the block\n")
+            log.write_text("x" * 50 + "\n" + "\n".join(block) + "\n", encoding="utf-8")
+            for limit in range(20, 400, 7):  # wherever the window starts, no number of the block gets out
+                self.assertNotRegex(dr.ascii_tail(log, limit), r"0\.\d{3}")
+
+    def test_tail_stays_within_a_bundle_line(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            log = Path(scratch) / "train.log"
+            log.write_bytes(b"\xff" * 60000)
+            self.assertLessEqual(len(dr.ascii_tail(log, dr.LOG_TAIL_UNFINISHED)), 3 * dr.LOG_TAIL_UNFINISHED)
 
 
 if __name__ == "__main__":

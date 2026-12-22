@@ -9,6 +9,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from work3 import dgr_verl as dv
 
@@ -261,6 +262,37 @@ class Install(unittest.TestCase):
         self.assertEqual(trainer.fit(), {})
         self.assertFalse(Path(self.run_dir, "val").exists())
         self.assertIn("validation_skipped", [event["event"] for event in self.events()])
+
+    def test_start_step_other_than_zero_is_refused(self):
+        for value, accepted in (("0", True), ("", True), ("250", False)):
+            module = trainer_module()
+            dv.install(self.settings, module, loader_factory=lambda trainer: ["full"])
+            trainer = module.RayPPOTrainer(self.train, self.val, self.reward, {"val/test_score/nq": 1.0,
+                                                                               "val/test_score/popqa": 0.0})
+            with mock.patch.dict(os.environ, {"INIT_GLOBAL_STEP": value}):
+                if accepted:
+                    trainer.fit()
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "INIT_GLOBAL_STEP='250'"):
+                        trainer.fit()
+            self.assertEqual([event["init_global_step"] for event in self.events() if event.get("where") == "fit"][-1],
+                             value)
+
+    def test_record_process(self):
+        root = Path(self.run_dir, "sr1")
+        (root / "verl").mkdir(parents=True)
+        settings = Path(self.run_dir, "settings.json")
+        settings.write_text(json.dumps(self.settings), encoding="ascii")
+        inside = types.SimpleNamespace(__file__=str(root / "verl" / "__init__.py"))
+        outside = types.SimpleNamespace(__file__=str(Path(self.run_dir, "sr1-old", "verl", "__init__.py")))
+        with mock.patch.dict(os.environ, {"DGR_SETTINGS": str(settings), "DGR_SR1_ROOT": str(root)}):
+            dv.record_process(inside)
+            with self.assertRaisesRegex(RuntimeError, "not from"):
+                dv.record_process(outside)
+        events = self.events()
+        self.assertEqual([event["event"] for event in events], ["process", "process"])
+        self.assertEqual(events[0]["verl_file"], os.path.realpath(inside.__file__))
+        self.assertEqual(events[0]["pid"], os.getpid())
 
     def test_install_from_env(self):
         module = trainer_module()

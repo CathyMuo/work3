@@ -12,7 +12,9 @@ RayPPOTrainer (protocol research/protocols/dgr_p1_v1.md, sections 1.4, 1.8, 2, 4
   position, data source, index, score, extracted answer, number of searches) and, per validation call, a summary
   whose per-source means must equal verl's own val/test_score metrics;
 - the validation data loader is rebuilt with drop_last=False, so that every test row is evaluated (verl 0.1 drops
-  the last partial batch); a dry run can skip validation altogether.
+  the last partial batch); a dry run can skip validation altogether;
+- the process records which verl it imported and refuses one outside the chosen Search-R1 directory, and fit()
+  refuses a start step other than 0 (the factory trainer reads INIT_GLOBAL_STEP).
 
 Standard library only at import time; Python 3.9 compatible. Tensors are read through .tolist() unless they are
 torch tensors, where the reductions run in torch (the stand-ins of the unit tests take the list path).
@@ -24,6 +26,7 @@ import json
 import os
 import random
 import re
+import sys
 import time
 from collections import OrderedDict
 
@@ -74,6 +77,28 @@ def write_json(path, value):
         json.dump(value, stream, ensure_ascii=True, sort_keys=True, indent=1)
         stream.write("\n")
     os.replace(temporary, path)
+
+
+def is_under(path, root):
+    """True when the real path of `path` lies in the directory `root`."""
+    path, root = os.path.realpath(path), os.path.realpath(root)
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def record_process(verl_module=None):
+    """Write which verl, interpreter and directory the trainer process uses to the run's events; a verl outside
+    DGR_SR1_ROOT ends the run before any step."""
+    with open(os.environ["DGR_SETTINGS"], encoding="utf-8") as stream:
+        run_dir = json.load(stream)["run_dir"]
+    module = verl_module if verl_module is not None else importlib.import_module("verl")
+    verl_file = os.path.realpath(module.__file__)
+    append_jsonl(os.path.join(run_dir, "events.jsonl"),
+                 {"event": "process", "verl_file": verl_file, "python": sys.executable, "cwd": os.getcwd(),
+                  "pid": os.getpid(), "time": time.time()})
+    root = os.environ.get("DGR_SR1_ROOT")
+    if root and not is_under(verl_file, root):
+        raise RuntimeError(f"the trainer process imports verl from {verl_file}, not from {root}")
+    return verl_file
 
 
 # ----------------------------------------------------------------------------- tensor access
@@ -358,7 +383,11 @@ def install(settings, trainer_module=None, loader_factory=None):
 
     def fit(self):
         seeded = seed_everything(seed)
-        append_jsonl(events, {"event": "seed", "where": "fit", "seed": seed, "seeded": seeded, "time": time.time()})
+        start_step = os.environ.get("INIT_GLOBAL_STEP", "")
+        append_jsonl(events, {"event": "seed", "where": "fit", "seed": seed, "seeded": seeded,
+                              "init_global_step": start_step, "time": time.time()})
+        if start_step.strip() not in ("", "0"):
+            raise RuntimeError(f"INIT_GLOBAL_STEP={start_step!r}: the trainer would not start from step 0")
         recorder = None
         if self.val_reward_fn is not None:
             recorder = ValRecorder(self.val_reward_fn, self.tokenizer, os.path.join(run_dir, "val"))

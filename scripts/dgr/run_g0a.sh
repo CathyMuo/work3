@@ -8,5 +8,6 @@ cd "$(dirname "$0")/../.."
 umask 077
 export HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1 WANDB_MODE=disabled DO_NOT_TRACK=1
 export VLLM_NO_USAGE_STATS=1 RAY_USAGE_STATS_ENABLED=0 PYTHONDONTWRITEBYTECODE=1
+unset INIT_GLOBAL_STEP  # the factory trainer would start counting steps from it
 PY="${DGR_PYTHON:-/root/develop/persistent-miniconda3/envs/searchr1/bin/python3}"
 exec "$PY" -B -m work3.dgr_run g0a --python "$PY" "$@"
