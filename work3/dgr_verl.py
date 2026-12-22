@@ -71,6 +71,12 @@ def append_jsonl(path, value):
         os.fsync(stream.fileno())
 
 
+def append_lines(path, values):
+    """Many records at once (one write)."""
+    with open(path, "a", encoding="ascii") as stream:
+        stream.write("".join(json.dumps(value, ensure_ascii=True, sort_keys=True) + "\n" for value in values))
+
+
 def write_json(path, value):
     temporary = path + ".tmp"
     with open(temporary, "w", encoding="ascii") as stream:
@@ -162,6 +168,27 @@ def masked_absdiff_mean(first, second, mask):
     return total / count if count else None
 
 
+def runs(flags):
+    """Run lengths [[flag, count], ...] of a 0/1 list."""
+    out = []
+    for flag in flags:
+        flag = 1 if flag else 0
+        if out and out[-1][0] == flag:
+            out[-1][1] += 1
+        else:
+            out.append([flag, 1])
+    return out
+
+
+def describe_responses(batch, scores, keys, name):
+    """One line per sample with the token ids of the response and the runs of its information mask (1 generated, 0
+    retrieved text); only runs that ask for it record them (the census route of section 4.2)."""
+    width = _width(batch["responses"])
+    responses, masks = _as_rows(batch["responses"]), _as_rows(loss_mask(batch, width))
+    return [{name: key, "score": score, "ids": ids[:length], "runs": runs(mask[:length])}
+            for key, score, ids, mask, length in zip(keys, scores, responses, masks, response_lengths(batch, width))]
+
+
 def response_lengths(batch, width):
     tail = tail_columns(batch["attention_mask"], width)
     if _is_torch(tail):
@@ -232,11 +259,13 @@ def describe_step(data, step, n_agent, with_prompts):
 class AdvantageHook:
     """Replacement of ray_trainer.compute_advantage; `original` is the function it replaced."""
 
-    def __init__(self, original, log_path, method="none", n_agent=5, pairing_steps=PAIRING_STEPS, clock=time.time):
+    def __init__(self, original, log_path, method="none", n_agent=5, pairing_steps=PAIRING_STEPS, clock=time.time,
+                 responses_path=None):
         if method not in METHODS:
             raise ValueError(f"method {method!r} is not one of {METHODS}")
         self.original, self.log_path, self.method = original, log_path, method
         self.n_agent, self.pairing_steps, self.clock = int(n_agent), int(pairing_steps), clock
+        self.responses_path = responses_path
         self.step, self.last = 0, None
 
     def __call__(self, data, *args, **kwargs):
@@ -245,6 +274,10 @@ class AdvantageHook:
         self.step += 1
         line = describe_step(out, self.step, self.n_agent, self.step <= self.pairing_steps)
         line["method"] = self.method
+        if self.responses_path:
+            uids = [str(uid) for uid in out.non_tensor_batch["uid"]]
+            append_lines(self.responses_path, describe_responses(
+                out.batch, row_sums(out.batch["token_level_scores"]), uids, "uid"))
         line["cycle_seconds"] = round(started - self.last, 3) if self.last is not None else None
         self.last = started
         line["hook_seconds"] = round(self.clock() - started, 3)
@@ -294,8 +327,9 @@ def describe_validation(data, reward, tokenizer, start):
 class ValRecorder:
     """Wraps the validation reward function; begin() and end() bracket one validation call."""
 
-    def __init__(self, original, tokenizer, directory):
+    def __init__(self, original, tokenizer, directory, responses=False):
         self.original, self.tokenizer, self.directory = original, tokenizer, directory
+        self.responses = responses
         self.calls, self.stream, self.position, self.totals, self.path = 0, None, 0, OrderedDict(), None
 
     def begin(self):
@@ -317,6 +351,10 @@ class ValRecorder:
             total[0] += record["score"]
             total[1] += 1
         self.stream.flush()
+        if self.responses:
+            keys = [record["pos"] for record in records]
+            append_lines(os.path.join(self.directory, f"responses_{self.calls}.jsonl"), describe_responses(
+                data.batch, [record["score"] for record in records], keys, "pos"))
         self.position += len(records)
         return reward
 
@@ -362,8 +400,10 @@ def install(settings, trainer_module=None, loader_factory=None):
     run_dir = settings["run_dir"]
     seed = int(settings["seed"])
     events = os.path.join(run_dir, "events.jsonl")
+    record_responses = bool(settings.get("record_responses"))
     hook = AdvantageHook(current, os.path.join(run_dir, "steps.jsonl"), settings.get("method", "none"),
-                         int(settings["n_agent"]))
+                         int(settings["n_agent"]),
+                         responses_path=os.path.join(run_dir, "responses.jsonl") if record_responses else None)
     trainer_module.compute_advantage = hook
     trainer_class = trainer_module.RayPPOTrainer
     original_create, original_fit = trainer_class._create_dataloader, trainer_class.fit
@@ -390,7 +430,7 @@ def install(settings, trainer_module=None, loader_factory=None):
             raise RuntimeError(f"INIT_GLOBAL_STEP={start_step!r}: the trainer would not start from step 0")
         recorder = None
         if self.val_reward_fn is not None:
-            recorder = ValRecorder(self.val_reward_fn, self.tokenizer, os.path.join(run_dir, "val"))
+            recorder = ValRecorder(self.val_reward_fn, self.tokenizer, os.path.join(run_dir, "val"), record_responses)
             self.val_reward_fn = recorder
         bound = self._validate
 

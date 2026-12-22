@@ -3,22 +3,23 @@
     python -m work3.dgr_run g0a --selftest   checks before any reading: the offline selftest, model fingerprints,
                                               trainer interface probe, retrieval server, panels (1.3), the
                                               256-question evaluation of INIT (recorded means equal verl's
-                                              per-source means) and the F3 self-check of 5.2 (alpha 1 gives INIT,
-                                              alpha 0 gives BASE0, tensor by tensor)
+                                              per-source means), the census workers on the same questions and the
+                                              F3 self-check of 5.2 (alpha 1 gives INIT, alpha 0 gives BASE0, tensor
+                                              by tensor)
     python -m work3.dgr_run g0a              run A of section 8 in its order: G0-R (section 2), the
-                                              learning-rate-0 dry run (4.6), then G0-C (delivered separately) and
-                                              F3 (section 5), which runs once the G0-C result exists
+                                              learning-rate-0 dry run (4.6), G0-C (4.1 to 4.5 and the self-teacher
+                                              premises of 7.2; work3.dgr_census) and F3 (section 5)
     python -m work3.dgr_run g0b              run B of section 8: G0-B (section 3)
     python -m work3.dgr_run selftest         offline checks on synthetic data (no GPU, verl or data)
 
 Every GPU run is a subprocess of the Search-R1 interpreter (work3.dgr_train run) started from the Search-R1
-directory; finished runs are kept and reused, so the same command resumes after an interruption. A technical stop
-ends the command with verdict STOP and the reason; decision outcomes (a component that does not pass, a collapse)
-are results, not failures. The factory trainer skips non-finite updates that would destroy the policy under the
-official code; every continued-training and dry run is therefore audited for them, and a run that had one stops the
-command before its validation is read and is not repeated. Resource readings are reported only. Screening summaries
-read TEST-S only; the full test set is summarised only for the G0-R evaluations of the official checkpoints, and
-TEST-C is never summarised.
+directory, or a set of census workers, one per GPU; finished runs and census chunks are kept and reused, so the same
+command resumes after an interruption. A technical stop ends the command with verdict STOP and the reason; decision
+outcomes (a component that does not pass, a collapse) are results, not failures. The factory trainer skips non-finite
+updates that would destroy the policy under the official code; every continued-training and dry run is therefore
+audited for them, and a run that had one stops the command before its validation is read and is not repeated. Resource
+readings are reported only. Screening summaries read TEST-S only; the full test set is summarised only for the G0-R
+evaluations of the official checkpoints, and TEST-C is never summarised.
 Standard library only at import time (pyarrow and torch are used by subprocesses); Python 3.9 compatible.
 """
 
@@ -40,11 +41,12 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from work3 import dgr_panels, dgr_stats
+from work3 import dgr_census, dgr_census_gpu, dgr_panels, dgr_stats
 from work3.asset_formats import redact
 from work3.asset_inventory import code_fingerprint, gpu_facts, nearest, process_table, summarize_model, utc_now
 from work3.dgr_train import compare_blobs
 from work3.dgr_verl import is_under
+from work3.mv_core import chunks_of, read_chunk, reset_claims, sha256_file, stop_processes
 from work3.rspo_bundle import PART_MAX, build, parse, part_names, split
 
 REPO = Path(__file__).resolve().parents[1]
@@ -53,8 +55,9 @@ PROTOCOL_VERSION = "DGR-P1-v1"
 PROTOCOL_SHA256 = "3b1cd0b6667075737539f7d95e81aa02826a164970ddbb0410ec1bcc4f1509b9"
 CODE_FILES = ("scripts/dgr/run_g0a.sh", "scripts/dgr/run_g0b.sh", "work3/dgr_run.py", "work3/dgr_stats.py",
               "work3/dgr_panels.py", "work3/dgr_verl.py", "work3/dgr_train.py", "work3/dgr_extrap.py",
-              "work3/sr1_reference.json", "work3/rspo_bundle.py", "work3/asset_inventory.py", "work3/asset_formats.py",
-              "work3/wiki_rsi_progress.py", PROTOCOL)
+              "work3/dgr_census.py", "work3/dgr_census_gpu.py", "work3/rspo_text.py", "work3/answer_prior_text.py",
+              "work3/mv_core.py", "work3/mv_votes.py", "work3/sr1_reference.json", "work3/rspo_bundle.py",
+              "work3/asset_inventory.py", "work3/asset_formats.py", "work3/wiki_rsi_progress.py", PROTOCOL)
 OUT_NAME = "dgr-g0"
 WORKSPACE = "/root/develop/workspace"
 MODELS = {  # 1.1: directory under <workspace>/models and the digest16 of the asset inventory
@@ -181,6 +184,10 @@ class Config:
         self.engineering = {"gpu_memory_utilization": args.gpu_memory_utilization,
                             "max_num_batched_tokens": args.max_num_batched_tokens,
                             "ppo_micro_batch_size": args.ppo_micro_batch_size}
+        self.census = {"chunk": args.census_chunk, "score_tokens": args.census_score_tokens,
+                       "engine": {"gpu_memory_utilization": args.census_gpu_memory_utilization,
+                                  "max_num_seqs": args.census_chunk,
+                                  "max_num_batched_tokens": args.census_max_num_batched_tokens}}
         self.out = Path(args.out).resolve() if args.out else progress_root() / OUT_NAME
         self.gpu_wait = not args.no_gpu_wait
 
@@ -198,6 +205,10 @@ def add_common(parser):
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.55, help="engineering")
     parser.add_argument("--max-num-batched-tokens", type=int, default=8192, help="engineering")
     parser.add_argument("--ppo-micro-batch-size", type=int, default=64, help="engineering")
+    parser.add_argument("--census-chunk", type=int, default=512, help="engineering: G0-C trajectories per GPU at once")
+    parser.add_argument("--census-gpu-memory-utilization", type=float, default=0.78, help="engineering")
+    parser.add_argument("--census-max-num-batched-tokens", type=int, default=32768, help="engineering")
+    parser.add_argument("--census-score-tokens", type=int, default=24576, help="engineering: fp32 batch, in tokens")
     parser.add_argument("--no-gpu-wait", action="store_true", help="do not wait for the GPUs to be free")
 
 
@@ -809,6 +820,304 @@ def stage_dryrun(config, out, val_batch):
     return result
 
 
+# ----------------------------------------------------------------------------- G0-C (sections 4.1 to 4.5 and 7.2)
+
+CENSUS_MODULE = "work3.dgr_census_gpu"
+CENSUS_POLL_SECONDS = 5.0
+REPLAY_QUESTIONS = 50
+
+
+def census_command(config, arguments, label):
+    """One CPU step of the census (reading or writing parquet files) in the Search-R1 interpreter."""
+    done = subprocess.run([config.python, "-B", "-m", CENSUS_MODULE] + [str(item) for item in arguments],
+                          cwd=str(REPO), env=child_env(config, cpu_only=True), capture_output=True, text=True,
+                          errors="replace")
+    if done.returncode != 0:
+        raise Stop(f"G0-C {label}: {done.stderr[-1500:]}")
+    return done.stdout
+
+
+def census_items(config, out, test, name="items.jsonl"):
+    """The questions with their gold answers, kept once written: S-sub and TRAIN-P (items.jsonl), or the 256
+    questions of the smoke evaluation and a few of TRAIN-P (smoke.jsonl). Returns (path, items)."""
+    directory = out / "g0c"
+    trainp = sorted(read_json(out / "panels" / "train_panels.json")["trainp_rows"])
+    if name == "items.jsonl":
+        expected = [("ssub", row) for row in sorted(test["ssub_rows"])] + [("trainp", row) for row in trainp]
+    else:
+        expected = [("smoke", row) for row in test["smoke_rows"]] + [
+            ("trainp", row) for row in trainp[:dgr_census_gpu.SMOKE_TRAINP]]
+    items = read_chunk(directory / name)
+    if items is None:
+        directory.mkdir(parents=True, exist_ok=True)
+        census_command(config, ["items", "--test", config.test_files, "--train", config.train_files, "--panels",
+                                out / "panels", "--out", directory], "questions")
+        items = read_chunk(directory / name) or []
+    if [(item["panel"], item["row"]) for item in items] != expected:
+        raise Stop(f"G0-C: {name} does not hold the panels of 1.3")
+    return directory / name, items
+
+
+def census_base(config, items_path):
+    """What every phase plan shares."""
+    lock = os.path.join(tempfile.gettempdir(), "dgr-census-" + dgr_census.digest(config.retriever_url)[:12] + ".lock")
+    return {"model": config.models["INIT"], "items": str(items_path), "items_sha256": sha256_file(items_path),
+            "retriever_url": config.retriever_url, "lock": lock, "engine": config.census["engine"],
+            "score_tokens": config.census["score_tokens"]}
+
+
+def census_scores(config, out, base, label, files):
+    """The scoring phase over trajectory chunks: (rank rows, teacher rows, what the phase cost)."""
+    chunks = [{"name": f"score-{number:03d}", "source": str(source)} for number, source in enumerate(files)]
+    files, facts = census_phase(config, out, dict(base, phase="score", label=label, chunks=chunks))
+    rows = [row for source in files for row in read_chunk(source)]
+    ranks = {row["row"]: row for row in rows if row["kind"] == "rank"}
+    return ranks, [row for row in rows if row["kind"] == "teacher"], facts
+
+
+def stage_census_smoke(config, out, test):
+    """The whole census path on the 256 questions of the smoke evaluation (greedy) and 16 of TRAIN-P (five samples
+    each), before any reading: questions, retrieval, sampling and scoring workers. The greedy trajectories are held
+    against the records of verl's smoke evaluation; the comparison is reported, 4.2 decides on S-sub."""
+    items_path, items = census_items(config, out, test, "smoke.jsonl")
+    retriever = census_retriever(config.retriever_url)
+    base = census_base(config, items_path)
+    chunks = census_jobs(items, (dgr_census.GREEDY,), 64, "smoke", "greedy") + census_jobs(
+        items, tuple(range(dgr_census.SAMPLES)), 20, "trainp", "sampled")
+    files, sampling = census_phase(config, out, dict(base, phase="sample", label="smoke", chunks=chunks))
+    ranks, teacher, scoring = census_scores(config, out, base, "smoke-score", files)
+    records = census_records(files)
+    greedy = {record["row"]: record for record in records if record["sample"] == dgr_census.GREEDY}
+    with open(out / "runs" / "smoke-init" / "val" / "val_1.jsonl", encoding="ascii") as stream:
+        verl = {test["smoke_rows"][record["pos"]]: record for record in map(json.loads, filter(str.strip, stream))}
+    if set(verl) != set(greedy):
+        raise Stop("G0-C smoke: the smoke evaluation covers other questions")
+    pairs = [(greedy[row], verl[row]) for row in sorted(verl)]
+    tokenizer = Path(config.models["INIT"], "tokenizer_config.json")
+    result = {"questions": len(pairs), "flips": sum(ours["em"] != theirs["em"] for ours, theirs in pairs),
+              "same_answer": sum((ours["answer"] or "")[:200] == (theirs["answer"] or "") for ours, theirs in pairs),
+              "same_length": sum(ours["response_tokens"] == theirs["response_tokens"] for ours, theirs in pairs),
+              "retriever": retriever, "counts": dgr_census.record_counts(records),
+              # generation.py pads observations before it cuts them at 500 tokens; right padding is assumed
+              "padding_side": read_json(tokenizer).get("padding_side", "right") if tokenizer.is_file() else None,
+              "position_check": dgr_census.position_check(ranks), "teacher_rows": len(teacher),
+              "span_decodes_to_answer": sum(row["span_ok"] for row in teacher),
+              "phases": {"sample": sampling, "score": scoring}}
+    write_json(out / "g0c" / "smoke.json", result)
+    if not result["position_check"]["ok"] or not teacher:
+        raise Stop(f"G0-C smoke: the scoring step is not usable: {json.dumps(result['position_check'])}, "
+                   f"{len(teacher)} scored answers")
+    return result
+
+
+def census_retriever(url, post=post_json):
+    """The server returns the first 50 passages with id, text and descending scores, and its first three are the
+    three it returns to verl."""
+    queries = ["who wrote the novel war and peace", "capital of the country where the danube ends"]
+    pools = []
+    try:
+        for count in (dgr_census.POOL, dgr_census.SHOWN):
+            answer = post(url, {"queries": queries, "topk": count, "return_scores": True})
+            pools.append([[(str(item["document"]["id"]), str(item["document"]["contents"]), float(item["score"]))
+                           for item in row] for row in answer["result"]])
+    except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError) as error:
+        raise Stop(f"G0-C: the retrieval server did not answer a top-50 request as expected "
+                   f"({type(error).__name__}: {error})"[:400]) from None
+    large, small = pools
+    facts = {"passages": [len(row) for row in large],
+             "descending": all(a[2] >= b[2] for row in large for a, b in zip(row, row[1:])),
+             "distinct_ids": all(len({item[0] for item in row}) == len(row) for row in large),
+             "same_top3": [[item[:2] for item in row[:dgr_census.SHOWN]] for row in large] == [
+                 [item[:2] for item in row] for row in small]}
+    facts["ok"] = facts["passages"] == [dgr_census.POOL] * len(queries) and all(
+        facts[key] for key in ("descending", "distinct_ids", "same_top3"))
+    if not facts["ok"]:
+        raise Stop(f"G0-C: the top-50 answer of the retrieval server is not usable: {json.dumps(facts)}")
+    return facts
+
+
+def missing_chunks(directory, chunks):
+    return [chunk["name"] for chunk in chunks if read_chunk(directory / "chunks" / (chunk["name"] + ".jsonl")) is None]
+
+
+def census_phase(config, out, plan, cpu_only=False):
+    """Run one phase of the census: one worker per GPU (or CPU worker) takes the plan's chunks in turn. Finished
+    chunks of the same plan are kept. Returns (chunk files in order, what the phase cost)."""
+    identity = {key: plan[key] for key in ("phase", "model", "items_sha256", "chunks")}
+    key = dgr_census.digest([dgr_census.CONTRACT_VERSION, identity])[:12]
+    directory = out / "g0c" / f"{plan['label']}-{key}"
+    files = [directory / "chunks" / (chunk["name"] + ".jsonl") for chunk in plan["chunks"]]
+    done_path = directory / "phase.json"
+    missing = missing_chunks(directory, plan["chunks"])
+    if not missing:
+        return files, read_json(done_path) if done_path.is_file() else {}
+    reset_claims(directory / "claims")
+    plan_path = directory / "plan.json"
+    write_json(plan_path, dict(plan, chunks_dir=str(directory / "chunks"), claims_dir=str(directory / "claims")))
+    waited = 0.0 if cpu_only else wait_for_gpus(config, plan["label"])
+    say(event="census_start", phase=plan["label"], chunks=len(plan["chunks"]), missing=len(missing),
+        gpu_wait_seconds=waited)
+    visible = [item for item in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if item.strip()]
+    devices = visible or [str(index) for index in range(config.n_gpus)]
+    count = min(config.n_gpus, len(devices), len(missing))
+    logs = [directory / "logs" / f"worker-{rank}.log" for rank in range(count)]
+    logs[0].parent.mkdir(parents=True, exist_ok=True)
+    sampler = ResourceSampler()
+    sampler.start()
+    started, processes = time.time(), []
+    try:
+        for rank, log_path in enumerate(logs):
+            env = dict(child_env(config, cpu_only=cpu_only), VLLM_HOST_IP="127.0.0.1")
+            if not cpu_only:
+                env["CUDA_VISIBLE_DEVICES"] = devices[rank]
+            with open(log_path, "wb") as log:
+                processes.append(subprocess.Popen(
+                    [config.python, "-B", "-m", CENSUS_MODULE, "worker", "--plan", str(plan_path), "--rank",
+                     str(rank)], cwd=str(REPO), env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True))
+        while True:
+            codes = [process.poll() for process in processes]
+            if any(code not in (None, 0) for code in codes) or None not in codes:
+                break
+            time.sleep(CENSUS_POLL_SECONDS)
+    finally:
+        stop_processes(processes)
+        resources = sampler.stop()
+    seconds = round(time.time() - started, 1)
+    missing = missing_chunks(directory, plan["chunks"])
+    say(event="census_end", phase=plan["label"], returncodes=codes, seconds=seconds, missing=len(missing))
+    if missing or any(codes):
+        failed = next((rank for rank, code in enumerate(codes) if code), 0)
+        tail = ascii_tail(logs[failed], LOG_TAIL_UNFINISHED) or ""
+        (out / "g0c" / "worker_tail.txt").write_text(tail, encoding="ascii")
+        raise Stop(f"G0-C phase {plan['label']} failed (exit codes {codes}, {len(missing)} chunks missing): "
+                   f"{tail[-2500:]}")
+    if (out / "g0c" / "worker_tail.txt").is_file():  # of an earlier attempt
+        (out / "g0c" / "worker_tail.txt").unlink()
+    facts = {"seconds": seconds, "gpu_wait_seconds": waited, "chunks": len(files), "resources": resources,
+             "keepalive": sampler.keepalive, "finished_utc": utc_now()}
+    write_json(done_path, facts)
+    return files, facts
+
+
+def census_jobs(items, samples, size, panel=None, prefix="chunk"):
+    """Chunks of (item position, sample) pairs in question order."""
+    jobs = [[position, sample] for position, item in enumerate(items) if panel in (None, item["panel"])
+            for sample in samples]
+    return [{"name": f"{prefix}-{number:03d}", "jobs": part} for number, part in enumerate(chunks_of(jobs, size))]
+
+
+def census_records(files):
+    """The trajectories without the token ids and pools, which only the workers need."""
+    records = []
+    for path in files:
+        for record in read_chunk(path):
+            record.pop("segments")
+            for query in record["queries"]:
+                query.pop("ids"), query.pop("scores")
+            records.append(record)
+    return records
+
+
+def census_verl_route(config, out, base, items, val_batch):
+    """4.2 when the paths disagree: the same questions through verl itself. A learning-rate-0 run samples five
+    responses of every question and an evaluation run gives the greedy ones; both record the token ids, from which
+    the trajectories are rebuilt, with the pools from searching the recorded queries again."""
+    directory = out / "g0c" / "verl"
+    if not (directory / "parquet.json").is_file():
+        facts = json.loads(census_command(config, ["parquet", "--items", base["items"], "--out", directory],
+                                          "verl inputs").strip().splitlines()[-1])
+        write_json(directory / "parquet.json", facts)
+    steps = read_json(directory / "parquet.json")["steps"]
+    init = config.models["INIT"]
+    greedy = dict(run_settings(config, "census-greedy", "eval", init, str(directory / "greedy.parquet"), val_batch),
+                  record_responses=True)
+    sampled = dict(run_settings(config, "census-sample", "dryrun", init, str(directory / "greedy.parquet"), val_batch,
+                                seed=1, steps=steps, lr=0.0, skip_validation=True), record_responses=True,
+                   train_files=str(directory / "train.parquet"))
+    greedy_dir, ssub = launch(config, greedy), [item for item in items if item["panel"] == "ssub"]
+    order = dgr_panels.order_digest([(item["source"], None, position) for position, item in enumerate(ssub)])
+    summarise_validation(greedy_dir, "census-greedy", len(ssub), order, {}, ())
+    sampled_dir = launch(config, sampled)
+    audit_updates(sampled_dir, steps)
+    if (sampled_dir / "ckpt").is_dir():  # the weights are those of INIT (checked by the dry run of 4.6)
+        shutil.rmtree(sampled_dir / "ckpt")
+    chunks = [{"name": f"replay-{number:03d}", "jobs": [[position, sample] for position in part for sample in (
+        ([dgr_census.GREEDY] if items[position]["panel"] == "ssub" else []) + list(range(dgr_census.SAMPLES)))]}
+        for number, part in enumerate(chunks_of(list(range(len(items))), REPLAY_QUESTIONS))]
+    return census_phase(config, out, dict(base, phase="replay", label="replay", chunks=chunks,
+                                          greedy=str(greedy_dir / "val" / "responses_1.jsonl"),
+                                          sampled=str(sampled_dir / "responses.jsonl")), cpu_only=True)
+
+
+def census_examples(records, ranks, items, per_class=5):
+    """A few wrong greedy answers of each class with their queries, for reading by eye."""
+    by_row, out = {item["row"]: item for item in items if item["panel"] == "ssub"}, []
+    greedy = sorted((record for record in records if record["sample"] == dgr_census.GREEDY and not record["em"]),
+                    key=lambda record: dgr_census.request_seed("example", record["row"], 0, 0))
+    for name in dgr_census.CLASSES:
+        for record in [record for record in greedy if dgr_census.evidence_class([record]) == name][:per_class]:
+            item, rank = by_row[record["row"]], ranks.get(record["row"]) or {}
+            out.append({"class": name, "row": record["row"], "source": record["source"],
+                        "question": item["content"].split("Question: ")[-1].strip()[:300], "golds": item["golds"][:5],
+                        "answer": (record["answer"] or "")[:200], "kinds": record["kinds"],
+                        "queries": [{"q": query["q"][:200], "hits": query["hits"][:8], "seen": query["seen"]}
+                                    for query in record["queries"]],
+                        **{key: rank.get(key) for key in ("rank", "rank_plain", "rank_any", "top")}})
+    return out
+
+
+def stage_g0c(config, out, test, g0r, dry):
+    """4.1 to 4.5 and 7.2. Writes g0c.json (rates, bounds, premises), g0c_rows.json (per question) and
+    g0c_examples.json. A premise that does not hold is a result, not a stop."""
+    items_path, items = census_items(config, out, test)
+    base = census_base(config, items_path)
+    # the file's digest: changed statistics are computed again, from the chunks CONTRACT_VERSION keeps valid
+    key = dgr_census.digest([sha256_file(dgr_census.__file__), base["model"], base["items_sha256"], g0r["r0_run"],
+                             config.census["chunk"]])
+    if (out / "g0c.json").is_file():
+        earlier = read_json(out / "g0c.json")
+        if earlier.get("verdict") == "DONE" and earlier.get("key") == key:
+            return earlier
+    retriever = census_retriever(config.retriever_url)
+    size, phases = config.census["chunk"], {}
+
+    def sample(label, samples, panel):
+        files, phases[label] = census_phase(config, out, dict(
+            base, phase="sample", label=label, chunks=census_jobs(items, samples, size, panel)))
+        return files
+
+    files = sample("greedy", (dgr_census.GREEDY,), "ssub")
+    r0 = em_of(read_json(out / "runs" / g0r["r0_run"] / "run.json"))
+    sources = {item["row"]: item["source"] for item in items if item["panel"] == "ssub"}
+    official = {row: r0[row] for row in sources}
+    path = dgr_census.path_check({record["row"]: record["em"] for record in census_records(files)}, official, sources)
+    path["r0_run"] = g0r["r0_run"]
+    result = {"key": key, "path": path, "route": "sampler" if path["consistent"] else "verl", "retriever": retriever}
+    say(event="census_path", route=result["route"], phi=path["phi"], em_difference=path["em_difference"])
+    if path["consistent"]:
+        files = files + sample("sampled", tuple(range(dgr_census.SAMPLES)), None)
+    else:
+        files, phases["replay"] = census_verl_route(config, out, base, items, g0r["val_batch"])
+    ranks, teacher, phases["score"] = census_scores(config, out, base, "score-" + result["route"], files)
+    records = census_records(files)
+    result.update(dgr_census.analyse(records, ranks, {(row["row"], row["sample"]): row["s"] for row in teacher},
+                                     dry["pi_dead_train"]))
+    result["teacher"].update(
+        span_tokens_mean=statistics.mean(row["tokens"] for row in teacher) if teacher else None,
+        span_decodes_to_answer=statistics.mean(row["span_ok"] for row in teacher) if teacher else None)
+    if result["route"] == "verl":
+        greedy = {record["row"]: record["em"] for record in records if record["sample"] == dgr_census.GREEDY}
+        result["path_verl"] = dgr_census.path_check(greedy, official, sources)
+    result.update(phases=phases, verdict="DONE" if result["position_check"]["ok"] else "STOP", finished_utc=utc_now())
+    write_json(out / "g0c_rows.json", dgr_census.question_rows(records))
+    write_json(out / "g0c_examples.json", census_examples(records, ranks, items))
+    write_json(out / "g0c.json", result)
+    if result["verdict"] == "STOP":
+        raise Stop(f"G0-C: the scored answer positions do not line up with the generated tokens: "
+                   f"{json.dumps(result['position_check'])}")
+    return result
+
+
 # ----------------------------------------------------------------------------- F3 (section 5)
 
 def stage_f3(config, out, test, panels, r0, val_batch):
@@ -1005,6 +1314,9 @@ def run_g0a_selftest(config):
         test, _, smoke = build_panels(config, out)
         stages["panels"] = {"rows": test["rows"], "duplicates": test["duplicates"], "smoke": smoke["rows"]}
         stages["smoke"] = stage_smoke(config, out, smoke)
+        census = stage_census_smoke(config, out, test)
+        stages["g0c_smoke"] = {name: census[name] for name in ("questions", "flips", "same_answer", "same_length",
+                                                               "position_check", "teacher_rows")}
         check = stage_f3_selfcheck(config, out)
         stages["f3_selfcheck"] = {"pass": check["pass"], "tensors": check["tensors"]}
         fingerprint, _ = code_fingerprint(REPO, CODE_FILES)
@@ -1014,7 +1326,7 @@ def run_g0a_selftest(config):
     verdict, reason, _ = guarded(body)
     return finish(out, "dgr_g0a_selftest", verdict, reason, stages,
                   ["env/env_selftest.json", "env/probe_selftest.json", "panels/summary.json", "smoke.json",
-                   "f3/selfcheck.json", "gpu_wait.json"], ("smoke-",))
+                   "g0c/smoke.json", "g0c/worker_tail.txt", "f3/selfcheck.json", "gpu_wait.json"], ("smoke-",))
 
 
 def require_selftest(out):
@@ -1041,10 +1353,11 @@ def run_g0a(config):
         dry = stage_dryrun(config, out, g0r["val_batch"])
         stages["dryrun"] = {"tau": dry["tau"], "steps": dry["steps_rule"]["steps"], "pi_dead": dry["pi_dead_train"],
                             "premise_pi_dead": dry["premise_pi_dead"]}
-        if not (out / "g0c.json").is_file():
-            stages["g0c"] = "not run: delivered by its own entry; F3 follows it (section 8 order)"
-            return
-        stages["g0c"] = "found"
+        census = stage_g0c(config, out, test, g0r, dry)
+        stages["g0c"] = {"route": census["route"], "phi": census["path"]["phi"], "premises": census["premises"],
+                         "U_QTA": census["bounds"]["U_QTA"], "U_DGA": census["bounds"]["U_DGA"],
+                         "teacher_auc": census["teacher"]["auc"],
+                         "teacher_negative": census["teacher"]["read_dead_negative"]}
         r0 = read_json(out / "runs" / g0r["r0_run"] / "run.json")
         f3 = stage_f3(config, out, test, panels, em_of(r0), g0r["val_batch"])
         stages["f3"] = {"verdict": f3["verdict"], "alpha_star": f3["decision"]["alpha_star"]}
@@ -1052,7 +1365,8 @@ def run_g0a(config):
     verdict, reason, _ = guarded(body)
     return finish(out, "dgr_g0a", verdict, reason, stages,
                   ["env/env_g0a.json", "env/probe_g0a.json", "panels/summary.json", "g0r.json", "dryrun.json",
-                   "f3/selfcheck.json", "f3.json", "gpu_wait.json"], ("eval-", "dryrun-"))
+                   "g0c.json", "g0c_rows.json", "g0c_examples.json", "g0c/worker_tail.txt", "f3/selfcheck.json",
+                   "f3.json", "gpu_wait.json"], ("eval-", "dryrun-", "census-"))
 
 
 def run_g0b(config):
@@ -1219,7 +1533,36 @@ def selftest():
     found = retriever_processes(table)
     gpus = {"gpus": [{"index": 0, "processes": [{"pid": 7}, {"pid": 9}]}]}
     checks["gpu_gate"] = found[0]["matches"] and [row["pid"] for row in busy_gpus(gpus, table)] == [9]
+    checks.update(selftest_census())
     return all(checks.values()), checks
+
+
+def selftest_census():
+    """G0-C on trajectories small enough to work out by hand."""
+    def query(hits=(), seen=()):
+        return {"q": "q", "hits": list(hits), "seen": list(seen), "whole": [], "seen_whole": [], "obs_tokens": 9}
+
+    kinds = {"right": (1, query((1,), (1,))), "read": (0, query((2,), (2,))), "near": (0, query((3, 50)))}
+    greedy = {}
+    for source in dgr_stats.SOURCES6:  # per source: 3 right, 1 READ, 1 NEAR
+        for kind in ("right", "right", "right", "read", "near"):
+            em, found = kinds[kind]
+            greedy[len(greedy)] = {"source": source, "em": em, "queries": [found], "searches": 1, "answer": "x"}
+    ranks = {row: {"rank": 3 if row < 15 else 4} for row in greedy if row % 5 == 3}
+    out = dgr_census.bounds(greedy, ranks)  # a_vis 3/4, near 20%, READ 20%, half of them within rank 3
+    checks = {"census_bounds": abs(out["U_QTA"] - 15.0) < 1e-9 and abs(out["U_DGA"] - 10.0) < 1e-9}
+    checks["census_classes"] = [dgr_census.evidence_class([greedy[row]]) for row in (3, 4)] == ["READ", "NEAR"] and \
+        dgr_census.evidence_class([greedy[4], greedy[3]]) == "READ" and \
+        dgr_census.group_state([greedy[3], greedy[4]]) == "dead"
+    checks["census_teacher"] = dgr_census.auc([0.5, 0.2], [0.2, -1.0]) == 0.875 and \
+        dgr_census.teacher_score([-1.0, -6.0], [-2.0, -1.0]) == -0.25
+    contents = ['"A"\nfirst', '"B"\nsecond']
+    text, spans = dgr_census.observation(contents)
+    checks["census_observation"] = text == ('\n\n<information>Doc 1(Title: "A") first\nDoc 2(Title: "B") second'
+                                            '</information>\n\n') and text[slice(*spans[1])] == '"B") second'
+    checks["census_turn_rule"] = dgr_census.cut_generated("<answer>a</answer><search>q</search>z") == \
+        "<answer>a</answer><search>q</search>" and dgr_census.official_answer("<answer>a</answer>") is None
+    return checks
 
 
 def main(argv=None):

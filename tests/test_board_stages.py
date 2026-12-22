@@ -122,11 +122,11 @@ class StateRoadmapTest(unittest.TestCase):
         state = json.loads((B.ROOT / "research" / "STATE.json").read_text(encoding="utf-8"))
         rm = B.roadmap(state, NOW)
         self.assertEqual([p["key"] for p in rm["phases"]], ["explore", "newdir", "dgr1", "writing"])
-        self.assertEqual([p["progress"] for p in rm["phases"]], [100.0, 75.0, 14.0, 0.0])
+        self.assertEqual([p["progress"] for p in rm["phases"]], [100.0, 75.0, 29.0, 0.0])
         self.assertEqual([(s["title"], s["progress"]) for s in rm["phases"][1]["substeps"]],
                          [("离线盘点", 100.0), ("训练链路只读清点", 100.0), ("选定方案与第一批协议", 100.0),
                           ("一级查新", 0.0)])
-        self.assertEqual([s["progress"] for s in rm["phases"][2]["substeps"]], [100.0] + [0.0] * 6)
+        self.assertEqual([s["progress"] for s in rm["phases"][2]["substeps"]], [100.0] * 2 + [0.0] * 5)
         self.assertTrue(rm["phases"][2]["eta_text"].endswith("（估计）"))
         self.assertFalse(state["timeline"]["start_confirmed"])
         self.assertIn("待用户确认", rm["timeline"]["start_note"])

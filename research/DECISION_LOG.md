@@ -1596,3 +1596,12 @@ Decision: `CHOOSE_DGR_PUBLISH_P1_V1_ENTRIES`.
 - 分两段放行：第 0 至 3 步先跑；第 4 步（续训基线）等 r1 与第 3 步的回传。厂内尚无读数。
 
 Decision: `DGR_G0_R1_NONFINITE_IS_TECHNICAL_STOP`.
+
+## 2026-12-22: G0-C census delivered inside run A
+
+- 死组普查（协议 4.1 至 4.5）与自教师有效性（7.2）并入 `run_g0a.sh`：干跑之后、F3 之前执行；协议、门槛、判定规则与已有运行的配置没有变，已完成的运行可复用。
+- 多轮循环按官方 `generation.py` 重写，不沿用早先诊断的采样模块：后者遇到 `</answer>` 即停、环境与续训不同，会先在 4.2 的一致性上吃亏。温度 1 的采样沿用续训的 `top_p` 0.95。
+- 解释写死在读数之前：证据可见以策略实际读到的部分（检索结果截到 500 token 之后）为准；ρ_conv 的金答案首 token 按轨迹自己的写法（`<answer>` 后有无空格）取；从未写出 `<answer>` 的 READ 错题计入分母、不计入分子；条件概率与六集等权取同一口径。其他口径只报告。
+- 4.2 不满足时自动改走 verl 路径重做。厂内尚无 G0-C 与 F3 读数。
+
+Decision: `DELIVER_G0C_WITHIN_RUN_A`.

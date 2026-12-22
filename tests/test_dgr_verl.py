@@ -310,5 +310,58 @@ class Install(unittest.TestCase):
         self.assertIsInstance(hook, dv.AdvantageHook)
 
 
+class Responses(unittest.TestCase):
+    """The optional record of whole responses (the census route of section 4.2)."""
+
+    INFO = [[0, 1, 1] + [1, 1, 0, 0, 1] + [0] * (WIDTH - 5), [0, 1, 1] + [1, 1] + [0] * (WIDTH - 2)]
+
+    def batch(self):
+        return make_batch(["abcde", "xy"], scores_at=(0,), info_mask=self.INFO)[0]
+
+    def expected(self, name, keys):
+        return [{name: keys[0], "score": 1.0, "ids": [ord(c) for c in "abcde"], "runs": [[1, 2], [0, 2], [1, 1]]},
+                {name: keys[1], "score": 0.0, "ids": [ord(c) for c in "xy"], "runs": [[1, 2]]}]
+
+    def read(self, path):
+        return [json.loads(line) for line in Path(path).read_text(encoding="ascii").splitlines()]
+
+    def test_runs(self):
+        self.assertEqual(dv.runs([1, 1, 0, 1]), [[1, 2], [0, 1], [1, 1]])
+        self.assertEqual(dv.runs([]), [])
+
+    def test_hook(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            path = os.path.join(scratch, "responses.jsonl")
+            hook = dv.AdvantageHook(lambda data: data, None, n_agent=1, responses_path=path)
+            hook(Data(self.batch(), {"uid": [4, 9]}))
+            hook(Data(self.batch(), {"uid": [5, 7]}))
+            self.assertEqual(self.read(path), self.expected("uid", ["4", "9"]) + self.expected("uid", ["5", "7"]))
+
+    def test_recorder(self):
+        batch = self.batch()
+        data = Data(batch, {"data_source": ["nq", "nq"], "index": [0, 1]})
+        with tempfile.TemporaryDirectory() as scratch:
+            for wanted in (False, True):
+                recorder = dv.ValRecorder(lambda value: batch["token_level_scores"], Tokenizer(), scratch, wanted)
+                recorder.begin()
+                recorder(data)
+                recorder(data)
+                recorder.end({"val/test_score/nq": 0.5})
+                self.assertEqual(os.path.exists(os.path.join(scratch, "responses_1.jsonl")), wanted)
+            self.assertEqual(self.read(os.path.join(scratch, "responses_1.jsonl")),
+                             self.expected("pos", [0, 1]) + self.expected("pos", [2, 3]))
+
+    def test_installed_only_on_request(self):
+        for wanted in (False, True):
+            with tempfile.TemporaryDirectory() as scratch:
+                settings = {"run_dir": scratch, "seed": 1, "n_agent": 5}
+                if wanted:
+                    settings["record_responses"] = True
+                module = types.SimpleNamespace(compute_advantage=lambda data: data, RayPPOTrainer=type(
+                    "T", (), {"_create_dataloader": None, "fit": None}))
+                hook = dv.install(settings, module, lambda trainer: None)
+                self.assertEqual(hook.responses_path, os.path.join(scratch, "responses.jsonl") if wanted else None)
+
+
 if __name__ == "__main__":
     unittest.main()

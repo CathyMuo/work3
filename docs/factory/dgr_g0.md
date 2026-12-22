@@ -1,13 +1,32 @@
-# 厂内运行：DGR 第一批 G0（复现、`lr=0` 干跑、F3、续训基线）
+# 厂内运行：DGR 第一批 G0（复现、`lr=0` 干跑、死组普查、F3、续训基线）
 
 协议 [`DGR-P1-v1`](../../research/protocols/dgr_p1_v1.md)，公开文件 SHA-256 `3b1cd0b6667075737539f7d95e81aa02826a164970ddbb0410ec1bcc4f1509b9`。入口在运行前核对这个散列，不一致即技术停止。
 
-本指南覆盖协议第八节的运行甲（不含 G0-C 与 F2，它们另有入口）与运行乙：
+本指南覆盖协议第八节的运行甲（不含 F2，它另有入口）与运行乙：
 
-- **甲**：G0-R（官方检查点复现与评测一致性，第二节）→ `lr=0` 干跑（4.6）→ G0-C（另行交付）→ F3（任务向量外推，第五节）。
+- **甲**：G0-R（官方检查点复现与评测一致性，第二节）→ `lr=0` 干跑（4.6）→ G0-C（死组普查与上界，4.1 至 4.5；自教师有效性，7.2）→ F3（任务向量外推，第五节）。
 - **乙**：G0-B（续训基线 B0、B1，第三节），只依赖甲里干跑量出的步时 τ。
 
-实现修订 r1 加两处厂内实测修正（协议、门槛、判定规则与每个运行的配置都没有变）：训练器进程内调用时让 hydra 按 `main_ppo.py` 所在目录找配置；F3 按权重张量而不是 `config.json` 标志判断 INIT 是否绑定词嵌入。代码指纹 `c0ba4f070336ff7b70a502e93a980b8b59c241ca04eb766518a50777b8053b06`（下列文件逐个算 SHA-256 后合成：`scripts/dgr/run_g0a.sh`、`scripts/dgr/run_g0b.sh`、`work3/dgr_run.py`、`work3/dgr_stats.py`、`work3/dgr_panels.py`、`work3/dgr_verl.py`、`work3/dgr_train.py`、`work3/dgr_extrap.py`、`work3/sr1_reference.json`、`work3/rspo_bundle.py`、`work3/asset_inventory.py`、`work3/asset_formats.py`、`work3/wiki_rsi_progress.py` 与协议文件）。回传包包头的 `fingerprint` 应与它相同。第 2 步已在这个指纹下 `PASS`。工作目录里带着同样两处本地改动的机器，等正在运行的命令结束后执行 `git stash && git pull --ff-only`，指纹不变，第 2 步不用重跑。
+**这一版新增 G0-C，并入第 3 步的命令。** 协议、门槛、判定规则与已有运行的配置都没有变，已完成的运行（`smoke-init`、`eval-*`、`dryrun-init`）与 `g0r.json`、`dryrun.json`、F3 自检结果全部复用。代码指纹 `18412ddc26f2fad42e3dc703d9c0016aee2402737871f7f55bd7044b66af71a3`（下列文件逐个算 SHA-256 后合成：`scripts/dgr/run_g0a.sh`、`scripts/dgr/run_g0b.sh`、`work3/` 下的 `dgr_run.py`、`dgr_stats.py`、`dgr_panels.py`、`dgr_verl.py`、`dgr_train.py`、`dgr_extrap.py`、`dgr_census.py`、`dgr_census_gpu.py`、`rspo_text.py`、`answer_prior_text.py`、`mv_core.py`、`mv_votes.py`、`sr1_reference.json`、`rspo_bundle.py`、`asset_inventory.py`、`asset_formats.py`、`wiki_rsi_progress.py` 与协议文件）。回传包包头的 `fingerprint` 应与它相同。
+
+## 第 3 步已跑完、现在接 G0-C 与 F3
+
+**等正在运行的命令结束后再更新代码**（运行中的命令会为后面的运行启动新的子进程，中途换代码会混用两版）。然后在 Work3 仓库根目录：
+
+```bash
+git fetch origin refs/heads/main && git merge --ff-only FETCH_HEAD
+git rev-parse HEAD                       # 应等于交付的提交号
+export DGR_PYTHON=/root/develop/persistent-miniconda3/envs/searchr1/bin/python3
+export WIKI_RSI_ROOT="$PWD/outputs/wiki_rsi"
+unset INIT_GLOBAL_STEP
+"$DGR_PYTHON" -m unittest discover -s tests -p 'test_dgr_*.py'     # OK，共 192 项
+bash /root/sr1_overlay/keepalive_up.sh down
+
+bash scripts/dgr/run_g0a.sh --selftest   # 指纹变了，要重过一遍：旧的小评测与 F3 自检复用，新增 G0-C 小样，约 10–15 分钟（估计）
+bash scripts/dgr/run_g0a.sh              # 与第 3 步是同一条命令：G0-R 与干跑复用，跑 G0-C，写出 g0c.json，再跑 F3
+```
+
+两条命令都 `PASS` 后回传，见「回传清单」。
 
 ## 冻结条件
 
@@ -50,7 +69,7 @@ export WIKI_RSI_ROOT="$PWD/outputs/wiki_rsi"                                    
 
 unset INIT_GLOBAL_STEP
 
-# 0. 单元测试（CPU，几秒）：应为 OK，共 129 项（装了 torch 与 safetensors 时不跳过任何一项）
+# 0. 单元测试（CPU，约半分钟）：应为 OK，共 192 项（装了 torch 与 safetensors 时不跳过任何一项）
 "$DGR_PYTHON" -m unittest discover -s tests -p 'test_dgr_*.py'
 
 # 1. 离线自测（CPU，几秒）：最后一行应含 "selftest": "PASS"
@@ -63,15 +82,15 @@ bash /root/sr1_overlay/keepalive_up.sh status    # 应为：检索服务 OK，�
 # 2. 第一条占卡命令：厂内自检（约 30–60 分钟，估计）：最后一行应含 "verdict": "PASS"
 bash scripts/dgr/run_g0a.sh --selftest
 
-# 3. 运行甲：G0-R 与干跑（约 4–8 小时，估计）：最后一行应含 "verdict": "PASS"
+# 3. 运行甲：G0-R、干跑、G0-C、F3（约 7–15 小时，估计；分项见「预期完成数」）：最后一行应含 "verdict": "PASS"
 bash scripts/dgr/run_g0a.sh
 
 # 4. 运行乙：G0-B（约 1.5–3 天，估计；取决于 τ 与是否降档；前置条件见下）：最后一行应含 "verdict": "PASS"
 bash scripts/dgr/run_g0b.sh
 ```
 
-- 第 2 步过了再跑第 3 步；第 3 步过了即可跑第 4 步（乙只依赖甲的 τ）。G0-C 的入口交付并跑完后，**再跑一次第 3 步的命令**：已完成的运行直接复用，接着跑 F3。
-- 所有占卡命令都可断点续跑：中断后重跑同一条命令，完成的运行复用，未完成的那个改名为 `<运行名>.failed-<时间>` 后重跑。
+- 第 2 步过了再跑第 3 步；第 4 步只依赖甲的 τ，前置条件见下。第 3 步的命令可以重复执行：已完成的运行与 G0-C 分块直接复用。
+- 所有占卡命令都可断点续跑：中断后重跑同一条命令，完成的运行复用，未完成的那个改名为 `<运行名>.failed-<时间>` 后重跑；G0-C 按分块续跑，只补没写完的块。
 - 代码一变（指纹不同），第 3、4 步会要求先重跑第 2 步。
 
 ### 第 4 步的前置条件
@@ -108,14 +127,20 @@ bash scripts/dgr/run_g0b.sh
 3. 检索服务：进程命令行里要有 E5 Flat 索引、wiki-18 语料、e5-base-v2；向 `--retriever-url`（默认 `http://127.0.0.1:8000/retrieve`）发一条查询，应返回 3 篇带正文的段落。
 4. 题集（协议 1.3，CPU）：按散列分出 TEST-S 与 TEST-C、S-sub（六集各 350 题）、TRAIN-P 与 MINE，并从 TEST-S 取 256 题（七个数据源按 37、37、37、37、36、36、36）写成小评测集。
 5. **256 题小评测**：INIT 在官方验证批 256 上走完整的验证路径。逐题记录与小评测集的行一一对应，且逐数据源均值与 verl 报告的指标相等。
-6. **F3 自检（协议 5.2，CPU）**：对全部张量在内存里核对 α = 1 的外推等于 INIT、α = 0 等于 BASE0（`lm_head.weight` 的 θ₀ 取 BASE0 的词嵌入），再把 α = 1 的检查点按 INIT 的格式写盘、读回，与 INIT 逐张量完全相等，然后删掉。
+6. **G0-C 小样**：同样这 256 题由 G0-C 自己的采样进程贪心各跑一条，TRAIN-P 的 16 题温度 1 各跑 5 条，再走一遍打分。它只查链路，不出任何比例：检索服务能一次返回 50 篇且前 3 篇与平时一致；分词器往返与字符位置核对；采样、检索、打分四卡都跑通；打分位置与生成的 token 对得上。`stages.g0c_smoke` 里的 `flips`、`same_answer`、`same_length` 是与 `smoke-init` 逐题比较的结果，只报告；协议 4.2 的判定在第 3 步的 2,100 题上做。
+7. **F3 自检（协议 5.2，CPU）**：对全部张量在内存里核对 α = 1 的外推等于 INIT、α = 0 等于 BASE0（`lm_head.weight` 的 θ₀ 取 BASE0 的词嵌入），再把 α = 1 的检查点按 INIT 的格式写盘、读回，与 INIT 逐张量完全相等，然后删掉。
 
 ### 第 3 步做什么（运行甲）
 
 1. **G0-R（协议第二节）**：INIT 在验证批 256 与高吞吐批上各评一次全量测试集。翻转率 φ ≤ 1.0% 且全量 M6 之差的绝对值 ≤ 0.20 时此后都用高吞吐批；否则用 256，并把 256 再评一次，重复仍有 φ > 1.0% 即技术停止。R0 取此后所用批的那次 INIT 评测。M7 与已发表数字（均值 33.6）之差超过 3.0 即技术停止；1.5 到 3.0 之间继续、以实测 R0 为准。三个参照检查点各评一次，只报告。
 2. **`lr=0` 干跑（协议 4.6）**：续训入口把学习率设为 0，在训练数据流上跑 16 步（2,048 题），不做验证。读出 τ（第 6 至 16 步 `timing_s/step` 的中位数）与步数规则给出的 T、训练流上的全错组占比 π_dead,train（前提 ≥ 0.20）、每步的组状态与 KL。干跑的日志先过非有限更新的扫描。τ 只读一次：重跑本命令时，已读出的 τ 与 T 保持不变（协议 3.2）。**一致性自检**：第 16 步保存的检查点与 INIT 按张量名、形状、数值逐个完全相等，否则技术停止；核对完删除该检查点。
-3. **G0-C**：另行交付。没有 `g0c.json` 时本步到此结束，终端最后一行的 `stages.g0c` 写明「not run」，判定仍为 `PASS`。
-4. **F3（协议第五节）**：G0-C 跑完后重跑本命令时执行。外推 α = 1.15、1.30、1.50 三个检查点（fp32 计算，按 INIT 的格式保存在 `dgr-g0/f3/`，各约 14 GB），各评一次 TEST-S，按 5.3 判定过筛与否及 α*。
+3. **G0-C（协议 4.1 至 4.5、7.2）**，结果写进 `g0c.json`：
+   1. **贪心**：INIT 在 S-sub（2,100 题）上每题一条。每条查询取检索前 50 名落盘（编号与分数），前 3 名展示给策略。
+   2. **路径一致性（4.2）**：与 R0 的逐题 EM 比较。翻转率 ≤ 3.0% 且 EM 之差 ≤ 1.0 时走本模块（`route` 为 `sampler`）；否则自动改走 verl 路径（`route` 为 `verl`）：用 verl 自己的贪心评测（`census-greedy`）与 `lr=0` 采样（`census-sample`）重做，两者落盘完整回复，再用记录的查询重新检索前 50 名。这是路由，不是停止线。
+   3. **采样**：INIT 在 S-sub 与 TRAIN-P（2,000 题）上温度 1 每题 5 条（`top_p` 为 0.95，与续训的采样相同）。
+   4. **打分（fp32）**：READ 类贪心错题在最后一处 `<answer>` 之后的位置上，金答案首 token 的名次（4.5）；TRAIN-P 每条有合规答案的轨迹，两个提示下答案段的对数概率差（7.2）。
+   5. **统计**：两个题面板的基线率（4.4）；a_vis、U_QTA（前提 ≥ 1.0）、ρ_conv、U_DGA（前提 ≥ 0.8）；自教师的 AUC（≥ 0.85）与 READ 类全错组错答 s < 0 的比例（≥ 0.80）。前提不成立是结果，不是失败，后面的 F3 照跑。`bounds_other_readings` 是同一批数据的其他口径，只报告，不参与判定。
+4. **F3（协议第五节）**：接在 G0-C 之后。外推 α = 1.15、1.30、1.50 三个检查点（fp32 计算，按 INIT 的格式保存在 `dgr-g0/f3/`，各约 14 GB），各评一次 TEST-S，按 5.3 判定过筛与否及 α*。
 
 ### 第 4 步做什么（运行乙）
 
@@ -125,12 +150,13 @@ bash scripts/dgr/run_g0b.sh
 
 | 步骤 | 完成后 `dgr-g0/runs/` 里新增的运行 | 其他产物 |
 | --- | --- | --- |
-| 第 2 步 | `smoke-init`（1 个，256 题） | `selftest.json`、`panels/`、`f3/selfcheck.json` |
-| 第 3 步（首次） | `eval-init-b256`、`eval-init-fast`、`eval-ref1`、`eval-ref2`、`eval-ref3`、`dryrun-init`（6 个；高吞吐批被否决时另有 `eval-init-b256-repeat`） | `g0r.json`、`dryrun.json` |
-| 第 3 步（G0-C 之后） | `eval-f3-1.15`、`eval-f3-1.30`、`eval-f3-1.50`（3 个） | `f3.json`、`f3/alpha_*/` |
+| 第 2 步 | `smoke-init`（1 个，256 题） | `selftest.json`、`panels/`、`g0c/smoke.json`、`f3/selfcheck.json` |
+| 第 3 步：G0-R 与干跑 | `eval-init-b256`、`eval-init-fast`、`eval-ref1`、`eval-ref2`、`eval-ref3`、`dryrun-init`（6 个；高吞吐批被否决时另有 `eval-init-b256-repeat`） | `g0r.json`、`dryrun.json` |
+| 第 3 步：G0-C | 走本模块时没有；走 verl 路径时有 `census-greedy`、`census-sample`（2 个） | `g0c.json`、`g0c_rows.json`、`g0c_examples.json`；`g0c/` 下 `greedy-*` 5 块（2,100 条）、`sampled-*` 41 块（20,500 条）、`score-sampler-*` 46 块 |
+| 第 3 步：F3 | `eval-f3-1.15`、`eval-f3-1.30`、`eval-f3-1.50`（3 个） | `f3.json`、`f3/alpha_*/` |
 | 第 4 步 | `train-b0-s1..s3`、`train-b1-s1..s2`（5 个）；B* = B1 时加 `train-b1-s3`；降档时另有 `train-b0f-*`、`train-b1f-*` | `g0b.json` |
 
-耗时都是估计，未实测：全量评测一次约 0.5–1.2 小时（7B 参照更慢；第 2 步实测 256 题验证 74 秒，只按这一批外推，验证批 256 的全量评测可能到约 4 小时，评测期间没有逐批输出，不要当作挂起）；续训一次约 T × τ 加末次评测；单次续训检查点约 14 GB。
+耗时都是估计，未实测：全量评测一次约 0.5–1.2 小时（7B 参照更慢；第 2 步实测 256 题验证 74 秒，只按这一批外推，验证批 256 的全量评测可能到约 4 小时，评测期间没有逐批输出，不要当作挂起）；G0-C 走本模块约 1–2.5 小时：22,600 条轨迹按第 2 步实测的 256 题 74 秒线性外推，采样上限约 1.8 小时，每卡同时跑的题数是那次的 8 倍，实际应更短；打分约 10–30 分钟；改走 verl 路径时再加约 33 × τ 与半小时。F3 约三次全量评测。续训一次约 T × τ 加末次评测；单次续训检查点约 14 GB。
 
 ## 验收规则
 
@@ -138,8 +164,8 @@ bash scripts/dgr/run_g0b.sh
 
 | `verdict` | 退出码 | 含义 | 处理 |
 | --- | --- | --- | --- |
-| `PASS` | 0 | 本步按协议走完。判定结果（复现成立或以实测为准、π_dead 前提、F3 过筛与否、B*、S_scr、`UNDERPOWERED`）都在 `stages` 与结果文件里，它们不是失败 | 回传 |
-| `STOP` | 1 | 技术停止或协议停止线：指纹不符、接口探针不符、检索服务不可用、逐题记录与指标不一致、评测不可复现、与已发表数字差距超过 3.0、`lr=0` 改变了权重、续训两档都崩溃、F3 自检不过；Search-R1 源码不是已审内容；`verl` 不是从 `--sr1-root` 导入；可用空间不足 40 GB；续训或干跑出现非有限更新、步数没跑满、日志读不到逐步指标；干跑期间有保活训练。`reason` 写明原因 | 回传，不要自行改参数重跑。只有「磁盘不足」与「干跑期间有保活」这两种可以在排除原因后自行重跑同一条命令 |
+| `PASS` | 0 | 本步按协议走完。判定结果（复现成立或以实测为准、π_dead 前提、G0-C 的路由与各项前提、F3 过筛与否、B*、S_scr、`UNDERPOWERED`）都在 `stages` 与结果文件里，它们不是失败 | 回传 |
+| `STOP` | 1 | 技术停止或协议停止线：指纹不符、接口探针不符、检索服务不可用、逐题记录与指标不一致、评测不可复现、与已发表数字差距超过 3.0、`lr=0` 改变了权重、续训两档都崩溃、F3 自检不过；Search-R1 源码不是已审内容；`verl` 不是从 `--sr1-root` 导入；可用空间不足 40 GB；续训或干跑出现非有限更新、步数没跑满、日志读不到逐步指标；干跑期间有保活训练；G0-C 的工作进程出错、检索服务不能返回合格的前 50 名、分词器核对不过、打分位置与生成的 token 对不上（一致率低于 80%）。`reason` 写明原因 | 回传，不要自行改参数重跑。只有「磁盘不足」与「干跑期间有保活」这两种可以在排除原因后自行重跑同一条命令 |
 | `FAIL` | 1 | 意外异常，`reason` 带调用栈末段 | 回传 |
 | `REFUSED` | 2 | Search-R1 目录不存在 | 核对 `--sr1-root` |
 
@@ -154,7 +180,7 @@ bash scripts/dgr/run_g0b.sh
 - 每条命令终端的最后一行 JSON，以及 `git rev-parse HEAD`。
 - `STOP` 或 `FAIL` 时不用另附 `train.log`：包里带没跑完的那个运行的日志末段（20,000 字节，已脱敏）。要手工贴日志时，请先去掉含 `val/test_score` 与 `validation metrics` 的行。
 
-包里有：各步结果文件（`g0r.json`、`dryrun.json`、`f3.json`、`g0b.json` 等）；环境与接口探针（`env_*.json`、`probe_*.json`）；题集摘要；每个运行的摘要（`run.json`：逐题 EM 位图、TEST-S 汇总、检索次数）、配置与耗时及资源读数（`run_done.json`）、事件、每步统计、非有限更新的扫描结果（`log_scan.json`）、日志末段（脱敏）。逐题完整记录（`runs/*/val/val_1.jsonl`，含提取的答案）留在厂内磁盘，请保留，家服按需再取。检查点与外推模型不用回传，也请保留。
+包里有：各步结果文件（`g0r.json`、`dryrun.json`、`g0c.json`、`f3.json`、`g0b.json` 等）；G0-C 的逐题结果（`g0c_rows.json`）与每类 5 个贪心错例（`g0c_examples.json`）；环境与接口探针（`env_*.json`、`probe_*.json`）；题集摘要；每个运行的摘要（`run.json`：逐题 EM 位图、TEST-S 汇总、检索次数）、配置与耗时及资源读数（`run_done.json`）、事件、每步统计、非有限更新的扫描结果（`log_scan.json`）、日志末段（脱敏）。逐题完整记录（`runs/*/val/val_1.jsonl`，含提取的答案；`g0c/` 下的分块，含每条轨迹与每条查询的前 50 名，约 0.3 GB，估计）留在厂内磁盘，请保留，家服按需再取。检查点与外推模型不用回传，也请保留。
 
 ## 路径或环境与预想不同时
 
@@ -165,7 +191,7 @@ bash scripts/dgr/run_g0b.sh
 | 用别的 Search-R1 目录 | `--sr1-root <目录>`，须先经家服确认；目录里的 245 个参照文件必须是已审内容 |
 | 检索服务不在 8000 端口 | `--retriever-url http://127.0.0.1:<端口>/retrieve` |
 | 换输出目录 | `--out <目录>`（续跑须用同一个） |
-| 显存不够或想提吞吐 | 工程参数 `--val-batch-fast`、`--gpu-memory-utilization`、`--max-num-batched-tokens`、`--ppo-micro-batch-size`；改了它们，已完成的运行不复用 |
+| 显存不够或想提吞吐 | 工程参数 `--val-batch-fast`、`--gpu-memory-utilization`、`--max-num-batched-tokens`、`--ppo-micro-batch-size`；改了它们，已完成的运行不复用。G0-C 单独用 `--census-gpu-memory-utilization`（默认 0.78）、`--census-chunk`（每卡同时跑的轨迹数，默认 512；改了它已完成的分块不复用）、`--census-max-num-batched-tokens`（32768）、`--census-score-tokens`（24576） |
 
 ## 跑完之后
 
@@ -173,7 +199,9 @@ bash scripts/dgr/run_g0b.sh
 
 ## 未验证
 
-- 全部 GPU 路径（Ray、verl、vLLM、FSDP、检索交互）只在家服用替身对象做过单测，未在厂内跑过；第 2 步就是为此设的。
+- 训练与评测路径（Ray、verl、vLLM、FSDP、检索交互）的 256 题小评测已在厂内跑通；干跑与续训以第 3、4 步的回传为准。
+- G0-C 的 vLLM、transformers、分词器与检索调用没有在厂内环境里跑过，家服也没有这些库：多轮语义已用官方 `generation.py` 的源码逐 token 对过（替身张量库与替身分词器，418 条构造的轨迹完全相同），真实分词器与引擎以第 2 步的 G0-C 小样为准。
+- G0-C 的 verl 备用路径只用替身做过单测，第 2 步不覆盖它；只有 4.2 不满足时才会走到。
 - 接口探针的 23 项检查与 245 个文件的参照取自公开的上游提交 `598e61bd`，已在厂内 4 个改动文件的原文上静态核对过，没有在厂内环境里跑过 r1 版。
 - 非有限更新的扫描只用构造的日志做过单测。它依赖 Ray 把各卡的打印转发进 `train.log`；逐步指标的格式以第 3 步干跑的真实日志为准（第 4 步开头会核对，读不到就停）。
 - 可用空间取自文件系统的报告；如果 NFS 另设配额，入口看不到。
