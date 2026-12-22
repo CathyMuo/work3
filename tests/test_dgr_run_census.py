@@ -110,10 +110,21 @@ class Stage(Base):
         self.assertFalse((self.out / "g0c" / "worker_tail.txt").exists())
 
     def test_misplaced_positions_stop(self):
+        """The technical check comes before the readings: a census whose scoring positions fail it leaves no rate,
+        bound or premise behind (nor those of an earlier census), and is worked out again at the next call."""
+        earlier = self.stage()
+        dr.write_json(self.out / "g0c.json", dict(earlier, key="other code"))  # as after a change of the census code
         with mock.patch.object(dc, "POSITION_AGREEMENT_MIN", 1.01):
             with self.assertRaisesRegex(dr.Stop, "do not line up"):
                 self.stage()
-        self.assertEqual(json.loads((self.out / "g0c.json").read_text())["verdict"], "STOP")
+        left = json.loads((self.out / "g0c.json").read_text())
+        self.assertEqual((left["verdict"], left["position_check"]["ok"], left["route"]), ("STOP", False, "sampler"))
+        self.assertEqual(set(left), {"key", "path", "route", "retriever", "position_check", "counts", "phases",
+                                     "verdict", "readings", "finished_utc"})
+        self.assertFalse((self.out / "g0c_rows.json").exists() or (self.out / "g0c_examples.json").exists())
+        result = self.stage()
+        self.assertEqual(result["verdict"], "DONE")
+        self.expected(result)
 
     def test_wrong_questions_stop(self):
         self.test["ssub_rows"] = self.test["ssub_rows"][1:]

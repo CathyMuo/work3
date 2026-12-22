@@ -107,6 +107,15 @@ class CodecCalls(unittest.TestCase):
             with self.assertRaises(dc.CensusError):
                 gpu.Codec(broken()).check()
 
+    def test_left_padding_is_refused(self):
+        """generation.py pads a batch of observations and then keeps the first 500 columns: with padding on the left
+        a short observation would lose its end, which this module does not reproduce."""
+        right, left = Tokenizer(), Tokenizer()
+        right.padding_side, left.padding_side = "right", "left"
+        self.assertIsInstance(gpu.Codec(right).check(), gpu.Codec)
+        with self.assertRaisesRegex(dc.CensusError, "pads on the left"):
+            gpu.Codec(left).check()
+
 
 class Retrieval(unittest.TestCase):
     def client(self, post, scratch):

@@ -349,6 +349,13 @@ def first_tokens(golds, space, codec):
     return out
 
 
+def telling(gold):
+    """The first token of this gold answer says something about it: the answer starts neither with a digit (numbers
+    are written digit by digit, after a space the first token is the space alone) nor with an article."""
+    words = gold.split()
+    return bool(words) and not words[0][0].isdigit() and words[0].lower() not in ("a", "an", "the")
+
+
 def score_records(records, items, codec, scorer):
     """The scored rows of one chunk of trajectories (4.5 and 7.2). items: {(panel, row): item}. scorer.next_token
     ([(context ids, candidate ids)]) -> [({candidate: rank}, top ids)]; scorer.logprobs([(ids, count)]) -> the
@@ -361,11 +368,13 @@ def score_records(records, items, codec, scorer):
             if record["em"] or evidence_class([record]) != "READ":
                 continue
             opening = answer_opening(codec.encode(codec.chat(item["content"])), record["segments"], codec)
-            row = dict(key, kind="rank", rank=None, rank_plain=None, rank_any=None, top_is_next=None)
+            row = dict(key, kind="rank", rank=None, rank_plain=None, rank_any=None, rank_strict=None,
+                       top_is_next=None)
             out.append(row)
             if opening:
                 plain, space = (first_tokens(item["golds"], flag, codec) for flag in (False, True))
-                opened.append((row, opening, plain, space))
+                strict = first_tokens([gold for gold in item["golds"] if telling(gold)], opening["space"], codec)
+                opened.append((row, opening, plain, space, strict))
                 asked.append((opening["context"], sorted(set(plain + space))))
         elif record["panel"] == "trainp":
             span = answer_span(record["segments"], codec)
@@ -380,11 +389,12 @@ def score_records(records, items, codec, scorer):
             pairs += [(codec.encode(codec.chat(content)) + response, count)
                       for content in hinted(item["content"], item["golds"])]
     if asked:
-        for (row, opening, plain, space), (ranks, top) in zip(opened, scorer.next_token(asked)):
-            best = {name: min((ranks[token] for token in tokens), default=None)
-                    for name, tokens in (("plain", plain), ("space", space), ("any", plain + space))}
+        for (row, opening, plain, space, strict), (ranks, top) in zip(opened, scorer.next_token(asked)):
+            best = {name: min((ranks[token] for token in tokens), default=None) for name, tokens in (
+                ("plain", plain), ("space", space), ("any", plain + space), ("strict", strict))}
             row.update(rank=best["space" if opening["space"] else "plain"], rank_plain=best["plain"],
-                       rank_any=best["any"], space=opening["space"], top=[codec.decode_raw([token]) for token in top],
+                       rank_any=best["any"], rank_strict=best["strict"], space=opening["space"],
+                       top=[codec.decode_raw([token]) for token in top],
                        top_is_next=None if opening["next"] is None else opening["next"] == top[0])
     if pairs:
         values = scorer.logprobs(pairs)
@@ -599,7 +609,7 @@ def analyse(records, ranks, teacher, pi_dead_train):
     main = bounds(greedy, ranks)
     validity = teacher_validity(trainp, teacher)
     readings = {}
-    for key in ("rank_plain", "rank_any"):
+    for key in ("rank_plain", "rank_any", "rank_strict"):  # strict: only the gold answers telling() accepts count
         other = bounds(greedy, ranks, key)
         readings["first_token_" + key] = {name: other[name] for name in ("rho_conv", "U_DGA", "dga_ok")}
     for variant in VARIANTS[1:]:  # without rho, which was scored for the READ class of the main reading

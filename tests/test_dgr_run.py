@@ -229,6 +229,34 @@ class DryRun(unittest.TestCase):
                 with self.assertRaisesRegex(dr.Stop, "changed the weights"):
                     dr.stage_dryrun(config(out), out, 1024)
 
+    def test_failed_comparison_is_done_again(self):
+        """A comparison that stopped the command leaves the checkpoint in place; the next call (with corrected
+        code) compares again instead of reading the old result. Without the checkpoint the old result stands."""
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch)
+            run_dir = out / "runs" / "dryrun-init"
+            self.make_run(run_dir, equal=False)
+            checkpoint = run_dir / "ckpt" / "actor" / "global_step_16"
+            checkpoint.mkdir(parents=True)
+            commands = []
+
+            def compare(command, **options):
+                commands.append(command)
+                Path(command[command.index("--result") + 1]).write_text(
+                    json.dumps({"equal": len(commands) > 1, "tensors": 435, "dtype": []}), encoding="ascii")
+
+            with mock.patch.object(dr, "launch", lambda cfg, settings: Path(settings["run_dir"])), \
+                    mock.patch.object(dr.subprocess, "run", compare):
+                with self.assertRaisesRegex(dr.Stop, "changed the weights"):
+                    dr.stage_dryrun(config(out), out, 1024)
+                self.assertTrue(checkpoint.is_dir())
+                result = dr.stage_dryrun(config(out), out, 1024)
+            self.assertEqual(len(commands), 2)
+            self.assertEqual(commands[0][commands[0].index("--b") + 1], str(checkpoint))
+            self.assertEqual((result["weights_equal_init"], result["weights_compare"]["tensors"]), (True, 435))
+            self.assertFalse(checkpoint.exists())
+            self.assertTrue((out / "dryrun.json").is_file())
+
     def test_nonfinite_update_stops_before_any_reading(self):
         with tempfile.TemporaryDirectory() as scratch:
             out = Path(scratch)
@@ -627,9 +655,10 @@ class Order(unittest.TestCase):
     CENSUS = {"route": "sampler", "path": {"phi": 0.01}, "premises": {"F1": False, "F2": False},
               "bounds": {"U_QTA": 0.5, "U_DGA": 0.4}, "teacher": {"auc": 0.7, "read_dead_negative": 0.6}}
 
-    def run_a(self, out, census):
+    def run_a(self, out, census, skip=(), sample=True):
         fingerprint, _ = dr.code_fingerprint(dr.REPO, dr.CODE_FILES)
-        (out / "selftest.json").write_text(json.dumps({"verdict": "PASS", "fingerprint": fingerprint}))
+        (out / "selftest.json").write_text(json.dumps({"verdict": "PASS", "fingerprint": fingerprint,
+                                                       "census": sample}))
         r0 = out / "runs" / "eval-init-fast"
         r0.mkdir(parents=True)
         (r0 / "run.json").write_text(json.dumps({"rows": 8, "em_bitmap": dgr_panels.pack_bits([1] * 8)}))
@@ -654,7 +683,7 @@ class Order(unittest.TestCase):
             for patch in patches:
                 stack.enter_context(patch)
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-            code = dr.run_g0a(config(out))
+            code = dr.run_g0a(config(out, skip=skip))
         return code, calls, json.loads((out / "dgr_g0a.json").read_text())
 
     def test_order(self):
@@ -680,6 +709,90 @@ class Order(unittest.TestCase):
                 code = dr.run_g0a(config(Path(scratch)))
             summary = json.loads((Path(scratch) / "dgr_g0a.json").read_text())
         self.assertEqual((code, summary["verdict"]), (1, "STOP"))
+
+    def test_f3_left_to_a_later_call(self):
+        """Run B between G0-C and F3: the first call ends after G0-C, the later one runs every stage (the finished
+        ones are reused by the stages themselves). The order G0-C before F3 of section 8 cannot be turned round."""
+        with tempfile.TemporaryDirectory() as scratch:
+            code, calls, summary = self.run_a(Path(scratch), lambda: self.CENSUS, skip=("f3",))
+        self.assertEqual((code, calls, summary["verdict"]), (0, ["env", "g0r", "dryrun", "g0c"], "PASS"))
+        self.assertEqual(summary["stages"]["f3"], "left to a later call (--skip f3)")
+        self.assertEqual(summary["stages"]["g0c"]["U_QTA"], 0.5)
+
+    def test_g0c_needs_its_sample_of_the_selftest(self):
+        """A selftest whose census sample stopped lets G0-R and the dry run go on (and run B, see SelftestLevels);
+        G0-C does not start, and F3 waits for it."""
+        for skip in ((), ("f3",)):
+            with tempfile.TemporaryDirectory() as scratch:
+                code, calls, summary = self.run_a(Path(scratch), lambda: self.CENSUS, skip=skip, sample=False)
+            self.assertEqual((code, calls, summary["verdict"]), (1, ["env", "g0r", "dryrun"], "STOP"))
+            self.assertIn("G0-C: its sample in the selftest", summary["reason"])
+            self.assertEqual(set(summary["stages"]), {"g0r", "dryrun"})
+
+    def test_skip_argument(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            seen = []
+            with mock.patch.object(dr, "run_g0a", lambda cfg: seen.append(cfg.skip) or 0), \
+                    mock.patch.object(dr, "run_g0b", lambda cfg: seen.append(cfg.skip) or 0):
+                for extra in ([], ["--skip", "f3"]):
+                    self.assertEqual(dr.main(["g0a", "--out", scratch, "--sr1-root", scratch] + extra), 0)
+                self.assertEqual(dr.main(["g0b", "--out", scratch, "--sr1-root", scratch]), 0)
+                for refused in ("g0c", "g0r"):  # only F3 can be left out: nothing in run A follows it
+                    with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                        dr.main(["g0a", "--out", scratch, "--sr1-root", scratch, "--skip", refused])
+        self.assertEqual(seen, [(), ("f3",), ()])
+
+
+class SelftestLevels(unittest.TestCase):
+    """The selftest records its core (everything G0-R, the dry run, F3 and run B use) before the census sample: a
+    stop of the sample ends the command with STOP and leaves the rest free to run."""
+
+    def run_selftest(self, out, sample):
+        env = {"probe": {"verdict": "PASS", "blobs_differ": [], "blobs_unreviewed": []}, "disk": {},
+               "retriever": {"health": {"first_title": "T"}}}
+        order = []
+        patches = [mock.patch.object(dr, "selftest", lambda: (True, {})),
+                   mock.patch.object(dr, "check_environment", lambda *a: env),
+                   mock.patch.object(dr, "build_panels", lambda *a: ({"rows": 9, "duplicates": 0}, {}, {"rows": 4})),
+                   mock.patch.object(dr, "stage_smoke", lambda *a: order.append("smoke") or {"verdict": "PASS"}),
+                   mock.patch.object(dr, "stage_f3_selfcheck",
+                                     lambda *a: order.append("f3") or {"pass": True, "tensors": 435}),
+                   mock.patch.object(dr, "stage_census_smoke", lambda *a: order.append("census") or sample())]
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            code = dr.run_g0a_selftest(config(out))
+        return code, order, json.loads((out / "dgr_g0a_selftest.json").read_text())
+
+    def test_sample_stops(self):
+        def stop():
+            raise dr.Stop("G0-C smoke: the scoring step is not usable")
+
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch)
+            code, order, summary = self.run_selftest(out, stop)
+            record = json.loads((out / "selftest.json").read_text())
+            self.assertEqual((code, order, summary["verdict"]), (1, ["smoke", "f3", "census"], "STOP"))
+            self.assertEqual((summary["stages"]["core"], "g0c_smoke" in summary["stages"]), ("PASS", False))
+            self.assertEqual((record["verdict"], record["census"]), ("PASS", False))
+            dr.require_selftest(out)  # run B and the stages of run A other than G0-C may start
+            with self.assertRaisesRegex(dr.Stop, "G0-C: its sample"):
+                dr.require_selftest(out, census=True)
+
+    def test_all_pass(self):
+        sample = {"questions": 256, "flips": 3, "same_answer": 250, "same_length": 240,
+                  "position_check": {"ok": True}, "teacher_rows": 70}
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch)
+            code, order, summary = self.run_selftest(out, lambda: sample)
+            record = json.loads((out / "selftest.json").read_text())
+            self.assertEqual((code, summary["verdict"], record["census"]), (0, "PASS", True))
+            self.assertEqual(record["stages"]["g0c_smoke"]["questions"], 256)
+            dr.require_selftest(out, census=True)
+            dr.write_json(out / "selftest.json", dict(record, fingerprint="other code"))
+            with self.assertRaisesRegex(dr.Stop, "the code changed"):
+                dr.require_selftest(out)
 
 
 class Bundle(unittest.TestCase):

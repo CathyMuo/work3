@@ -346,6 +346,13 @@ class Positions(unittest.TestCase):
         self.assertEqual([codec.decode([token]) for token in tokens], [" New", " NYC"])
         self.assertEqual(codec.decode(dc.first_tokens(["New York"], False, codec)), "New")
 
+    def test_telling(self):
+        """The strict reading leaves out gold answers whose first token is a digit, the space before one, or an
+        article."""
+        self.assertEqual([gold for gold in ("Paris", "1998", " 12 March 1998", "The Beatles", "an apple", "A",
+                                            "$5 million", "3D printing", "theatre", " ", "")
+                          if dc.telling(gold)], ["Paris", "$5 million", "theatre"])
+
 
 class FakeScorer:
     """Ranks: the position in `order`; log-probability of a token: -1, or -1 - penalty with the gold hint."""
@@ -387,6 +394,25 @@ class Scoring(unittest.TestCase):
         self.assertEqual((teacher["tokens"], teacher["span_ok"], teacher["s"], teacher["e_mean"]),
                          (2, True, -1.0, -3.0))
         self.assertEqual(len(rows), 3)  # the TRAIN-P sample without an answer is not scored
+        self.assertEqual(first["rank_strict"], 3)  # "Paris" tells: the strict reading is the main one here
+
+    def test_strict_reading(self):
+        """A wrong year where the passage shows the right one: the gold first token is within three (a number's
+        first token says little), and the strict reading does not count it. A second gold that tells is counted."""
+        codec = FakeCodec()
+        search = lambda queries: [corpus(q, {1: "T\nIt opened in 1998 in Lyon."}) for q in queries]
+        items = [item(row=0, golds=("1998",)), item(row=1, golds=("1998", "Lyon"))]
+        script = Script(codec, {(row, -1): ["<search>q</search>", "<answer> 1997 </answer>"] for row in (0, 1)})
+        records = dc.run_episodes([dc.Episode(one, -1, codec) for one in items], script, search)
+        rows = dc.score_records(records, {(one["panel"], one["row"]): one for one in items}, codec,
+                                FakeScorer(codec, [" 1997", " 1998", " Lyon"], 0.0))
+        self.assertEqual([(row["rank"], row["rank_any"], row["rank_strict"]) for row in rows],
+                         [(2, 2, None), (2, 2, 3)])
+        greedy = ssub({"right_seen": 1})
+        for row, source in enumerate(SIX):  # one wrong READ question per source, all with the first row's ranks
+            greedy[1000 + row] = record(1000 + row, 0, source=source, hits=(1,), seen=(1,))
+        ranks = {row: rows[0] for row in greedy if row >= 1000}
+        self.assertEqual([dc.bounds(greedy, ranks, key)["rho_conv"] for key in ("rank", "rank_strict")], [1.0, 0.0])
 
 
 class Rebuild(unittest.TestCase):
@@ -418,7 +444,7 @@ class Report(unittest.TestCase):
                              seen=value["queries"][0]["seen"])
         for row, source in enumerate(("nq", "hotpotqa") * 10):
             records += group(row, (row % 4 < 2,) * 5, source, "trainp", hits=(1,), seen=(1,))
-        ranks = {row: {"rank": 1, "rank_plain": 1, "rank_any": 1, "top_is_next": True}
+        ranks = {row: {"rank": 1, "rank_plain": 1, "rank_any": 1, "rank_strict": None, "top_is_next": True}
                  for row, value in ssub(Bounds.SPEC).items() if value["queries"][0]["seen"] and not value["em"]}
         teacher = {(row, k): 0.5 if row % 4 < 2 else -0.5 for row in range(20) for k in range(5)}
         return records, ranks, teacher
@@ -430,8 +456,10 @@ class Report(unittest.TestCase):
         self.assertEqual(out["premises"], {"F2_U_QTA": True, "F1_U_DGA": True, "F1_pi_dead_train": True,
                                            "F1_teacher": True, "F2": True, "F1": True})
         self.assertFalse(dc.analyse(records, ranks, teacher, 0.19)["premises"]["F1"])
-        self.assertEqual(set(out["bounds_other_readings"]),
-                         {"first_token_rank_plain", "first_token_rank_any", "untruncated", "whole_word"})
+        self.assertEqual(set(out["bounds_other_readings"]), {
+            "first_token_rank_plain", "first_token_rank_any", "first_token_rank_strict", "untruncated", "whole_word"})
+        strict = out["bounds_other_readings"]["first_token_rank_strict"]  # reported, the premise reads the main one
+        self.assertEqual((strict["rho_conv"], strict["U_DGA"], strict["dga_ok"]), (0.0, 0.0, False))
         self.assertEqual(out["counts"]["trajectories"], 120 * 6 + 100)
         self.assertEqual(list(out["base_rates"]["trainp"]["sources"]), ["nq", "hotpotqa"])
 

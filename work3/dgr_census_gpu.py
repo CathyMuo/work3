@@ -123,8 +123,14 @@ class Codec:
         return cls(AutoTokenizer.from_pretrained(model, local_files_only=True, use_fast=True)).check()
 
     def check(self):
-        """What the census relies on, tried on this tokenizer: text survives encoding and decoding, character ranges
-        belong to the same ids and lie in order, and the answer span decodes to the answer."""
+        """What the census relies on, tried on this tokenizer: it pads on the right (generation.py pads the
+        observations of a batch and then keeps 500 columns: on the left that would cut them elsewhere), text survives
+        encoding and decoding, character ranges belong to the same ids and lie in order, and the answer span decodes
+        to the answer."""
+        side = getattr(self.tokenizer, "padding_side", "right")
+        if side != "right":
+            raise census.CensusError(f"the tokenizer pads on the {side}: generation.py would cut the observations "
+                                     "at another place than this module")
         turn = "<think> so it is </think> <answer> New York City </answer>"
         text = census.observation(['"Caf\u00e9 Noir"\nOpened in 1998, in New York.', "B\nx y"])[0]
         for sample in (text, turn, "<answer>Rome</answer>"):

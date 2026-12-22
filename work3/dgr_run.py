@@ -3,13 +3,14 @@
     python -m work3.dgr_run g0a --selftest   checks before any reading: the offline selftest, model fingerprints,
                                               trainer interface probe, retrieval server, panels (1.3), the
                                               256-question evaluation of INIT (recorded means equal verl's
-                                              per-source means), the census workers on the same questions and the
-                                              F3 self-check of 5.2 (alpha 1 gives INIT, alpha 0 gives BASE0, tensor
-                                              by tensor)
+                                              per-source means), the F3 self-check of 5.2 (alpha 1 gives INIT,
+                                              alpha 0 gives BASE0, tensor by tensor) and, last, the census workers
+                                              on the same questions (only G0-C needs that last check)
     python -m work3.dgr_run g0a              run A of section 8 in its order: G0-R (section 2), the
                                               learning-rate-0 dry run (4.6), G0-C (4.1 to 4.5 and the self-teacher
-                                              premises of 7.2; work3.dgr_census) and F3 (section 5)
-    python -m work3.dgr_run g0b              run B of section 8: G0-B (section 3)
+                                              premises of 7.2; work3.dgr_census) and F3 (section 5); `--skip f3`
+                                              ends after G0-C and leaves F3 to a later call
+    python -m work3.dgr_run g0b              run B of section 8: G0-B (section 3); it needs G0-R and the dry run
     python -m work3.dgr_run selftest         offline checks on synthetic data (no GPU, verl or data)
 
 Every GPU run is a subprocess of the Search-R1 interpreter (work3.dgr_train run) started from the Search-R1
@@ -190,6 +191,7 @@ class Config:
                                   "max_num_batched_tokens": args.census_max_num_batched_tokens}}
         self.out = Path(args.out).resolve() if args.out else progress_root() / OUT_NAME
         self.gpu_wait = not args.no_gpu_wait
+        self.skip = tuple(getattr(args, "skip", None) or ())
 
 
 def add_common(parser):
@@ -788,6 +790,8 @@ def stage_dryrun(config, out, val_batch):
         tau, source = settled
     checkpoint = run_dir / "ckpt" / "actor" / f"global_step_{DRYRUN_STEPS}"
     compare_path = run_dir / "weights_vs_init.json"
+    if compare_path.is_file() and checkpoint.is_dir() and not read_json(compare_path).get("equal"):
+        compare_path.unlink()  # a comparison that failed left the checkpoint in place: compare again with this code
     if not compare_path.is_file():
         if not checkpoint.is_dir():
             raise Stop(f"the dry run saved no checkpoint at {checkpoint}")
@@ -1062,7 +1066,7 @@ def census_examples(records, ranks, items, per_class=5):
                         "answer": (record["answer"] or "")[:200], "kinds": record["kinds"],
                         "queries": [{"q": query["q"][:200], "hits": query["hits"][:8], "seen": query["seen"]}
                                     for query in record["queries"]],
-                        **{key: rank.get(key) for key in ("rank", "rank_plain", "rank_any", "top")}})
+                        **{key: rank.get(key) for key in ("rank", "rank_plain", "rank_any", "rank_strict", "top")}})
     return out
 
 
@@ -1108,13 +1112,21 @@ def stage_g0c(config, out, test, g0r, dry):
     if result["route"] == "verl":
         greedy = {record["row"]: record["em"] for record in records if record["sample"] == dgr_census.GREEDY}
         result["path_verl"] = dgr_census.path_check(greedy, official, sources)
-    result.update(phases=phases, verdict="DONE" if result["position_check"]["ok"] else "STOP", finished_utc=utc_now())
+    if not result["position_check"]["ok"]:
+        # the technical check comes before every reading (section 8): nothing worked out with these scores is kept
+        for name in ("g0c_rows.json", "g0c_examples.json"):
+            if (out / name).is_file():
+                (out / name).unlink()
+        kept = ("key", "path", "path_verl", "route", "retriever", "position_check", "counts")
+        write_json(out / "g0c.json", dict({name: result[name] for name in kept if name in result}, phases=phases,
+                                          verdict="STOP", finished_utc=utc_now(),
+                                          readings="withheld: the scoring positions failed their check"))
+        raise Stop(f"G0-C: the scored answer positions do not line up with the generated tokens: "
+                   f"{json.dumps(result['position_check'])}")
+    result.update(phases=phases, verdict="DONE", finished_utc=utc_now())
     write_json(out / "g0c_rows.json", dgr_census.question_rows(records))
     write_json(out / "g0c_examples.json", census_examples(records, ranks, items))
     write_json(out / "g0c.json", result)
-    if result["verdict"] == "STOP":
-        raise Stop(f"G0-C: the scored answer positions do not line up with the generated tokens: "
-                   f"{json.dumps(result['position_check'])}")
     return result
 
 
@@ -1314,14 +1326,21 @@ def run_g0a_selftest(config):
         test, _, smoke = build_panels(config, out)
         stages["panels"] = {"rows": test["rows"], "duplicates": test["duplicates"], "smoke": smoke["rows"]}
         stages["smoke"] = stage_smoke(config, out, smoke)
-        census = stage_census_smoke(config, out, test)
-        stages["g0c_smoke"] = {name: census[name] for name in ("questions", "flips", "same_answer", "same_length",
-                                                               "position_check", "teacher_rows")}
         check = stage_f3_selfcheck(config, out)
         stages["f3_selfcheck"] = {"pass": check["pass"], "tensors": check["tensors"]}
         fingerprint, _ = code_fingerprint(REPO, CODE_FILES)
-        write_json(out / "selftest.json", {"verdict": "PASS", "fingerprint": fingerprint, "stages": stages,
-                                           "finished_utc": utc_now()})
+
+        def record(census):
+            write_json(out / "selftest.json", {"verdict": "PASS", "fingerprint": fingerprint, "census": census,
+                                               "stages": stages, "finished_utc": utc_now()})
+
+        # G0-R, the dry run, F3 and run B depend on nothing below: they may run even when the census sample stops
+        stages["core"] = "PASS"
+        record(False)
+        census = stage_census_smoke(config, out, test)
+        stages["g0c_smoke"] = {name: census[name] for name in ("questions", "flips", "same_answer", "same_length",
+                                                               "position_check", "teacher_rows")}
+        record(True)
 
     verdict, reason, _ = guarded(body)
     return finish(out, "dgr_g0a_selftest", verdict, reason, stages,
@@ -1329,19 +1348,26 @@ def run_g0a_selftest(config):
                    "g0c/smoke.json", "g0c/worker_tail.txt", "f3/selfcheck.json", "gpu_wait.json"], ("smoke-",))
 
 
-def require_selftest(out):
+def require_selftest(out, census=False):
+    """The selftest passed with this code; census=True: its G0-C sample too, which only G0-C needs."""
     path = out / "selftest.json"
-    if not path.is_file() or read_json(path).get("verdict") != "PASS":
+    record = read_json(path) if path.is_file() else {}
+    if record.get("verdict") != "PASS":
         raise Stop("run the selftest first (run_g0a.sh --selftest) in this output directory")
     fingerprint, _ = code_fingerprint(REPO, CODE_FILES)
-    if read_json(path).get("fingerprint") != fingerprint:
+    if record.get("fingerprint") != fingerprint:
         raise Stop("the code changed since the selftest passed; run the selftest again")
+    if census and not record.get("census"):
+        raise Stop("G0-C: its sample in the selftest (run_g0a.sh --selftest) did not pass with this code")
 
 
 def run_g0a(config):
+    """Run A in the order of section 8. Run B needs only the dry run of it: `--skip f3` ends this call after G0-C,
+    so that run B can come before F3; a later call without it finds G0-C done and runs F3."""
     out = config.out
     out.mkdir(parents=True, exist_ok=True)
     stages = {}
+    skip = tuple(getattr(config, "skip", ()) or ())
 
     def body():
         require_selftest(out)
@@ -1353,11 +1379,15 @@ def run_g0a(config):
         dry = stage_dryrun(config, out, g0r["val_batch"])
         stages["dryrun"] = {"tau": dry["tau"], "steps": dry["steps_rule"]["steps"], "pi_dead": dry["pi_dead_train"],
                             "premise_pi_dead": dry["premise_pi_dead"]}
+        require_selftest(out, census=True)
         census = stage_g0c(config, out, test, g0r, dry)
         stages["g0c"] = {"route": census["route"], "phi": census["path"]["phi"], "premises": census["premises"],
                          "U_QTA": census["bounds"]["U_QTA"], "U_DGA": census["bounds"]["U_DGA"],
                          "teacher_auc": census["teacher"]["auc"],
                          "teacher_negative": census["teacher"]["read_dead_negative"]}
+        if "f3" in skip:
+            stages["f3"] = "left to a later call (--skip f3)"
+            return
         r0 = read_json(out / "runs" / g0r["r0_run"] / "run.json")
         f3 = stage_f3(config, out, test, panels, em_of(r0), g0r["val_batch"])
         stages["f3"] = {"verdict": f3["verdict"], "alpha_star": f3["decision"]["alpha_star"]}
@@ -1571,6 +1601,8 @@ def main(argv=None):
     one = sub.add_parser("g0a")
     add_common(one)
     one.add_argument("--selftest", action="store_true", help="the checks before any reading")
+    one.add_argument("--skip", action="append", choices=("f3",), default=None,
+                     help="end run A after G0-C and leave F3 to a later call (it does not change any result)")
     add_common(sub.add_parser("g0b"))
     sub.add_parser("selftest")
     args = parser.parse_args(argv)
