@@ -26,8 +26,9 @@
 
 ```bash
 export DGR_PYTHON=/root/develop/persistent-miniconda3/envs/searchr1/bin/python3
-export WIKI_RSI_ROOT="$PWD/outputs/wiki_rsi"
+export WIKI_RSI_ROOT=/root/develop/workspace/work3/outputs/wiki_rsi   # 与第 2、3 步用同一个输出目录；代码目录不在这里时也不要改成 $PWD
 unset INIT_GLOBAL_STEP
+ls "$WIKI_RSI_ROOT/dgr-g0/runs"             # 应列出 smoke-init、eval-*、dryrun-init；列不出说明输出目录不对，停下回传
 cp -r "$WIKI_RSI_ROOT/dgr-g0/bundle_dgr_g0a" "$WIKI_RSI_ROOT/dgr-g0/bundle_dgr_g0a.step3"   # 第 3 步的回传包留底，后面的命令会改写原目录
 
 git status --short                       # 预期只列出 work3/dgr_extrap.py 与 work3/dgr_train.py
@@ -103,7 +104,7 @@ git fetch origin refs/heads/main && git merge --ff-only FETCH_HEAD
 git rev-parse HEAD                       # 应等于交付的提交号
 
 export DGR_PYTHON=/root/develop/persistent-miniconda3/envs/searchr1/bin/python3   # 保活所用的 Search-R1 环境
-export WIKI_RSI_ROOT="$PWD/outputs/wiki_rsi"                                     # 输出在 $WIKI_RSI_ROOT/dgr-g0/
+export WIKI_RSI_ROOT=/root/develop/workspace/work3/outputs/wiki_rsi              # 输出在 $WIKI_RSI_ROOT/dgr-g0/，各步都用同一个
 
 unset INIT_GLOBAL_STEP
 
