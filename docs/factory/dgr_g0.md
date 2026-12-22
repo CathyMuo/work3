@@ -7,7 +7,7 @@
 - **甲**：G0-R（官方检查点复现与评测一致性，第二节）→ `lr=0` 干跑（4.6）→ G0-C（另行交付）→ F3（任务向量外推，第五节）。
 - **乙**：G0-B（续训基线 B0、B1，第三节），只依赖甲里干跑量出的步时 τ。
 
-实现修订 r1（协议、门槛、判定规则与每个运行的配置都没有变）。代码指纹 `fc41a4c87faa98d22ab02dea9b32c12801b6178951e03527ae5c5686a9e7d089`（下列文件逐个算 SHA-256 后合成：`scripts/dgr/run_g0a.sh`、`scripts/dgr/run_g0b.sh`、`work3/dgr_run.py`、`work3/dgr_stats.py`、`work3/dgr_panels.py`、`work3/dgr_verl.py`、`work3/dgr_train.py`、`work3/dgr_extrap.py`、`work3/sr1_reference.json`、`work3/rspo_bundle.py`、`work3/asset_inventory.py`、`work3/asset_formats.py`、`work3/wiki_rsi_progress.py` 与协议文件）。回传包包头的 `fingerprint` 应与它相同。
+实现修订 r1 加两处厂内实测修正（协议、门槛、判定规则与每个运行的配置都没有变）：训练器进程内调用时让 hydra 按 `main_ppo.py` 所在目录找配置；F3 按权重张量而不是 `config.json` 标志判断 INIT 是否绑定词嵌入。代码指纹 `c0ba4f070336ff7b70a502e93a980b8b59c241ca04eb766518a50777b8053b06`（下列文件逐个算 SHA-256 后合成：`scripts/dgr/run_g0a.sh`、`scripts/dgr/run_g0b.sh`、`work3/dgr_run.py`、`work3/dgr_stats.py`、`work3/dgr_panels.py`、`work3/dgr_verl.py`、`work3/dgr_train.py`、`work3/dgr_extrap.py`、`work3/sr1_reference.json`、`work3/rspo_bundle.py`、`work3/asset_inventory.py`、`work3/asset_formats.py`、`work3/wiki_rsi_progress.py` 与协议文件）。回传包包头的 `fingerprint` 应与它相同。第 2 步已在这个指纹下 `PASS`。工作目录里带着同样两处本地改动的机器，等正在运行的命令结束后执行 `git stash && git pull --ff-only`，指纹不变，第 2 步不用重跑。
 
 ## 冻结条件
 
@@ -130,7 +130,7 @@ bash scripts/dgr/run_g0b.sh
 | 第 3 步（G0-C 之后） | `eval-f3-1.15`、`eval-f3-1.30`、`eval-f3-1.50`（3 个） | `f3.json`、`f3/alpha_*/` |
 | 第 4 步 | `train-b0-s1..s3`、`train-b1-s1..s2`（5 个）；B* = B1 时加 `train-b1-s3`；降档时另有 `train-b0f-*`、`train-b1f-*` | `g0b.json` |
 
-耗时都是估计，未实测：全量评测一次约 0.5–1.2 小时（7B 参照更慢）；续训一次约 T × τ 加末次评测；单次续训检查点约 14 GB。
+耗时都是估计，未实测：全量评测一次约 0.5–1.2 小时（7B 参照更慢；第 2 步实测 256 题验证 74 秒，只按这一批外推，验证批 256 的全量评测可能到约 4 小时，评测期间没有逐批输出，不要当作挂起）；续训一次约 T × τ 加末次评测；单次续训检查点约 14 GB。
 
 ## 验收规则
 

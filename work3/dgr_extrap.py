@@ -157,7 +157,11 @@ def prepare(init_dir, base_dir):
     init_shapes, base_shapes = shapes(init_dir, init_map), shapes(base_dir, base_map)
     base_tied = _tied(base_dir)
     pairs, problems = plan(init_shapes, base_shapes, bool(base_tied))
-    if _tied(init_dir):
+    # Section 5.1: INIT keeps lm_head apart from the embeddings. Check the tensors, not the
+    # config flag: the factory INIT's config.json says tie_word_embeddings=true (the
+    # Qwen2.5 download it was built from) while its checkpoint stores lm_head.weight and
+    # model.embed_tokens.weight as two tensors. A checkpoint with only one of them is tied.
+    if LM_HEAD not in init_shapes and EMBED in init_shapes and _tied(init_dir):
         problems.append({"problem": "init_ties_embeddings"})
     if problems:
         raise ExtrapError(json.dumps({"problems": problems[:20], "count": len(problems)}, ensure_ascii=True))

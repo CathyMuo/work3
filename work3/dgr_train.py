@@ -223,6 +223,16 @@ def run(settings_path):
     print(f"[dgr_train] run={settings['run']} mode={settings['mode']} entry={kind} overrides={len(overrides)}",
           flush=True)
     sys.argv = [entry.__file__] + overrides
+    # Hydra resolves config_path='config' from the task function's __module__. Here the
+    # module was imported, so __module__ is "verl.trainer.main_ppo": hydra takes the
+    # calling_module branch and builds pkg://verl.trainer.config, but verl/trainer/config
+    # has no __init__.py ("Primary config module 'verl.trainer.config' not found").
+    # Under `python -m` __module__ is "__main__" and hydra takes the calling_file branch
+    # (absolute directory), which is why the keep-alive training works. HYDRA_MAIN_MODULE
+    # is hydra's own override of __module__ (see hydra/_internal/utils.py,
+    # _get_module_name_override); setting it to "__main__" makes hydra use the file path,
+    # the same as running with python -m.
+    os.environ["HYDRA_MAIN_MODULE"] = "__main__"
     try:
         entry.main()
     finally:
