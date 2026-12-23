@@ -1,5 +1,5 @@
 """In-process hooks of the DGR launcher for the Search-R1 trainer (verl 0.1), installed in the process that runs
-RayPPOTrainer (protocol research/protocols/dgr_p1_v1_1.md, sections 1.4, 1.8, 2, 4.6):
+RayPPOTrainer (protocol research/protocols/dgr_p1_v1_2.md, sections 1.4, 1.8, 2, 4.6):
 
 - seeds: Python, NumPy and Torch are seeded before the data loaders are built and again right before fit(), so the
   training data order is a function of the seed (1.8);

@@ -1,11 +1,12 @@
-"""Equivalent high-throughput evaluation of the DGR first batch (protocol research/protocols/dgr_p1_v1_1.md,
-section 2, an engineering parameter): the pure parts.
+"""Equivalent high-throughput evaluation of the DGR first batch (protocol research/protocols/dgr_p1_v1_2.md,
+section 2, an engineering parameter): the pure parts. Since v1.2 it serves the official greedy path only, and the
+records to reproduce are those of that path's single process.
 
-The official validation is one process that reads the test set in batches of 256 rows. Its agent loop drops the
-request for greedy decoding, so the responses are sampled (temperature 1, top_p 0.95) from a random stream per GPU
-that starts from a fixed seed and runs on from batch to batch. The answer to a question therefore depends on every
-batch before it: only a process that goes through the whole test set in the official order can reproduce the
-official records, and cutting the test set into parts never can.
+The official validation is one process that reads the test set in batches of 256 rows. As released, its agent loop
+drops the request for greedy decoding, so the responses are sampled (temperature 1, top_p 0.95) from a random stream
+per GPU that starts from a fixed seed and runs on from batch to batch; work3.dgr_fast delivers the request (v1.2).
+Either way a process that goes through the whole test set in the official order computes every batch exactly as the
+single process does, which cutting the test set into parts would not guarantee.
 
 So one process stays one evaluation, the work its workers repeat for nothing is left out (work3.dgr_fast), and
 several processes run side by side on the same four GPUs, each evaluating another checkpoint ("lanes"). What one
@@ -27,6 +28,7 @@ PREFIX_BLOCKS = 6      # whole batches of the test set a candidate is tried on
 RECORD_KEYS = ("source", "index", "em", "answer", "searches", "response_tokens")
 PREEMPTED = "is preempted by"  # vLLM's warning when a sequence loses its cache blocks; its first occurrence is logged
 READY_EVENT = "ready"
+GREEDY_USED = "0|1"    # temperature|top_p of a greedy engine call, as work3.dgr_fast records them
 KV_BLOCK_TOKENS = 16   # tokens per cache block (vLLM's default block size)
 KV_WATERMARK = 0.01    # share of the blocks the block manager keeps free when it admits a prompt
 KV_MARGIN = 1.02       # cache asked for, as a multiple of the worst case
@@ -133,13 +135,33 @@ def merge_workers(records):
     the highest memory peak and the smallest headroom over the GPUs, and the sampling parameters seen."""
     first = min(records, key=lambda record: record["rank"])
     out = {key: first.get(key) for key in ("level", "blocks", "calls", "seconds", "syncs", "syncs_skipped", "marks",
-                                           "sampling", "do_sample_received")}
+                                           "sampling", "do_sample_received", "greedy")}
     out["ranks"] = len(records)
+    out["used"], out["token_ranks"] = {}, {}  # temperature|top_p of the engine calls, token ranks: over all GPUs
+    for record in records:
+        for name in ("used", "token_ranks"):
+            for key, count in (record.get(name) or {}).items():
+                out[name][key] = out[name].get(key, 0) + count
     for key, pick in (("peak_mib", max), ("headroom_mib", min)):
         phases = {phase for record in records for phase in record.get(key, {})}
         out[key] = {phase: pick(record[key][phase] for record in records if phase in record.get(key, {}))
                     for phase in sorted(phases)}
     return out
+
+
+def greedy_problem(records, gpus, used=GREEDY_USED):
+    """Section 2 (v1.2): why the worker records do not show a greedy evaluation, or None. Every GPU worker must have
+    written its record with the greedy switch on, every call of its engine must have received temperature 0 and
+    top_p 1, and no token it took may have had another rank than 1 (tokens without a reported rank are only
+    counted)."""
+    if len(records) != gpus:
+        return f"{len(records)} worker records, {gpus} expected"
+    for record in sorted(records, key=lambda record: record.get("rank", 0)):
+        calls, taken = record.get("used") or {}, record.get("token_ranks") or {}
+        if not record.get("greedy") or not calls.get(used) or set(calls) != {used} or taken.get("other"):
+            return (f"worker {record.get('rank')}: greedy={record.get('greedy')}, engine calls {calls}, "
+                    f"token ranks {taken}")
+    return None
 
 
 # ----------------------------------------------------------------------------- what the validation decodes with

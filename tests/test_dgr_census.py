@@ -56,6 +56,24 @@ class Contract(unittest.TestCase):
         self.assertEqual(script.contexts[1], [prompt + result["segments"][0][1] + result["segments"][1][1]])
         self.assertEqual(result["response_tokens"], sum(len(ids) for _, ids in result["segments"]))
 
+    def test_evaluation_row(self):
+        """Section 2 of protocol v1.2: a greedy trajectory as the validation recorder of the official path writes a
+        question."""
+        result, _, codec = play(["<think>a</think><search> q one </search>", "<answer> Paris </answer>"],
+                                pools={"q one": {2: '"Paris"\ncity'}})
+        row = dc.evaluation_row(result, 7, 3, codec)
+        self.assertEqual(row, {"pos": 7, "source": "nq", "index": 3, "score": 1.0, "em": 1, "answer": "Paris",
+                               "searches": 1, "response_tokens": result["response_tokens"]})
+        self.assertIsInstance(row["score"], float)
+        self.assertEqual(dc.evaluation_row(result, 7, None, codec)["index"], 0)  # as verl's dataset numbers it
+        wrong, _, codec = play(["<search> a </search>", "<search> b </search>", "<answer> " + "x" * 300 + " </answer>"])
+        row = dc.evaluation_row(wrong, 0, 0, codec)
+        self.assertEqual((row["em"], row["score"], row["searches"], len(row["answer"])), (0, 0.0, 2, 200))
+        silent, _, codec = play(["<search> a </search>"] * 5 + ["no tags"])
+        row = dc.evaluation_row(silent, 0, 0, codec)
+        # the official recorder counts the tags of the text; the query of the last generation is never sent
+        self.assertEqual((row["em"], row["answer"], row["searches"], silent["searches"]), (0, None, 5, 4))
+
     def test_text_after_the_first_search_tag_is_dropped(self):
         result, _, codec = play(["<search>q</search> <answer>Paris</answer>", "<answer>Rome</answer>"])
         self.assertEqual(codec.decode(result["segments"][0][1]), "<search>q</search>")

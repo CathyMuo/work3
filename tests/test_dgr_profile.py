@@ -1,6 +1,7 @@
-"""Protocol v1.1: the template check of section 1.2, the start gate, and the equivalent evaluation profile of
-section 2 (work3.dgr_lanes and its orchestration in work3.dgr_run). The trainer is a stand-in program, started, watched
-and stopped as real processes; tests/dgr_stub_trainer.py says what it leaves behind."""
+"""Protocol v1.1 and v1.2: the template check of section 1.2, the start gate, and the equivalent evaluation profile
+of section 2 for the official greedy path (work3.dgr_lanes and its orchestration in work3.dgr_run). The trainer is a
+stand-in program, started, watched and stopped as real processes; tests/dgr_stub_trainer.py says what it leaves
+behind."""
 
 import contextlib
 import io
@@ -82,6 +83,24 @@ class Lanes(unittest.TestCase):
         merged = dgr_lanes.merge_workers(records)
         self.assertEqual((merged["ranks"], merged["calls"], merged["peak_mib"], merged["headroom_mib"]),
                          (3, {"generate": 9}, {"generate": 102, "update": 7}, {"generate": 898}))
+        self.assertEqual((merged["used"], merged["token_ranks"], merged["greedy"]), ({}, {}, None))
+        for record in records:
+            record.update(greedy=True, used={"0|1": 4}, token_ranks={"first": 10, "other": 0, "unknown": 1})
+        merged = dgr_lanes.merge_workers(records)
+        self.assertEqual((merged["used"], merged["token_ranks"], merged["greedy"]),
+                         ({"0|1": 12}, {"first": 30, "other": 0, "unknown": 3}, True))
+
+    def test_greedy_records(self):
+        """Section 2 (v1.2): what the GPU workers of an evaluation by the official greedy path must show."""
+        good = [{"rank": rank, "greedy": True, "used": {"0|1": 5},
+                 "token_ranks": {"first": 90, "other": 0, "unknown": 2}} for rank in range(4)]
+        self.assertIsNone(dgr_lanes.greedy_problem(good, 4))
+        self.assertIsNone(dgr_lanes.greedy_problem([dict(record, token_ranks=None) for record in good], 4))
+        self.assertRegex(dgr_lanes.greedy_problem(good[:3], 4), "3 worker records, 4 expected")
+        for change in ({"greedy": False}, {"used": {}}, {"used": {"0|1": 4, "1|0.95": 1}}, {"used": {"1|0.95": 5}},
+                       {"token_ranks": {"first": 90, "other": 1, "unknown": 0}}):
+            records = good[:2] + [dict(good[2], **change)] + good[3:]
+            self.assertRegex(dgr_lanes.greedy_problem(records, 4), "worker 2: ")
 
     def test_sampling_parameters_and_repeats(self):
         line = "(WorkerDict pid=7) kwargs: {'n': 1, 'max_tokens': 500, 'temperature': 1.0, 'top_p': 0.95}\n"
@@ -239,12 +258,18 @@ class Base(unittest.TestCase):
     def done(self, name):
         return dr.read_json(self.out / "runs" / name / "run_done.json")
 
-    def official(self, name="eval-init-b256", model="INIT"):
-        settings = dr.run_settings(self.config, name, "eval", f"/models/{model}", self.config.test_files, 256)
+    def official(self, name=dr.R0_RUNS["verl"], model="INIT"):
+        """The single-process evaluation by the official greedy path."""
+        settings = dr.run_settings(self.config, name, "eval", f"/models/{model}", self.config.test_files, 256,
+                                   greedy=True)
         dr.launch(self.config, settings)
         return settings
 
+    def choose_tool(self, tool="verl"):
+        dr.write_json(self.out / dr.TOOL_FILE, {"decided": True, "tool": tool, "r0_run": dr.R0_RUNS[tool]})
+
     def accept(self, profile):
+        self.choose_tool()
         dr.write_json(self.out / dr.PROFILE_FILE, {"candidates": PROFILES, "decided": True, "accepted": profile,
                                                    "verified": [profile] if profile else [], "probes": [],
                                                    "checks": [], "fallbacks": []})
@@ -272,6 +297,9 @@ class Pool(Base):
         self.assertEqual((started["fast"]["level"], started["fast"]["blocks"],
                           started["engineering"]["gpu_memory_utilization"]), ("resident", BLOCKS, 0.9))
         self.assertNotIn("profile", started)
+        self.assertIs(started["greedy"], True)
+        self.assertEqual((done["timing"]["workers"]["used"], done["timing"]["workers"]["token_ranks"]["other"]),
+                         ({"0|1": 12}, 0))
         self.assertEqual((started["val_batch_size"], started["val_files"]), (256, self.config.test_files))
 
     def test_free_lanes_take_later_evaluations(self):
@@ -285,10 +313,11 @@ class Pool(Base):
     def test_processes_that_cannot_be_used(self):
         self.behave({"crash": {"act": "crash"}, "preempt": {"act": "preempt"}, "small": {"act": "small_cache"},
                      "few": {"act": "few_workers"}, "two": {"act": "two_validations"}, "stall": {"act": "stall"},
-                     "hang": {"act": "hang"}})
+                     "hang": {"act": "hang"}, "sampled": {"act": "sampled"}, "second": {"act": "not_first"}})
         reasons = {"crash": "exit code 3.*out of memory", "preempt": "preempted", "small": "cache of 100 blocks",
                    "few": "3 worker records", "two": "2 validation calls", "stall": "nothing written",
-                   "hang": "not ready"}
+                   "hang": "not ready", "sampled": "not a greedy evaluation.*engine calls {'1|0.95': 3}",
+                   "second": "not a greedy evaluation.*'other': 4"}
         for name, reason in reasons.items():
             self.config.lane_failures = 0
             self.config.lane_ready_seconds = 0.8 * SLOW if name == "hang" else 60.0
@@ -410,6 +439,39 @@ class Evaluations(Base):
         self.run_some(["a", "b", "c"])  # everything is reused
         self.assertEqual(len(self.timeline()), started)
 
+    def test_the_tool_must_be_chosen(self):
+        with self.assertRaisesRegex(dr.Stop, "no evaluation tool is chosen yet"):
+            self.run_some(["a"])
+        self.assertEqual(self.timeline(), [])
+        self.run_some(["a"], tool="verl")  # G0-R itself names the tool while it is choosing
+        self.assertEqual(self.timeline(), ["a"])
+
+    def test_the_single_process_is_greedy_too(self):
+        self.choose_tool()
+        self.run_some(["a"])
+        done = self.done("a")
+        self.assertEqual((self.level("a"), done["settings"]["greedy"], done["timing"]["workers"]["used"]),
+                         ("official", True, {"0|1": 12}))
+        self.behave({"b": {"act": "sampled"}, "c": {"act": "not_first"}, "d": {"act": "few_workers"}})
+        for name, reason in (("b", "engine calls {'1|0.95': 3}"), ("c", "'other': 4"), ("d", "3 worker records")):
+            with self.assertRaisesRegex(dr.Stop, f"{name}: the evaluation did not decode greedily.*{reason}"):
+                self.run_some([name])
+            with self.assertRaisesRegex(dr.Stop, "did not decode greedily"):  # a finished one is checked again
+                self.run_some([name])
+        self.assertEqual(self.timeline().count("b"), 1)
+
+    def test_a_sampled_evaluation_is_not_a_greedy_one(self):
+        """P0, the official validation as released, and a greedy evaluation of the same name do not replace each
+        other."""
+        self.choose_tool()
+        sampled = dr.run_settings(self.config, "a", "eval", "/m/a", self.config.test_files, 256)
+        dr.launch(self.config, sampled)
+        self.assertFalse((self.out / "runs" / "a" / "worker_0.json").exists())
+        self.assertEqual(dr.unfinished(self.config, [("a", "/m/a")]), [("a", "/m/a")])
+        self.run_some(["a"])
+        self.assertEqual(self.timeline(), ["a", "a"])
+        self.assertEqual(len(list((self.out / "runs").glob("a.failed-*"))), 1)  # the sampled one is set aside
+
     def test_where_the_profile_is_not_used(self):
         self.accept(TWO)
         self.run_some(["a"], equivalent=False)
@@ -437,6 +499,32 @@ class Evaluations(Base):
         self.assertIn("KeyError", dr.profile_state(self.out)["fallbacks"][0]["reason"])
 
 
+class SmokeEvaluation(Base):
+    """The selftest's evaluation by the official greedy path (section 2, v1.2)."""
+
+    def setUp(self):
+        super().setUp()
+        self.smoke = dict(self.test)  # the stand-in trainer answers its 600 questions whatever the file
+
+    def test_greedy_single_process(self):
+        summary = dr.stage_smoke(self.config, self.out, self.smoke)
+        self.assertEqual((summary["verdict"], summary["run"], summary["rows"]), ("PASS", "smoke-init-greedy", 600))
+        self.assertEqual((summary["decoding"]["used"], summary["decoding"]["token_ranks"]),
+                         ({"0|1": 12}, {"first": 3600, "other": 0, "unknown": 0}))
+        started = dr.read_json(self.out / "runs" / "smoke-init-greedy" / "settings.json")
+        self.assertEqual((started["greedy"], started["val_batch_size"], "fast" in started), (True, 256, False))
+        self.assertTrue(started["val_files"].endswith("panels/smoke.parquet"))
+        self.assertEqual(dr.read_json(self.out / "smoke.json"), summary)
+
+    def test_an_evaluation_that_sampled_stops(self):
+        for act, reason in (("sampled", "engine calls {'1|0.95': 3}"), ("not_first", "'other': 4")):
+            self.behave({"smoke": {"act": act}})
+            with self.assertRaisesRegex(dr.Stop, f"smoke-init-greedy: the evaluation did not decode greedily.*{reason}"):
+                dr.stage_smoke(self.config, self.out, self.smoke)
+            self.assertFalse((self.out / "smoke.json").exists())
+            dr.set_aside(self.out / "runs" / "smoke-init-greedy")
+
+
 class Choice(Base):
     """stage_profile: probes on the prefix, then INIT on the whole test set."""
     RATES = {"probe-resident1": {"seconds": 20.0}, "probe-resident2": {"seconds": 24.0},
@@ -453,12 +541,14 @@ class Choice(Base):
         self.assertEqual((state["accepted"], state["decided"], state["verified"]), (THREE, True, [THREE]))
         self.assertEqual([(probe["profile"], probe["rate"]) for probe in state["probes"]],
                          [(ONE, 12.8), (TWO, round(512 / 24, 4)), (THREE, 25.6)])
-        self.assertEqual(self.timeline(), ["eval-init-b256", "probe-resident1-1", "probe-resident2-1",
+        self.assertEqual(self.timeline(), ["eval-init-verl", "probe-resident1-1", "probe-resident2-1",
                                            "probe-resident2-2", "probe-resident3-1", "probe-resident3-2",
                                            "probe-resident3-3", "eval-init-resident3", "eval-ref1", "eval-ref2"])
         self.assertEqual(state["checks"][0]["check"]["rows"], stub.ROWS)
         self.assertEqual(state["reference_cache"], {"blocks": 60000, "blocks_needed": 18496})
         dr.stage_profile(self.config, self.out, self.test, self.settings)  # decided once
+        self.assertEqual(state["reference_run"], "eval-init-verl")
+        self.choose_tool()
         with mock.patch.object(dr, "launch", mock.Mock(side_effect=AssertionError)):  # the fillers count
             dr.evaluations(self.config, [("eval-ref1", "/models/REF1"), ("eval-ref2", "/models/REF2")], 256,
                            self.test, self.panels, ("ALL", "S"))
@@ -520,12 +610,20 @@ class Choice(Base):
         with self.assertRaisesRegex(dgr_lanes.Failure, "first rows"):
             dr.prefix_file(self.config, self.out, reference)
 
+    def test_a_profile_checked_against_another_evaluation_does_not_count(self):
+        state = self.choose()
+        self.assertEqual(state["verified"], [THREE])
+        other = self.official("eval-init-other")
+        with mock.patch.object(dr, "prefix_file", side_effect=dgr_lanes.Failure("stop here")):
+            state = dr.stage_profile(self.config, self.out, self.test, other)
+        self.assertEqual((state["verified"], state["accepted"], state["decided"]), ([], None, False))
+
     def test_decoding_facts(self):
         self.official()
         dr.write_json(self.out / "panels" / "repeats.json", [[0, 3], [5, 10]])
-        facts = dr.decoding_facts(self.config, self.out, "eval-init-b256", self.test)
+        facts = dr.decoding_facts(self.config, self.out, "eval-init-verl", self.test)
         self.assertEqual((facts["pairs"], facts["same_response_pct"], facts["same_answer_pct"], facts["run"]),
-                         (2, 0.0, 50.0, "eval-init-b256"))
+                         (2, 0.0, 50.0, "eval-init-verl"))
 
 
 class Reported(unittest.TestCase):
@@ -688,12 +786,13 @@ class Arguments(unittest.TestCase):
     def test_code_files_and_protocol(self):
         for name in ("work3/dgr_lanes.py", "work3/dgr_fast.py"):
             self.assertIn(name, dr.CODE_FILES)
-        self.assertEqual((dr.PROTOCOL, dr.PROTOCOL_VERSION), ("research/protocols/dgr_p1_v1_1.md", "DGR-P1-v1.1"))
+        self.assertEqual((dr.PROTOCOL, dr.PROTOCOL_VERSION), ("research/protocols/dgr_p1_v1_2.md", "DGR-P1-v1.2"))
         self.assertEqual(dr.protocol_digest(), dr.PROTOCOL_SHA256)
-        v1 = (dr.REPO / "research/protocols/dgr_p1_v1.md").read_bytes()  # the frozen v1 text stays as it was
         import hashlib
-        self.assertEqual(hashlib.sha256(v1).hexdigest(),
-                         "3b1cd0b6667075737539f7d95e81aa02826a164970ddbb0410ec1bcc4f1509b9")
+        for name, digest in (  # the frozen texts of the earlier versions stay as they were
+                ("dgr_p1_v1.md", "3b1cd0b6667075737539f7d95e81aa02826a164970ddbb0410ec1bcc4f1509b9"),
+                ("dgr_p1_v1_1.md", "2a917a455dc64c55d2d061763899001f6ed1865bf9bc048a2e4cb10751c8f240")):
+            self.assertEqual(hashlib.sha256((dr.REPO / "research/protocols" / name).read_bytes()).hexdigest(), digest)
         text = (dr.REPO / dr.PROTOCOL).read_text(encoding="utf-8")
         for row in dgr_stats.PUBLISHED_ROWS.values():  # the numbers of section 2 are the ones the code compares with
             cells = " | ".join(f"{row['rates'][source]:.1f}" for source in dgr_stats.SOURCES7)

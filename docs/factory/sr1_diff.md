@@ -1,6 +1,6 @@
 # 厂内运行：Search-R1 本地差异只读导出（`sr1_diff`）
 
-DGR 第一批（协议 [`DGR-P1-v1.1`](../../research/protocols/dgr_p1_v1_1.md)）的训练与评测都在 Search-R1 自带的 verl 0.1 里进程内挂钩。家服参照的是上游提交 `598e61bd`；厂内仓库 `/root/develop/workspace/Search-R1-main` 的提交号不同（`da4ad7cb`），有 1 个已改动的受控文件，保活训练则从 `/root/sr1_overlay` 运行。协议第十一节要求实现前取回这两处差异，确认它们不改动协议引用的官方默认值。本步只做这件事。
+DGR 第一批（协议 [`DGR-P1-v1.2`](../../research/protocols/dgr_p1_v1_2.md)）的训练与评测都在 Search-R1 自带的 verl 0.1 里进程内挂钩。家服参照的是上游提交 `598e61bd`；厂内仓库 `/root/develop/workspace/Search-R1-main` 的提交号不同（`da4ad7cb`），有 1 个已改动的受控文件，保活训练则从 `/root/sr1_overlay` 运行。协议第十一节要求实现前取回这两处差异，确认它们不改动协议引用的官方默认值。本步只做这件事。
 
 - **只用 CPU，不联网，不占显卡。保活训练照常，不用停。**
 - **只读。** 不启动、不停止任何进程，不改动两处目录里的任何文件。

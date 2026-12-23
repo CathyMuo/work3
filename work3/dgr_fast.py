@@ -1,5 +1,15 @@
-"""Worker-side removal of repeated work for the DGR runs on the Search-R1 trainer (verl 0.1), an engineering parameter
-(protocol research/protocols/dgr_p1_v1_1.md, sections 2 and 3.1).
+"""Worker-side changes for the DGR runs on the Search-R1 trainer (verl 0.1): greedy decoding for evaluations and the
+removal of repeated work, an engineering parameter (protocol research/protocols/dgr_p1_v1_2.md, sections 2 and 3.1).
+
+Greedy evaluations (settings["greedy"], section 2). The official validation writes do_sample=False and
+recompute_log_prob=False into the batch's meta_info, but the agent loop builds a new batch for every turn without the
+meta_info, so the workers sample (temperature 1.0, top_p 0.95) and recompute log-probabilities nobody reads. With
+"greedy" this module writes the two switches where the worker reads them, and nothing else changes. The engine is
+watched on both sides: a greedy evaluation ends with an error when its engine would receive anything but temperature
+0 and top_p 1, and when a token comes back that was not the most probable one (verl asks the engine for the
+log-probability of every token it takes and of the most probable one, and the engine reports the rank of the token
+it took; where it reports no rank the two log-probabilities are compared). Every generation of such a
+process is greedy, so the engine's parameter object never changes between sampling and greedy decoding.
 
 The agent loop calls generate_sequences of every GPU worker once per turn, up to five times per batch. Each call of
 the official code moves the actor's weights to the GPU and back, gathers them and copies them into the engine again
@@ -16,10 +26,14 @@ Levels (settings["fast"]["level"]):
 settings["fast"]["blocks"] fixes the number of cache blocks, so that processes which share the GPUs do not size their
 caches by whatever memory happens to be free.
 
+Without a "fast" entry a greedy evaluation runs at the level "official": only generate_sequences is replaced.
+
 verl imports this module inside every GPU worker (actor_rollout_ref.model.external_lib) at the start of init_model;
-importing it patches the classes of that process when the settings ask for it. The official evaluation never sets
+importing it patches the classes of that process when the settings ask for it. A run with neither entry never sets
 external_lib. Every worker keeps <run_dir>/worker_<rank>.json up to date: seconds and calls per phase, memory peaks,
-and the sampling parameters the engine really used. Standard library only at import time; Python 3.9 compatible.
+the configured sampling parameters, per call the ones the engine really received ("used"), and the ranks of the
+tokens it took ("token_ranks").
+Standard library only at import time; Python 3.9 compatible.
 """
 
 import json
@@ -28,6 +42,9 @@ import time
 
 SETTINGS_ENV = "DGR_SETTINGS"
 LEVELS = ("resident", "light")
+PLAIN = "official"  # no "fast" entry: nothing but what a greedy evaluation needs
+GREEDY_USED = "0|1"  # temperature and top_p of greedy decoding, as used_key() writes them
+WATCHED = "_dgr_watched_by"
 HELD = ("free_cache_engine", "offload_model_weights")  # what the engine does after every call of the official code
 MARK_FROM_UPDATE = 3  # the first update runs at learning rate 0 (warmup), the next ones must change the weights
 
@@ -36,9 +53,14 @@ class Fast:
     """The state of one worker process and the replacements of the patched methods."""
 
     def __init__(self, settings, torch, rank=0, clock=time.time):
-        fast = settings["fast"]
-        if fast["level"] not in LEVELS:
+        fast = settings.get("fast") or {"level": PLAIN}
+        if fast["level"] not in LEVELS and not (fast["level"] == PLAIN and not settings.get("fast")):
             raise ValueError(f"level {fast['level']!r} is not one of {LEVELS}")
+        self.greedy = bool(settings.get("greedy"))
+        if self.greedy and settings["mode"] != "eval":
+            raise ValueError("greedy decoding is for evaluations; training samples")
+        if fast["level"] == PLAIN and not self.greedy:
+            raise ValueError("nothing to do: neither a \"fast\" entry nor \"greedy\"")
         self.torch, self.clock = torch, clock
         self.level, self.resident = fast["level"], fast["level"] == "resident"
         self.blocks = fast.get("blocks")
@@ -48,7 +70,8 @@ class Fast:
         self.updates, self.mark, self.marked_update = 0, None, None
         self.record = {"rank": rank, "level": self.level, "blocks": self.blocks, "calls": {}, "seconds": {},
                        "peak_mib": {}, "headroom_mib": {}, "syncs": 0, "syncs_skipped": 0, "marks": 0,
-                       "do_sample_received": {}, "sampling": None}
+                       "do_sample_received": {}, "sampling": None, "greedy": self.greedy, "used": {},
+                       "token_ranks": {"first": 0, "other": 0, "unknown": 0}}
 
     # ------------------------------------------------------------------ records
 
@@ -132,9 +155,63 @@ class Fast:
         self.add("engine", self.clock() - self.entered)
         return original(manager, *details)
 
+    def watch(self, engine):
+        """Count the decoding parameters of every call as the engine receives them (verl changes them for one call
+        and puts the configured ones back) and the ranks of the tokens it returns. A greedy evaluation that would not
+        decode greedily, or did not, ends here."""
+        if getattr(engine, WATCHED, None) is self:
+            return
+        original, finish = engine.generate, getattr(engine, "_post_process_outputs", None)
+
+        def generate(*args, **kwargs):
+            key = used_key(kwargs.get("sampling_params"))
+            self.record["used"][key] = self.record["used"].get(key, 0) + 1
+            if self.greedy and key != GREEDY_USED:
+                self.write()
+                raise RuntimeError(f"a greedy evaluation would decode with temperature|top_p = {key}")
+            return original(*args, **kwargs)
+
+        def post_process(request_outputs):
+            self.count_ranks(request_outputs)
+            return finish(request_outputs)
+
+        engine.generate = generate
+        if finish is not None:  # verl's wrapper turns the engine's outputs into tensors there
+            engine._post_process_outputs = post_process
+        setattr(engine, WATCHED, self)
+
+    def count_ranks(self, request_outputs):
+        """Greedy decoding takes the most probable token at every position, and the engine gives the rank of each
+        token it took (rank 1: no token was more probable). Counted over the outputs of one call: tokens of rank 1,
+        of another rank, and without a reported rank. Counting is a record and never ends a generation by itself;
+        a token of another rank in a greedy evaluation does."""
+        counts = {"first": 0, "other": 0, "unknown": 0}
+        compared = bool((self.record.get("sampling") or {}).get("logprobs"))  # the most probable token is returned
+        try:
+            for request in request_outputs:
+                for output in request.outputs:
+                    entries = output.logprobs
+                    if entries is None:
+                        counts["unknown"] += len(output.token_ids)
+                        continue
+                    for entry, token in zip(entries, output.token_ids):
+                        counts[taken_rank(entry, token, compared)] += 1
+        except Exception as error:
+            self.record["token_ranks_error"] = f"{type(error).__name__}: {error}"[:200]
+            return
+        for key, count in counts.items():
+            self.record["token_ranks"][key] += count
+        if self.greedy and counts["other"]:
+            self.write()
+            raise RuntimeError(f"a greedy evaluation took {counts['other']} tokens that were not the most probable "
+                               "ones")
+
     def generate(self, original, worker, prompts):
         received = str(prompts.meta_info.get("do_sample", "absent"))
         self.record["do_sample_received"][received] = self.record["do_sample_received"].get(received, 0) + 1
+        if self.greedy:  # what the official validation asks for; the agent loop drops it on the way
+            prompts.meta_info["do_sample"] = False
+        self.watch(worker.rollout.inference_engine)
         if self.record["sampling"] is None:
             params = worker.rollout.sampling_params
             self.record["sampling"] = {name: getattr(params, name, None)
@@ -174,6 +251,28 @@ def _nothing():
     return None
 
 
+def taken_rank(entry, token, compared):
+    """"first": no token was more probable than the one taken; "other": one was; "unknown": the engine does not say.
+    `entry` holds what the engine returned for one position, {token id: log-probability and rank}. Without a rank
+    the log-probabilities decide when the request asked for those of the most probable tokens (`compared`; verl asks
+    for one): the entry then holds the most probable token beside the one taken."""
+    taken = entry.get(token)
+    rank = getattr(taken, "rank", None)
+    if rank is not None:
+        return "first" if rank == 1 else "other"
+    own = getattr(taken, "logprob", None)
+    if own is None or not compared:
+        return "unknown"
+    return "other" if any(getattr(other, "logprob", own) > own for other in entry.values()) else "first"
+
+
+def used_key(params):
+    """"temperature|top_p" of the sampling parameters an engine call received ("absent" without them)."""
+    if params is None:
+        return "absent"
+    return "|".join(format(float(getattr(params, name)), "g") for name in ("temperature", "top_p"))
+
+
 def weight_mark(engine, torch):
     """The sum of the bit patterns of one weight matrix of the engine's first layer."""
     model = engine.llm_engine.model_executor.worker.model_runner.model
@@ -196,6 +295,8 @@ def patch(fast, worker_class, manager_class, executor_class):
         setattr(owner, name, method)
 
     replace(worker_class, "generate_sequences", fast.generate)
+    if fast.level == PLAIN:
+        return fast
     replace(worker_class, "compute_log_prob", fast.released, "log_prob")
     replace(worker_class, "compute_ref_log_prob", fast.released, "ref")
     replace(worker_class, "update_actor", fast.released, "update")
@@ -213,7 +314,7 @@ def install_from_env(environ=os.environ):
         return None
     with open(path, encoding="utf-8") as stream:
         settings = json.load(stream)
-    if not settings.get("fast"):
+    if not settings.get("fast") and not settings.get("greedy"):
         return None
     import torch
     from verl.third_party.vllm.vllm_v_0_6_3.spmd_gpu_executor import SPMDGPUExecutor
@@ -222,7 +323,8 @@ def install_from_env(environ=os.environ):
 
     fast = Fast(settings, torch, rank=int(environ.get("RANK", "0")))
     patch(fast, ActorRolloutRefWorker, FSDPVLLMShardingManager, SPMDGPUExecutor)
-    print(f"[dgr_fast] rank={fast.record['rank']} level={fast.level} blocks={fast.blocks}", flush=True)
+    print(f"[dgr_fast] rank={fast.record['rank']} level={fast.level} blocks={fast.blocks} greedy={fast.greedy}",
+          flush=True)
     return fast
 
 

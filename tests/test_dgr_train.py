@@ -91,6 +91,15 @@ class Compose(unittest.TestCase):
         fast = dict(BASE, fast={"level": "resident", "blocks": None, "search_lock": None})
         self.assertEqual(dt.compose(fast), dt.compose(BASE) + ["actor_rollout_ref.model.external_lib=work3.dgr_fast"])
 
+    def test_greedy_evaluation(self):
+        """Section 2 of protocol v1.2: the same import for an evaluation by the official greedy path, and nothing
+        else; the official validation as released imports nothing."""
+        library = ["actor_rollout_ref.model.external_lib=work3.dgr_fast"]
+        self.assertEqual(dt.compose(dict(BASE, greedy=True)), dt.compose(BASE) + library)
+        both = dict(BASE, greedy=True, fast={"level": "resident", "blocks": None, "search_lock": None})
+        self.assertEqual(dt.compose(both), dt.compose(BASE) + library)
+        self.assertFalse([item for item in dt.compose(BASE) if "external_lib" in item])
+
     def test_validation_decoding(self):
         """The turn's batch as Search-R1's agent loop builds it carries no meta_info, so do_sample=False is lost."""
         turn = """rollings_active = DataProto.from_dict({

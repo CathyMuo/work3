@@ -1,5 +1,6 @@
-"""G0-C, the census of all-wrong groups and the upper bounds (protocol research/protocols/dgr_p1_v1_1.md, section 4) and
-the self-teacher premises of F1 (7.2): everything that needs neither a GPU nor the tokenizer library.
+"""G0-C, the census of all-wrong groups and the upper bounds (protocol research/protocols/dgr_p1_v1_2.md, section 4) and
+the self-teacher premises of F1 (7.2): everything that needs neither a GPU nor the tokenizer library. The same
+episodes, decoded greedily, are one of the two evaluations of section 2 (evaluation_row).
 
 - the interaction contract of 1.2, turn by turn as Search-R1's generation.py applies it (Episode, run_episodes);
 - the evidence of a trajectory: which of the 50 stored passages of a query hold a gold answer, and which of the
@@ -42,6 +43,7 @@ ANSWER = re.compile(r"<answer>(.*?)</answer>", re.DOTALL)
 ARTICLES = re.compile(r"\b(a|an|the)\b")
 PUNCTUATION = str.maketrans("", "", string.punctuation)
 OPEN, HINT_NONE = "<answer>", "Hint: none."
+SEARCH_OPEN, ANSWER_CHARS = "<search>", 200  # as the validation recorder of work3.dgr_verl counts and cuts
 
 
 class CensusError(ValueError):
@@ -222,6 +224,19 @@ def finish_record(item, sample, prompt_text, segments, kinds, queries, codec, **
                 em=0 if official is None else em_check(official, item["golds"]), official=official,
                 answer=span["answer"] if span else None, segments=segments, kinds=kinds, queries=queries,
                 searches=len(queries), response_tokens=sum(len(ids) for _, ids in segments))
+
+
+def evaluation_row(record, position, index, codec):
+    """One greedy trajectory as the validation recorder of work3.dgr_verl writes a question (section 2, v1.2): the
+    last answer pair of the response text, the <search> tags in it and its length in tokens. EM is the official
+    score of prompt plus response, as in the trajectory record. A question without an index has index 0, as in
+    verl's dataset."""
+    text = codec.decode_raw([token for _, ids in record["segments"] for token in ids])
+    answers = ANSWER.findall(text)
+    return {"pos": int(position), "source": record["source"], "index": 0 if index is None else int(index),
+            "score": float(record["em"]),
+            "em": int(record["em"]), "answer": answers[-1].strip()[:ANSWER_CHARS] if answers else None,
+            "searches": text.count(SEARCH_OPEN), "response_tokens": record["response_tokens"]}
 
 
 def run_episodes(episodes, generate, search):
@@ -459,7 +474,8 @@ def base_rates(groups, greedy=None, variant="main"):
 
 def path_check(em, official_em, sources):
     """4.2: flip rate of the greedy EM against the official evaluation on the same questions and the difference of
-    the six-set equal-weight EM. em, official_em, sources: {row: value}."""
+    the six-set equal-weight EM. em, official_em, sources: {row: value}. Since v1.2 the official evaluation is the
+    official greedy path on these questions."""
     if set(em) != set(official_em) or set(em) != set(sources) or not em:
         raise CensusError("the two evaluations cover different questions")
     panel = {}

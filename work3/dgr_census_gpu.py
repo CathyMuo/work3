@@ -2,9 +2,11 @@
 
     python -m work3.dgr_census_gpu items --test T --train R --panels DIR --out DIR       the questions (pyarrow)
     python -m work3.dgr_census_gpu parquet --items ITEMS --out DIR                       inputs of the verl route
+    python -m work3.dgr_census_gpu testset --test T --out FILE                           every test question
     python -m work3.dgr_census_gpu worker --plan PLAN --rank N                           one process of one phase
 
-Phases of a plan: "sample" (one vLLM engine per GPU plays the episodes), "replay" (CPU: trajectories rebuilt from the
+Phases of a plan: "sample" (one vLLM engine per GPU plays the episodes), "evaluate" (the same, greedy, kept as one
+validation record per question: an evaluation of section 2, v1.2), "replay" (CPU: trajectories rebuilt from the
 responses a verl run recorded, their queries searched again) and "score" (the policy in fp32 on each GPU). A plan is
 cut into chunks; a worker claims a chunk, writes it atomically with a checksum, and a finished chunk is kept, so the
 same command resumes. The engine arguments are those of verl's rollout (bfloat16, eager, no prefix cache, length limit
@@ -69,6 +71,21 @@ def write_items(test_path, train_path, panels, out_dir):
     write_chunk(Path(out_dir) / "items.jsonl", found["ssub"] + found["trainp"])
     write_chunk(Path(out_dir) / "smoke.jsonl", found["smoke"] + found["trainp"][:SMOKE_TRAINP])
     return {panel: len(items) for panel, items in found.items()}
+
+
+def write_test_items(test_path, out_path, panel="test"):
+    """Every row of the test set in file order (row = position), for the evaluations by this module. index as
+    work3.dgr_panels.read_parquet_rows reads it, so that the records reproduce the order digest of the panels."""
+    import pyarrow.parquet as pq
+
+    table = pq.read_table(test_path, columns=["data_source", "prompt", "reward_model", "extra_info"])
+    items = []
+    for row, value in enumerate(table.to_pylist()):
+        index = (value["extra_info"] or {}).get("index", 0)
+        items.append(make_item(panel, row, value["data_source"], value["prompt"],
+                               value["reward_model"]["ground_truth"], None if index is None else int(index)))
+    write_chunk(Path(out_path), items)
+    return {"items": len(items)}
 
 
 def load_items(path):
@@ -260,6 +277,23 @@ def sample_phase(plan):
     return work
 
 
+def evaluate_phase(plan):
+    """An evaluation by this module (section 2, v1.2): greedy episodes, one validation record per question, whose
+    position is that of the question in the plan's items."""
+    items, codec = load_items(plan["items"]), Codec.load(plan["model"])
+    search = Retriever(plan["retriever_url"], plan["lock"])
+    engine = Engine(plan["model"], plan["engine"])
+
+    def work(chunk):
+        if any(sample != census.GREEDY for _, sample in chunk["jobs"]):
+            raise census.CensusError("an evaluation decodes greedily")
+        episodes = [census.Episode(items[position], sample, codec) for position, sample in chunk["jobs"]]
+        records = census.run_episodes(episodes, engine, search)
+        return [census.evaluation_row(record, position, items[position]["index"], codec)
+                for (position, _), record in zip(chunk["jobs"], records)]
+    return work
+
+
 # ----------------------------------------------------------------------------- the verl route: replay
 
 def recorded_responses(path, key):
@@ -381,7 +415,7 @@ def score_phase(plan):
 
 # ----------------------------------------------------------------------------- one worker process
 
-PHASES = {"sample": sample_phase, "replay": replay_phase, "score": score_phase}
+PHASES = {"sample": sample_phase, "evaluate": evaluate_phase, "replay": replay_phase, "score": score_phase}
 
 
 def worker(plan_path, rank, phases=PHASES, sleep=time.sleep):
@@ -408,7 +442,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="work3.dgr_census_gpu", description=__doc__.split("\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
     for name, options in (("items", ("--test", "--train", "--panels", "--out")), ("parquet", ("--items", "--out")),
-                          ("worker", ("--plan",))):
+                          ("testset", ("--test", "--out")), ("worker", ("--plan",))):
         command = commands.add_parser(name)
         for option in options:
             command.add_argument(option, required=True)
@@ -420,6 +454,9 @@ def main(argv=None):
         return 0
     if args.command == "parquet":
         print(json.dumps(write_parquet(args.items, args.out)))
+        return 0
+    if args.command == "testset":
+        print(json.dumps(write_test_items(args.test, args.out)))
         return 0
     try:
         code = worker(args.plan, args.rank)

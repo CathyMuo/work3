@@ -186,6 +186,56 @@ class EngineCalls(unittest.TestCase):
         self.assertEqual(seen["prompts"][0], {"prompt_token_ids": episodes[0].context})
 
 
+class Evaluate(unittest.TestCase):
+    """Section 2 of protocol v1.2: the evaluation phase of the workers."""
+
+    def phase(self, scratch, turns):
+        items = [item(row=row, source=("nq", "popqa")[row % 2]) for row in range(4)]
+        write_chunk(Path(scratch) / "items.jsonl", items)
+        codec = FakeCodec()
+        seen = {}
+
+        class Engine:
+            def __init__(self, model, options):
+                seen["engine"] = (model, options)
+
+            def __call__(self, episodes, turn):
+                seen.setdefault("samples", []).extend(episode.sample for episode in episodes)
+                return [codec.encode(turns[episode.item["row"]][turn]) + [EOS] for episode in episodes]
+
+        plan = {"items": str(Path(scratch) / "items.jsonl"), "model": "/m", "retriever_url": "u", "lock": "l",
+                "engine": {"max_num_seqs": 8}}
+        with mock.patch.object(gpu, "Engine", Engine), mock.patch.object(gpu.Codec, "load", lambda model: codec), \
+                mock.patch.object(gpu, "Retriever", lambda url, lock: lambda queries: [
+                    corpus(query, {2: '"T"\nParis'}) for query in queries]):
+            return gpu.PHASES["evaluate"](plan), seen
+
+    def test_rows(self):
+        turns = {0: ["<answer> Paris </answer>"], 1: ["<search> q </search>", "<answer> Rome </answer>"],
+                 3: ["<search> q </search>", "<answer> Paris </answer>"]}
+        with tempfile.TemporaryDirectory() as scratch:
+            work, seen = self.phase(scratch, turns)
+            rows = work({"name": "c", "jobs": [[3, dc.GREEDY], [0, dc.GREEDY], [1, dc.GREEDY]]})
+        self.assertEqual([(row["pos"], row["index"], row["source"], row["em"], row["answer"], row["searches"])
+                          for row in rows],
+                         [(3, 3, "popqa", 1, "Paris", 1), (0, 0, "nq", 1, "Paris", 0), (1, 1, "popqa", 0, "Rome", 1)])
+        self.assertEqual(set(rows[0]), {"pos", "source", "index", "score", "em", "answer", "searches",
+                                        "response_tokens"})
+        self.assertEqual((seen["engine"], set(seen["samples"])), (("/m", {"max_num_seqs": 8}), {dc.GREEDY}))
+
+    def test_sampled_jobs_are_refused(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            work, _ = self.phase(scratch, {})
+            with self.assertRaisesRegex(dc.CensusError, "decodes greedily"):
+                work({"name": "c", "jobs": [[0, dc.GREEDY], [1, 2]]})
+
+    def test_testset_command(self):
+        with mock.patch.object(gpu, "write_test_items", lambda test, out: {"items": (test, out)}), \
+                contextlib.redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(gpu.main(["testset", "--test", "/t.parquet", "--out", "/o.jsonl"]), 0)
+        self.assertEqual(json.loads(printed.getvalue()), {"items": ["/t.parquet", "/o.jsonl"]})
+
+
 class Batches(unittest.TestCase):
     def test_length_batches(self):
         lengths = [5, 100, 40, 40, 30, 7]

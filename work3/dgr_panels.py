@@ -1,4 +1,4 @@
-"""Question panels of the DGR first batch (protocol research/protocols/dgr_p1_v1_1.md, section 1.3), fixed by hashes
+"""Question panels of the DGR first batch (protocol research/protocols/dgr_p1_v1_2.md, section 1.3), fixed by hashes
 before any result is seen:
 
 - key of a row: SHA-256 of prefix + data_source + "\\n" + prompt[0].content (UTF-8), prefix "w3-fr-v1\\n" for the

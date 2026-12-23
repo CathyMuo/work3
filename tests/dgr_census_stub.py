@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 
 from dgr_census_fakes import EOS, StableCodec, corpus
 from work3 import dgr_census as census
@@ -52,6 +53,22 @@ def sample_phase(plan):
         [census.Episode(items[position], sample, CODEC) for position, sample in chunk["jobs"]], generate, search)
 
 
+def evaluate_phase(plan):
+    """As work3.dgr_census_gpu.evaluate_phase; CENSUS_STUB_OTHER names a run whose answers to rows 3 and 13 differ."""
+    items = gpu.load_items(plan["items"])
+    name = os.environ.get("CENSUS_STUB_OTHER")
+    other = bool(name) and f"/{name}/" in plan["chunks_dir"]
+
+    def work(chunk):
+        records = census.run_episodes([census.Episode(items[position], sample, CODEC)
+                                       for position, sample in chunk["jobs"]], generate, search)
+        rows = [census.evaluation_row(record, position, items[position]["index"], CODEC)
+                for (position, _), record in zip(chunk["jobs"], records)]
+        return [dict(row, em=1 - row["em"], score=1.0 - row["score"]) if other and row["pos"] in (3, 13) else row
+                for row in rows]
+    return work
+
+
 def replay_phase(plan):
     items, rows = gpu.load_items(plan["items"]), {}
     for path, key in ((plan["greedy"], "pos"), (plan["sampled"], "uid")):
@@ -70,6 +87,9 @@ def main():
         items = gpu.load_items(arguments["--items"])
         print(json.dumps({"steps": -(-len(items) // gpu.VERL_BATCH)}))
         return 0
+    if sys.argv[1] == "testset":  # the stand-in test file holds the questions themselves
+        gpu.write_chunk(Path(arguments["--out"]), gpu.load_items(arguments["--test"]))
+        return 0
     if os.environ.get("CENSUS_STUB_FAIL") and arguments["--rank"] == "1":
         print("engine out of memory")
         return 3
@@ -77,7 +97,8 @@ def main():
         print("loading the engine", flush=True)
         time.sleep(600)
     code = gpu.worker(arguments["--plan"], int(arguments["--rank"]),
-                      {"sample": sample_phase, "replay": replay_phase, "score": score_phase}, lambda seconds: None)
+                      {"sample": sample_phase, "evaluate": evaluate_phase, "replay": replay_phase,
+                       "score": score_phase}, lambda seconds: None)
     if os.environ.get("CENSUS_STUB_LINGER"):  # a worker that has done its chunks and does not exit
         time.sleep(600)
     return code

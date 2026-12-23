@@ -1,4 +1,4 @@
-"""F3 task-vector extrapolation and exact checkpoint comparison (protocol research/protocols/dgr_p1_v1_1.md, sections
+"""F3 task-vector extrapolation and exact checkpoint comparison (protocol research/protocols/dgr_p1_v1_2.md, sections
 5.1, 5.2 and the dry-run weight check of 4.6):
 
     python -m work3.dgr_extrap extrapolate --init DIR --base DIR --alpha A --out DIR

@@ -154,81 +154,125 @@ class G0R(unittest.TestCase):
     def tearDown(self):
         self.scratch.cleanup()
 
-    def run_g0r(self, vectors):
-        def evaluation(cfg, name, model, val_batch, test, panels, halves=("S",), equivalent=True):
-            self.calls.append((name, val_batch))
-            self.equivalent[name] = equivalent
-            em = vectors.get(name, self.em)
-            out = {"run": name, "rows": len(em), "em": em, "em_bitmap": dgr_panels.pack_bits(em)}
-            for half in halves:
-                out[half] = dgr_stats.summary(em, panels[half])
-            return out
+    def run_g0r(self, tool="sampler", p0=None, stop=None, **state):
+        """stage_g0r of protocol v1.2 with its parts replaced: P0 (the official validation as released), the choice of
+        the tool (which leaves R0 behind) and the profile search of the official greedy path."""
+        out = Path(self.scratch.name)
+        chosen = dict({"decided": True, "tool": tool, "r0_run": dr.R0_RUNS[tool]}, **state)
 
-        self.equivalent = {}
-        def decoding(cfg, out, run_name, test):
-            return {"run": run_name, "same_response_pct": 40.0}
+        def official_script(cfg, test, panels, halves):
+            self.calls.append("p0")
+            em = self.em if p0 is None else p0
+            return dict({half: dgr_stats.summary(em, panels[half]) for half in halves}, run=dr.P0_RUN, em=em)
 
-        with mock.patch.object(dr, "evaluation", evaluation), mock.patch.object(dr, "decoding_facts", decoding), \
-                mock.patch.object(dr, "require_reviewed_tree", lambda cfg: None), \
-                contextlib.redirect_stdout(io.StringIO()):
-            return dr.stage_g0r(config(self.scratch.name), Path(self.scratch.name), {}, self.panels)
+        def stage_tool(cfg, directory, test, panels):
+            self.calls.append("tool")
+            if stop:
+                dr.write_json(directory / dr.TOOL_FILE, {"decided": False, "tool": None})
+                raise dr.Stop(stop)
+            dr.write_json(directory / dr.TOOL_FILE, chosen)
+            dr.write_json(directory / "runs" / chosen["r0_run"] / "run.json", {
+                half: dgr_stats.summary(self.greedy, panels[half]) for half in ("ALL", "S")})
+            return chosen
 
-    def test_fast_batch_adopted(self):
-        out = self.run_g0r({})
-        self.assertEqual((out["val_batch"], out["r0_run"]), (1024, "eval-init-fast"))
-        self.assertEqual(out["reproduction"]["verdict"], "posthoc")  # v1.1: a record, not a verdict
+        def stage_profile(cfg, directory, test, official):
+            self.calls.append(("profile", official["run"]))
+            return {"accepted": None, "probes": [], "checks": [], "decided": True}
+
+        def decoding(cfg, directory, run_name, test):
+            return {"run": run_name, "same_response_pct": 40.0 if run_name == dr.P0_RUN else 99.0}
+
+        self.greedy = flip(self.em, range(0, 7000, 70))  # greedy decoding answers a hundred questions otherwise
+        with mock.patch.object(dr, "official_script", official_script), \
+                mock.patch.object(dr, "stage_tool", stage_tool), \
+                mock.patch.object(dr, "stage_profile", stage_profile), \
+                mock.patch.object(dr, "decoding_facts", decoding), contextlib.redirect_stdout(io.StringIO()):
+            return dr.stage_g0r(config(out), out, {}, self.panels)
+
+    def test_sampling_module_as_the_tool(self):
+        out = self.run_g0r(path={"phi": 0.01, "consistent": True}, repeat={"phi": 0.0, "ok": True})
+        self.assertEqual((out["verdict"], out["val_batch"], out["r0_run"], out["p0_run"]),
+                         ("DONE", 256, "eval-init-sampler", "eval-init-b256"))
+        self.assertEqual(self.calls, ["p0", "tool"])
+        self.assertEqual(out["reproduction"]["verdict"], "posthoc")  # P0 was read under v1: a record, not a verdict
         self.assertEqual(out["reproduction"]["rows"]["A"]["class"], "reproduced")
-        self.assertEqual([name for name, _ in self.calls], ["eval-init-b256", "eval-init-fast"])
-        self.assertNotIn("profile", out)  # equivalent profiles belong to the official batch only
+        self.assertEqual(out["p0"]["ALL"], dgr_stats.summary(self.em, self.panel))  # the comparison reads P0
+        self.assertEqual(out["r0"]["S"], dgr_stats.summary(self.greedy, self.panel))  # and never R0
+        self.assertNotEqual(out["r0"]["S"]["M7"], out["p0"]["S"]["M7"])
+        self.assertNotIn("em", out["p0"])
+        self.assertNotIn("profile", out)  # equivalent profiles belong to the official greedy path
+        self.assertEqual(out["decoding"], {"p0": {"run": "eval-init-b256", "same_response_pct": 40.0},
+                                           "r0": {"run": "eval-init-sampler", "same_response_pct": 99.0}})
+        self.assertEqual((out["tool"]["tool"], out["tool"]["path"]["consistent"]), ("sampler", True))
         self.assertIsInstance(out["references"], str)  # the reference checkpoints come last in run A
+        self.assertEqual(json.loads((Path(self.scratch.name) / "g0r.json").read_text())["verdict"], "DONE")
 
-    def test_official_batch_and_repeat(self):
-        out = self.run_g0r({"eval-init-fast": flip(self.em, range(0, 7000, 80))})  # 88 flips = 1.26%
-        self.assertEqual((out["val_batch"], out["r0_run"]), (256, "eval-init-b256"))
-        self.assertTrue(out["repeat_check"]["ok"])
-        self.assertEqual(self.calls[2], ("eval-init-b256-repeat", 256))
-        self.assertEqual(len(self.calls), 3)
+    def test_official_greedy_path_as_the_tool(self):
+        out = self.run_g0r("verl", sampler_rejected="4.2 does not hold on S-sub")
+        self.assertEqual((out["verdict"], out["r0_run"], out["val_batch"]), ("DONE", "eval-init-verl", 256))
+        self.assertEqual(self.calls, ["p0", "tool", ("profile", "eval-init-verl")])
         self.assertEqual((out["profile"]["accepted"], out["profile"]["probes"], out["profile"]["checks"]),
-                         (None, [], []))  # no candidates
-        self.assertEqual(out["decoding"], {"run": "eval-init-b256", "same_response_pct": 40.0})
-        state = json.loads((Path(self.scratch.name) / dr.PROFILE_FILE).read_text())
-        self.assertEqual((state["decided"], state["accepted"]), (True, None))
+                         (None, [], []))
+        self.assertEqual(out["tool"]["sampler_rejected"], "4.2 does not hold on S-sub")
 
     def test_reference_checkpoints(self):
-        """Section 2: one evaluation each, reported only; the 7B one never runs under an equivalent profile."""
-        def evaluations(cfg, specs, val_batch, test, panels, halves=("S",), fillers=(), equivalent=True):
-            self.calls.append((specs, val_batch, halves, equivalent))
+        """Section 2: one evaluation each by the standard tool, reported only; under the official greedy path the 7B
+        one never runs under an equivalent profile."""
+        def evaluations(cfg, specs, val_batch, test, panels, halves=("S",), fillers=(), equivalent=True, tool=None):
+            self.calls.append((specs, val_batch, halves, equivalent, tool))
             return {name: {"run": name, "rows": len(self.em), "em": self.em, "ALL": {"M7": 30.0}, "S": {"M7": 31.0}}
                     for name, _ in specs}
 
         out = Path(self.scratch.name)
+        dr.write_json(out / dr.TOOL_FILE, {"decided": True, "tool": "verl", "r0_run": "eval-init-verl"})
         with mock.patch.object(dr, "evaluations", evaluations):
             refs = dr.stage_refs(config(out), out, {}, self.panels, 256)
         self.assertEqual(self.calls, [
-            ([("eval-ref1", "/models/REF1"), ("eval-ref2", "/models/REF2")], 256, ("ALL", "S"), True),
-            ([("eval-ref3", "/models/REF3")], 256, ("ALL", "S"), False)])
-        self.assertEqual((refs["verdict"], sorted(refs["references"])), ("DONE", ["REF1", "REF2", "REF3"]))
+            ([("eval-ref1", "/models/REF1"), ("eval-ref2", "/models/REF2")], 256, ("ALL", "S"), True, None),
+            ([("eval-ref3", "/models/REF3")], 256, ("ALL", "S"), False, None)])
+        self.assertEqual((refs["verdict"], refs["tool"], sorted(refs["references"])),
+                         ("DONE", "verl", ["REF1", "REF2", "REF3"]))
         self.assertNotIn("em", refs["references"]["REF1"])
         self.assertEqual(json.loads((out / "refs.json").read_text())["verdict"], "DONE")
 
-    def test_irreproducible_evaluation_stops(self):
-        with self.assertRaises(dr.Stop):
-            self.run_g0r({"eval-init-fast": flip(self.em, range(0, 7000, 80)),
-                          "eval-init-b256-repeat": flip(self.em, range(1, 7000, 80))})
-        self.assertEqual(json.loads((Path(self.scratch.name) / "g0r.json").read_text())["verdict"], "STOP")
+    def test_a_stop_in_the_choice(self):
+        with self.assertRaisesRegex(dr.Stop, "not reproducible"):
+            self.run_g0r(stop="evaluation is not reproducible (phi > 1.0%)")
+        left = json.loads((Path(self.scratch.name) / "g0r.json").read_text())
+        self.assertEqual((left["verdict"], left["tool"]["decided"], left["p0_run"]), ("STOP", False, "eval-init-b256"))
+        self.assertNotIn("r0", left)
 
     def test_far_from_published_is_recorded_and_does_not_stop(self):
-        """v1.1, section 2: R0 was read under v1; its distance from the published rows is a post-hoc record."""
+        """Section 2: P0 was read under v1; its distance from the published rows is a post-hoc record."""
         low = list(self.em)
         for k in range(7):
             ones = [row for row in self.panel[SOURCES7[k]] if low[row]]
             for row in ones[:40]:  # -4.0 points on every set
                 low[row] = 0
-        out = self.run_g0r({"eval-init-b256": low, "eval-init-fast": low})
+        out = self.run_g0r(p0=low)
         self.assertEqual((out["verdict"], out["reproduction"]["verdict"]), ("DONE", "posthoc"))
         self.assertEqual(out["reproduction"]["rows"]["A"]["class"], "deviates")
         self.assertAlmostEqual(out["reproduction"]["delta_m7"], -4.0 + (sum(dgr_stats.PUBLISHED.values()) / 7 - 36.5))
         self.assertEqual(json.loads((Path(self.scratch.name) / "g0r.json").read_text())["verdict"], "DONE")
+
+    def test_p0_is_the_finished_run_of_the_first_release(self):
+        """The official validation as released: the settings carry no greedy switch, so the evaluation read under v1
+        is reused as it is."""
+        out, seen = Path(self.scratch.name), []
+        cfg = config(out)
+
+        def launch(found_cfg, settings):
+            seen.append(settings)
+            return Path(settings["run_dir"])
+
+        def summarise(run_dir, name, rows, order, panels, halves):
+            return {"run": name}
+
+        with mock.patch.object(dr, "launch", launch), mock.patch.object(dr, "summarise_validation", summarise):
+            found = dr.official_script(cfg, {"rows": 7000, "order_sha256": "x"}, self.panels, ("ALL", "S"))
+        self.assertEqual(found, {"run": "eval-init-b256"})
+        self.assertEqual(seen, [dr.run_settings(cfg, "eval-init-b256", "eval", "/models/INIT", cfg.test_files, 256)])
+        self.assertNotIn("greedy", seen[0])
 
 
 class DryRun(unittest.TestCase):
@@ -440,6 +484,10 @@ class Audit(unittest.TestCase):
                 self.assertEqual(dr.run_g0b(config(out)), 1)
             self.assertIn("not a finished G0-R", json.loads((out / "dgr_g0b.json").read_text())["reason"])
             (out / "g0r.json").write_text('{"verdict": "DONE"}')
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(dr.run_g0b(config(out)), 1)
+            self.assertIn("no evaluation tool is chosen yet", json.loads((out / "dgr_g0b.json").read_text())["reason"])
+            dr.write_json(out / dr.TOOL_FILE, {"decided": True, "tool": "sampler", "r0_run": "eval-init-sampler"})
             run = out / "runs" / "dryrun-init"
             run.mkdir(parents=True)
             (run / "fit_done.json").write_text('{"global_steps": 17}')
@@ -578,6 +626,10 @@ class Launch(unittest.TestCase):
             "run", "mode", "run_dir", "model", "train_files", "val_files", "val_batch_size", "seed", "steps", "lr",
             "kl_coef", "n_agent", "n_gpus", "retriever_url", "method", "skip_validation", "val_keep_last",
             "engineering"]))
+        cfg = config(self.root)  # v1.2: an evaluation by the official greedy path differs by one key
+        plain, greedy = (dr.run_settings(cfg, "x", "eval", "/m", "/v", 256, greedy=flag) for flag in (False, True))
+        self.assertEqual(greedy, dict(plain, greedy=True))
+        self.assertNotIn("greedy", plain)
 
 
 class Environment(unittest.TestCase):
@@ -631,9 +683,9 @@ class G0B(unittest.TestCase):
         self.panel = {source: list(range(100 * k, 100 * k + 100)) for k, source in enumerate(dgr_stats.SOURCES6)}
         base = ([1] * 40 + [0] * 60) * 6
         (self.out / "dryrun.json").write_text(json.dumps({"steps_rule": {"steps": 100}}), encoding="ascii")
-        (self.out / "g0r.json").write_text(json.dumps({"val_batch": 1024, "r0_run": "eval-init-fast"}),
+        (self.out / "g0r.json").write_text(json.dumps({"val_batch": 256, "r0_run": "eval-init-sampler"}),
                                            encoding="ascii")
-        r0 = self.out / "runs" / "eval-init-fast"
+        r0 = self.out / "runs" / "eval-init-sampler"
         r0.mkdir(parents=True)
         (r0 / "run.json").write_text(json.dumps({"S": {"M6": 40.0}, "rows": 600,
                                                  "em_bitmap": dgr_panels.pack_bits(base)}), encoding="ascii")
@@ -670,7 +722,7 @@ class G0B(unittest.TestCase):
                                                       "train-b1-s2"])
         self.assertEqual([len(batch) for batch in self.batches], [3, 2])  # the runs of an arm are evaluated together
         self.assertEqual(self.calls[3][1:3], (2e-6, 0.001))
-        self.assertEqual(self.calls[0][4:], (100, 1024))
+        self.assertEqual(self.calls[0][4:], (100, 256))
         self.assertIn(out["verdict"], ("DONE", "UNDERPOWERED"))
         self.assertTrue(out["pairing"]["B0-B1-s1"] and out["pairing"]["B0-s1-vs-s2-differ"])
 
@@ -713,13 +765,16 @@ class Order(unittest.TestCase):
         fingerprint, _ = dr.code_fingerprint(dr.REPO, dr.CODE_FILES)
         (out / "selftest.json").write_text(json.dumps({"verdict": "PASS", "fingerprint": fingerprint,
                                                        "census": sample}))
-        r0 = out / "runs" / "eval-init-fast"
+        r0 = out / "runs" / "eval-init-sampler"
         r0.mkdir(parents=True)
         (r0 / "run.json").write_text(json.dumps({"rows": 8, "em_bitmap": dgr_panels.pack_bits([1] * 8)}))
         calls = []
         g0r = {"reproduction": {"verdict": "posthoc", "rows": {"A": {"class": "reproduced", "delta_m7": 0.8175}}},
-               "val_batch": 1024, "consistency": {"phi": 0.0}, "r0_run": "eval-init-fast",
-               "decoding": {"same_response_pct": 40.0}}
+               "val_batch": 256, "r0_run": "eval-init-sampler", "r0": {"ALL": {"M7": 36.0}, "S": {"M6": 36.5}},
+               "tool": {"decided": True, "tool": "sampler", "r0_run": "eval-init-sampler",
+                        "path": {"phi": 0.012, "em_difference": -0.1, "consistent": True, "flips": 25},
+                        "repeat": {"phi": 0.0, "ok": True}},
+               "decoding": {"p0": {"same_response_pct": 40.0}, "r0": {"error": "no pyarrow"}}}
         dry = {"tau": 100.0, "level": "resident", "steps_rule": {"steps": 200}, "pi_dead_train": 0.3, "premise_pi_dead": True}
 
         def stage_g0c(cfg, directory, test, found_g0r, found_dry):
@@ -750,7 +805,13 @@ class Order(unittest.TestCase):
         self.assertEqual(summary["stages"]["g0c"]["premises"], {"F1": False, "F2": False})
         self.assertEqual(summary["stages"]["f3"]["verdict"], "no_pass")
         self.assertEqual(summary["stages"]["refs"], {"REF1": 30.1235, "REF2": 30.1235, "REF3": 30.1235})
-        self.assertEqual(summary["stages"]["g0r"]["published"], {"A": {"class": "reproduced", "delta_m7": 0.8175}})
+        g0r = summary["stages"]["g0r"]
+        self.assertEqual(g0r["published"], {"A": {"class": "reproduced", "delta_m7": 0.8175}})
+        self.assertEqual((g0r["tool"], g0r["r0_run"], g0r["r0_m6_S"], g0r["repeat_phi"], g0r["sampler_rejected"]),
+                         ("sampler", "eval-init-sampler", 36.5, 0.0, None))
+        self.assertEqual(g0r["path"], {"phi": 0.012, "em_difference": -0.1, "consistent": True})
+        self.assertEqual((g0r["p0_reproduction"], g0r["repeated_questions_same_response_pct"]),
+                         ("posthoc", {"p0": 40.0, "r0": None}))
 
     def test_f3_waits_for_g0c(self):
         def stop():
@@ -853,13 +914,17 @@ class SelftestLevels(unittest.TestCase):
 
     def test_all_pass(self):
         sample = {"questions": 256, "flips": 3, "same_answer": 250, "same_length": 240,
-                  "position_check": {"ok": True}, "teacher_rows": 70}
+                  "position_check": {"ok": True}, "teacher_rows": 70,
+                  "evaluation": {"rows": 256, "identical": False, "different": 4, "em_different": 3, "seconds": 41.5,
+                                 "examples": []}}
         with tempfile.TemporaryDirectory() as scratch:
             out = Path(scratch)
             code, order, summary = self.run_selftest(out, lambda: sample)
             record = json.loads((out / "selftest.json").read_text())
             self.assertEqual((code, summary["verdict"], record["census"]), (0, "PASS", True))
             self.assertEqual(record["stages"]["g0c_smoke"]["questions"], 256)
+            self.assertEqual(record["stages"]["g0c_smoke"]["evaluation"],
+                             {"identical": False, "different": 4, "em_different": 3, "seconds": 41.5})
             dr.require_selftest(out, census=True)
             dr.write_json(out / "selftest.json", dict(record, fingerprint="other code"))
             with self.assertRaisesRegex(dr.Stop, "the code changed"):

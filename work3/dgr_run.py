@@ -1,35 +1,48 @@
-"""Orchestrator of the DGR first batch on the factory machine (protocol research/protocols/dgr_p1_v1_1.md):
+"""Orchestrator of the DGR first batch on the factory machine (protocol research/protocols/dgr_p1_v1_2.md):
 
     python -m work3.dgr_run g0a --selftest   checks before any reading: the offline selftest, model fingerprints,
                                               trainer interface probe, retrieval server, panels (1.3), the prompt
                                               template of both parquet files and the chat template of INIT (1.2),
-                                              the 256-question evaluation of INIT (recorded means equal verl's
-                                              per-source means), the F3 self-check of 5.2 (alpha 1 gives INIT,
-                                              alpha 0 gives BASE0, tensor by tensor) and, last, the census workers
-                                              on the same questions (only G0-C needs that last check)
-    python -m work3.dgr_run g0a              run A of section 8 in its order: G0-R (section 2), the
-                                              learning-rate-0 dry run (4.6), G0-C (4.1 to 4.5 and the self-teacher
-                                              premises of 7.2; work3.dgr_census) and F3 (section 5), then the
-                                              three reference checkpoints of section 2 (reported only); `--skip f3`
-                                              ends after G0-C and leaves F3 and the references to a later call,
-                                              `--skip refs` ends after F3
+                                              the 256-question evaluation of INIT by the official greedy path
+                                              (recorded means equal verl's per-source means, every engine decoded
+                                              greedily), the F3 self-check of 5.2 (alpha 1 gives INIT, alpha 0 gives
+                                              BASE0, tensor by tensor) and, last, the sampling module on the same
+                                              questions (an evaluation by it and the census workers)
+    python -m work3.dgr_run g0a              run A of section 8 in its order: G0-R (section 2: the choice of the
+                                              evaluation tool, and R0), the learning-rate-0 dry run (4.6), G0-C
+                                              (4.1 to 4.5 and the self-teacher premises of 7.2; work3.dgr_census)
+                                              and F3 (section 5), then the three reference checkpoints of section 2
+                                              (reported only); `--skip f3` ends after G0-C and leaves F3 and the
+                                              references to a later call, `--skip refs` ends after F3
     python -m work3.dgr_run g0b              run B of section 8: G0-B (section 3); it needs G0-R and the dry run
     python -m work3.dgr_run selftest         offline checks on synthetic data (no GPU, verl or data)
 
 Every GPU run is a subprocess of the Search-R1 interpreter (work3.dgr_train run) started from the Search-R1
-directory, or a set of census workers, one per GPU; finished runs and census chunks are kept and reused, so the same
-command resumes after an interruption. A technical stop ends the command with verdict STOP and the reason; decision
-outcomes (a component that does not pass, a collapse) are results, not failures. The factory trainer skips non-finite
-updates that would destroy the policy under the official code; every continued-training and dry run is therefore
-audited for them, and a run that had one stops the command before its validation is read and is not repeated. Resource
-readings are reported only. Screening summaries read TEST-S only; the full test set is summarised only for the G0-R
-evaluations of the official checkpoints, and TEST-C is never summarised.
+directory, or a set of workers of the sampling module, one per GPU; finished runs and chunks are kept and reused, so
+the same command resumes after an interruption. A technical stop ends the command with verdict STOP and the reason;
+decision outcomes (a component that does not pass, a collapse) are results, not failures. The factory trainer skips
+non-finite updates that would destroy the policy under the official code; every continued-training and dry run is
+therefore audited for them, and a run that had one stops the command before its validation is read and is not
+repeated. Resource readings are reported only. Screening summaries read TEST-S only; the full test set is summarised
+only for the G0-R evaluations of the official checkpoints, and TEST-C is never summarised.
+
+Evaluations decode greedily (section 2 of v1.2). The official validation as released does not: its agent loop drops
+the greedy switch, and the workers sample. Its reading of INIT (P0, read under v1) is kept for the comparison with the
+published rows and decides nothing. Two greedy evaluations write the same per-question records:
+- the official greedy path: the official validation with its two dropped switches delivered to the GPU workers
+  (work3.dgr_fast), a single process at batch 256; every such evaluation checks what its engines decoded with;
+- the sampling module of G0-C at temperature 0 (work3.dgr_census_gpu, phase "evaluate"): it ends a turn at </search>
+  where the official path generates to the length limit and cuts the text there, and is much faster.
+G0-R chooses the standard one on INIT alone (eval_tool.json): the sampling module when it agrees with the official
+greedy path on S-sub (4.2) and its two evaluations of INIT agree with each other, else the official greedy path. R0
+is INIT by the standard tool, and every later evaluation uses that tool.
+
 Engineering parameters only change how fast a run goes, and every one of them has a way back:
-- evaluations at the official batch may run under an equivalent profile (section 2 of v1.1; work3.dgr_lanes): the work
+- evaluations by the official greedy path may run under an equivalent profile (section 2; work3.dgr_lanes): the work
   the official code repeats for nothing is left out and several checkpoints are evaluated side by side on the same
-  GPUs, one complete single-process evaluation each. G0-R tries the candidates on the first batches of the test set and
-  accepts one only when INIT's records on the whole test set equal the official ones question by question; an
-  evaluation under it that cannot be used is repeated by the official single process;
+  GPUs, one complete single-process evaluation each. G0-R tries the candidates on the first batches of the test set
+  and accepts one only when INIT's records on the whole test set equal those of the single process question by
+  question; an evaluation under it that cannot be used is repeated by the single process;
 - continued training runs at the level the dry run settled (work3.dgr_fast); a crash repeats the run one level lower.
 A continued-training run saves its last checkpoint without validating; the checkpoint is then evaluated like any other
 model directory. timeline.jsonl records the start and the end of every run and stage.
@@ -65,9 +78,9 @@ from work3.mv_core import chunks_of, read_chunk, reset_claims, sha256_file, stop
 from work3.rspo_bundle import PART_MAX, build, parse, part_names, split
 
 REPO = Path(__file__).resolve().parents[1]
-PROTOCOL = "research/protocols/dgr_p1_v1_1.md"
-PROTOCOL_VERSION = "DGR-P1-v1.1"
-PROTOCOL_SHA256 = "2a917a455dc64c55d2d061763899001f6ed1865bf9bc048a2e4cb10751c8f240"
+PROTOCOL = "research/protocols/dgr_p1_v1_2.md"
+PROTOCOL_VERSION = "DGR-P1-v1.2"
+PROTOCOL_SHA256 = "2caa2583fadca09b5b4482d05d33a44cbe4da9f47a4b3dc96e014e2a81342b9b"
 CODE_FILES = ("scripts/dgr/run_g0a.sh", "scripts/dgr/run_g0b.sh", "work3/dgr_run.py", "work3/dgr_stats.py",
               "work3/dgr_panels.py", "work3/dgr_lanes.py", "work3/dgr_fast.py", "work3/dgr_verl.py",
               "work3/dgr_train.py", "work3/dgr_extrap.py",
@@ -257,19 +270,22 @@ def add_common(parser):
     parser.add_argument("--test-files", default=None)
     parser.add_argument("--retriever-url", default="http://127.0.0.1:8000/retrieve")
     parser.add_argument("--gpus", type=int, default=4)
-    parser.add_argument("--val-batch-fast", type=int, default=1024, help="engineering: the high-throughput batch")
+    parser.add_argument("--val-batch-fast", type=int, default=1024,
+                        help="not used since protocol v1.2 (the high-throughput batch of v1)")
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.55, help="engineering")
     parser.add_argument("--max-num-batched-tokens", type=int, default=8192, help="engineering")
     parser.add_argument("--ppo-micro-batch-size", type=int, default=64, help="engineering")
-    parser.add_argument("--census-chunk", type=int, default=512, help="engineering: G0-C trajectories per GPU at once")
+    parser.add_argument("--census-chunk", type=int, default=512,
+                        help="engineering: trajectories per GPU at once in G0-C and in evaluations by the sampling "
+                             "module; keep it the same for all evaluations of a batch")
     parser.add_argument("--census-gpu-memory-utilization", type=float, default=0.78, help="engineering")
     parser.add_argument("--census-max-num-batched-tokens", type=int, default=32768, help="engineering")
     parser.add_argument("--census-score-tokens", type=int, default=24576, help="engineering: fp32 batch, in tokens")
     parser.add_argument("--census-stall-minutes", type=float, default=CENSUS_STALL_SECONDS / 60.0,
                         help="engineering: stop a G0-C phase that finished no chunk for this long (0: never)")
     parser.add_argument("--eval-lanes", type=int, default=3,
-                        help="engineering: G0-R tries up to this many evaluation processes side by side "
-                             "(0: official evaluation only)")
+                        help="engineering: under the official greedy path G0-R tries up to this many evaluation "
+                             "processes side by side (0: single process only)")
     parser.add_argument("--eval-ready-minutes", type=float, default=15.0,
                         help="engineering: give an evaluation process up when its workers are not built by then "
                              "(about 80 s on the factory machine)")
@@ -562,12 +578,16 @@ def stage_template(config, out):
 # ----------------------------------------------------------------------------- one run
 
 def run_settings(config, name, mode, model, val_files, val_batch, seed=1, steps=0, lr=0.0, kl=0.001,
-                 skip_validation=False):
-    return {"run": name, "mode": mode, "run_dir": str(config.out / "runs" / name), "model": model,
-            "train_files": config.train_files, "val_files": val_files, "val_batch_size": int(val_batch),
-            "seed": int(seed), "steps": int(steps), "lr": float(lr), "kl_coef": float(kl), "n_agent": 5,
-            "n_gpus": config.n_gpus, "retriever_url": config.retriever_url, "method": "none",
-            "skip_validation": bool(skip_validation), "val_keep_last": True, "engineering": dict(config.engineering)}
+                 skip_validation=False, greedy=False):
+    settings = {"run": name, "mode": mode, "run_dir": str(config.out / "runs" / name), "model": model,
+                "train_files": config.train_files, "val_files": val_files, "val_batch_size": int(val_batch),
+                "seed": int(seed), "steps": int(steps), "lr": float(lr), "kl_coef": float(kl), "n_agent": 5,
+                "n_gpus": config.n_gpus, "retriever_url": config.retriever_url, "method": "none",
+                "skip_validation": bool(skip_validation), "val_keep_last": True,
+                "engineering": dict(config.engineering)}
+    if greedy:  # section 2 (v1.2): an evaluation by the official greedy path; the key is absent everywhere else
+        settings["greedy"] = True
+    return settings
 
 
 def finished(settings):
@@ -768,13 +788,14 @@ def search_lock(url):
 
 
 def lane_target(config, name, model, profile, val_files=None):
-    """What identifies an evaluation under a profile: the official settings and the profile."""
-    return dict(run_settings(config, name, "eval", model, val_files or config.test_files, VAL_BATCH_OFFICIAL),
-                profile=profile)
+    """What identifies an evaluation under a profile: the settings of the official greedy path and the profile."""
+    return dict(run_settings(config, name, "eval", model, val_files or config.test_files, VAL_BATCH_OFFICIAL,
+                             greedy=True), profile=profile)
 
 
 class Lane:
-    """One evaluation process of a pool: the official single-process evaluation with the profile's "fast" entry."""
+    """One evaluation process of a pool: the single-process evaluation of the official greedy path with the profile's
+    "fast" entry."""
 
     def __init__(self, config, name, model, profile, val_files=None, gate=None):
         self.config, self.name, self.profile = config, name, profile
@@ -847,9 +868,9 @@ class Lane:
                                                           "seconds": seconds, "ready": self.ready})
 
     def finish(self, rows, order):
-        """Section 2 (v1.1) for a process that ended well: reviewed trainer, the engine's cache held its share of a
-        batch, nothing was preempted, every worker reported, one validation call that agrees with verl's metrics,
-        and its records are the expected rows in order. Then the run is recorded as done."""
+        """Section 2 for a process that ended well: reviewed trainer, the engine's cache held its share of a batch,
+        nothing was preempted, every worker reported and its engine decoded greedily, one validation call that agrees
+        with verl's metrics, and its records are the expected rows in order. Then the run is recorded as done."""
         log = read_lines(self.run_dir / "train.log")
         try:
             check_process(self.config, self.run_dir, required=True)
@@ -857,9 +878,9 @@ class Lane:
                 raise dgr_lanes.Failure("no fit_done.json")
             if any(dgr_lanes.PREEMPTED in line for line in log):
                 raise dgr_lanes.Failure("the engine preempted a sequence (not enough cache)")
-            workers = worker_records(self.run_dir)
-            if len(workers) != self.config.n_gpus:
-                raise dgr_lanes.Failure(f"{len(workers)} worker records, {self.config.n_gpus} expected")
+            problem = dgr_lanes.greedy_problem(worker_records(self.run_dir), self.config.n_gpus)
+            if problem:  # a worker that did not report is one too
+                raise dgr_lanes.Failure(f"not a greedy evaluation: {problem}")
             blocks = dgr_lanes.parse_blocks(log) or self.profile["blocks"]
             if self.profile["blocks"] and not dgr_lanes.blocks_enough(blocks, cache_needed(self.config.n_gpus)):
                 raise dgr_lanes.Failure(f"the engine reported a cache of {blocks} blocks")
@@ -984,14 +1005,27 @@ def finished_evaluation(config, official):
 
 def unfinished(config, specs, val_batch=VAL_BATCH_OFFICIAL):
     return [(name, model) for name, model in specs if not finished_evaluation(
-        config, run_settings(config, name, "eval", model, config.test_files, val_batch))]
+        config, run_settings(config, name, "eval", model, config.test_files, val_batch, greedy=True))]
 
 
-def evaluations(config, specs, val_batch, test, panels, halves=("S",), fillers=(), equivalent=True):
-    """Evaluations of model directories on the whole test set, {name: summary}; specs: [(run name, model directory)].
-    At the official batch they run side by side under the accepted equivalent profile when there is one
-    (equivalent=False: never, for models it was not checked for), and free lanes take `fillers`, evaluations of a
-    later stage that are not read here. Whatever has no usable result then runs as the official single process."""
+def require_greedy(config, run_dir):
+    """Section 2 (v1.2): the GPU workers of an evaluation by the official greedy path recorded what their engines
+    decoded with; anything but temperature 0 and top_p 1 on every call is a technical stop."""
+    problem = dgr_lanes.greedy_problem(worker_records(run_dir), config.n_gpus)
+    if problem:
+        raise Stop(f"{Path(run_dir).name}: the evaluation did not decode greedily ({problem})")
+
+
+def evaluations(config, specs, val_batch, test, panels, halves=("S",), fillers=(), equivalent=True, tool=None):
+    """Greedy evaluations of model directories on the whole test set by the standard tool of section 2 (v1.2),
+    {name: summary}; specs: [(run name, model directory)]; `tool` names the tool while G0-R is still choosing. The
+    sampling module evaluates them one after another. The official greedy path runs them side by side under the
+    accepted equivalent profile when there is one (equivalent=False: never, for models it was not checked for), free
+    lanes take `fillers`, evaluations of a later stage that are not read here, and whatever has no usable result then
+    runs as the single process. Every evaluation by that path must show that its engines decoded greedily."""
+    tool = tool or chosen_tool(config)
+    if tool == "sampler":
+        return {name: sampler_evaluation(config, name, model, test, panels, halves) for name, model in specs}
     missing = unfinished(config, specs, val_batch)
     profile = usable_profile(config) if equivalent and val_batch == VAL_BATCH_OFFICIAL else None
     if missing and profile:
@@ -1007,18 +1041,112 @@ def evaluations(config, specs, val_batch, test, panels, halves=("S",), fillers=(
             note_fallback(config.out, name, reason)
     out = {}
     for name, model in specs:
-        official = run_settings(config, name, "eval", model, config.test_files, val_batch)
+        official = run_settings(config, name, "eval", model, config.test_files, val_batch, greedy=True)
         if finished_evaluation(config, official):
             check_process(config, Path(official["run_dir"]), required=False)
         else:
             launch(config, official)
+        require_greedy(config, Path(official["run_dir"]))
         out[name] = summarise_validation(Path(official["run_dir"]), name, test["rows"], test["order_sha256"], panels,
                                          halves)
     return out
 
 
-def evaluation(config, name, model, val_batch, test, panels, halves=("S",), equivalent=True):
-    return evaluations(config, [(name, model)], val_batch, test, panels, halves, equivalent=equivalent)[name]
+def evaluation(config, name, model, val_batch, test, panels, halves=("S",), equivalent=True, tool=None):
+    return evaluations(config, [(name, model)], val_batch, test, panels, halves, equivalent=equivalent,
+                       tool=tool)[name]
+
+
+# ----------------------------------------------------------------------------- evaluation by the sampling module
+
+SAMPLER_PHASE = "sampler"
+
+
+def testset_items(config, out, test):
+    """Every question of the test set as the sampling module reads it (panels/test_items.jsonl), written once and
+    checked against the rows of the panels. Returns the path."""
+    path, manifest = out / "panels" / "test_items.jsonl", out / "panels" / "test_items.json"
+    known = read_json(manifest) if manifest.is_file() else {}
+    if not path.is_file() or (known.get("rows"), known.get("order_sha256")) != (test["rows"], test["order_sha256"]) \
+            or known.get("sha256") != sha256_file(path):
+        census_command(config, ["testset", "--test", config.test_files, "--out", path], "test questions")
+        items = read_chunk(path) or []
+        order = dgr_panels.order_digest([(item["source"], None, item["index"]) for item in items])
+        if [item["row"] for item in items] != list(range(test["rows"])) or order != test["order_sha256"]:
+            raise Stop("the questions written for the sampling module are not the rows of the test set")
+        write_json(manifest, {"rows": len(items), "sha256": sha256_file(path), "order_sha256": order})
+    return path
+
+
+def sampler_options(config):
+    """How the sampling module evaluates: the trajectories a GPU takes at once and its engine's limits. They decide
+    which sequences are computed together, so the ones the tool was chosen with are kept for every later evaluation,
+    whatever the command line says then; until the choice the command line's are used."""
+    kept = tool_state(config.out).get("sampler_options")
+    return kept or {"chunk": int(config.census["chunk"]), "engine": dict(config.census["engine"])}
+
+
+def sampler_settings(config, name, model, items_path, count):
+    """What identifies an evaluation by the sampling module."""
+    options = sampler_options(config)
+    return {"run": name, "tool": "sampler", "run_dir": str(config.out / "runs" / name), "model": model,
+            "items": str(items_path), "items_sha256": sha256_file(items_path), "questions": int(count),
+            "chunk": options["chunk"], "engine": options["engine"], "retriever_url": config.retriever_url,
+            "contract": dgr_census.CONTRACT_VERSION}
+
+
+def sampler_run(config, name, model, items_path, count):
+    """One greedy evaluation by the sampling module (section 2, v1.2): one engine per GPU plays the first `count`
+    questions of the items file in chunks, a finished chunk is kept, and the records are written in question order
+    where the official path writes them (val/val_1.jsonl). A finished evaluation with the same settings is reused.
+    Returns the run directory."""
+    settings = sampler_settings(config, name, model, items_path, count)
+    run_dir = Path(settings["run_dir"])
+    if finished(settings):
+        return run_dir
+    kept = run_dir / "settings.json"
+    if run_dir.exists() and not (kept.is_file() and read_json(kept) == settings):
+        set_aside(run_dir)  # an attempt by the other tool, or with other settings
+    run_dir.mkdir(parents=True, exist_ok=True)
+    write_json(kept, settings)
+    chunks = [{"name": f"chunk-{number:04d}", "jobs": [[position, dgr_census.GREEDY] for position in part]}
+              for number, part in enumerate(chunks_of(list(range(count)), settings["chunk"]))]
+    plan = dict(census_base(config, items_path), model=model, engine=settings["engine"], phase="evaluate",
+                label=SAMPLER_PHASE, chunks=chunks)
+    mark(config.out, event="run_start", run=name, mode="eval", level="sampler")
+    started = time.time()
+    try:
+        files, facts = census_phase(config, config.out, plan, root=run_dir)
+    except Stop:
+        mark(config.out, event="run_end", run=name, returncode="stop", seconds=round(time.time() - started, 1))
+        raise
+    mark(config.out, event="run_end", run=name, returncode=0, seconds=round(time.time() - started, 1))
+    records = sorted((row for source in files for row in read_chunk(source)), key=lambda row: row["pos"])
+    if [row["pos"] for row in records] != list(range(count)):
+        raise Stop(f"{name}: the sampling module returned {len(records)} records for {count} questions")
+    totals = {}
+    for row in records:
+        total = totals.setdefault(row["source"], [0, 0])
+        total[0] += row["em"]
+        total[1] += 1
+    (run_dir / "val").mkdir(exist_ok=True)
+    temporary = run_dir / "val" / "val_1.jsonl.tmp"
+    temporary.write_text("".join(json.dumps(row, ensure_ascii=True, sort_keys=True) + "\n" for row in records),
+                         encoding="ascii")
+    os.replace(temporary, run_dir / "val" / "val_1.jsonl")
+    write_json(run_dir / "val" / "val_1.summary.json", {
+        "consistent": True, "mismatch": [], "tool": "sampler", "rows": count,
+        "means": {source: total[0] / total[1] for source, total in totals.items()}})
+    write_json(run_dir / "run_done.json", {"settings": settings, "seconds": facts.get("seconds"), "phase": facts,
+                                           "finished_utc": utc_now()})
+    return run_dir
+
+
+def sampler_evaluation(config, name, model, test, panels, halves):
+    """A model directory on the whole test set by the sampling module; the summary of its records."""
+    require_selftest(config.out, census=True)
+    run_dir = sampler_run(config, name, model, testset_items(config, config.out, test), test["rows"])
+    return summarise_validation(run_dir, name, test["rows"], test["order_sha256"], panels, halves)
 
 
 def prefix_file(config, out, reference):
@@ -1068,8 +1196,9 @@ def run_probe(config, out, profile, reference, prefix):
 
 
 def check_profile(config, out, profile, reference, test):
-    """The enabling condition of section 2 (v1.1): INIT on the whole test set under the profile, while the free lanes
-    evaluate reference checkpoints. Their records count only if INIT's are all identical to the official ones."""
+    """The enabling condition of section 2: INIT on the whole test set under the profile, while the free lanes
+    evaluate reference checkpoints. Their records count only if INIT's are all identical to those of the single
+    process (`reference`)."""
     name = "eval-init-" + profile_name(profile)
     entry = {"profile": profile, "run": name, "check": {"identical": False}}
     if not finished(lane_target(config, name, config.models["INIT"], profile)):
@@ -1088,12 +1217,15 @@ def check_profile(config, out, profile, reference, test):
 
 
 def stage_profile(config, out, test, official):
-    """Section 2 (v1.1): the fastest usable way to run the evaluations that follow. Candidates are tried on the first
-    batches of the test set; the fastest ones that gave the official records are then checked on all of it, and the
-    first that passes is used. Every step is kept, so an interrupted command goes on from there. A failure in here does
-    not end the command: without a profile the evaluations run as the official single process."""
+    """Section 2 (v1.1; since v1.2 for the official greedy path, `official` being its single-process evaluation of
+    INIT): the fastest usable way to run the evaluations that follow. Candidates are tried on the first batches of
+    the test set; the fastest ones that gave the records of the single process are then checked on all of it, and the
+    first that passes is used. Every step is kept, so an interrupted command goes on from there. A failure in here
+    does not end the command: without a profile the evaluations run as the single process."""
     path = out / PROFILE_FILE
     state = profile_state(out)
+    if state.get("reference_run") not in (None, official["run"]):  # checked against another evaluation: nothing counts
+        state = {}
     if state.get("candidates") != config.profiles:
         state = {"candidates": config.profiles, "probes": [], "checks": [], "accepted": None, "decided": False,
                  "verified": state.get("verified", []), "fallbacks": state.get("fallbacks", [])}
@@ -1172,16 +1304,26 @@ def em_of(run):
 
 # ----------------------------------------------------------------------------- selftest stages
 
+SMOKE_RUN = "smoke-init-greedy"          # the official greedy path on the 256 questions of the selftest
+SMOKE_SAMPLER_RUN = "smoke-init-sampler"  # the sampling module on the same questions
+
+
 def stage_smoke(config, out, smoke):
-    """256 TEST-S questions of INIT at the official batch through the whole path; the per-question records align
-    with the subset's rows and their per-source means equal verl's."""
-    settings = run_settings(config, "smoke-init", "eval", config.models["INIT"], str(out / "panels" / "smoke.parquet"),
-                            VAL_BATCH_OFFICIAL)
+    """256 TEST-S questions of INIT through the whole official greedy path (single process, official batch): the
+    per-question records align with the subset's rows, their per-source means equal verl's, and every GPU worker shows
+    that its engine decoded greedily (section 2, v1.2)."""
+    settings = run_settings(config, SMOKE_RUN, "eval", config.models["INIT"], str(out / "panels" / "smoke.parquet"),
+                            VAL_BATCH_OFFICIAL, greedy=True)
     run_dir = launch(config, settings)
-    result = summarise_validation(run_dir, "smoke-init", smoke["rows"], smoke["order_sha256"], {}, ())
-    summary = {"verdict": "PASS", "rows": result["rows"], "em_mean": sum(result["em"]) / len(result["em"]),
+    require_greedy(config, run_dir)
+    result = summarise_validation(run_dir, SMOKE_RUN, smoke["rows"], smoke["order_sha256"], {}, ())
+    workers = dgr_lanes.merge_workers(worker_records(run_dir))
+    summary = {"verdict": "PASS", "run": SMOKE_RUN, "rows": result["rows"],
+               "em_mean": sum(result["em"]) / len(result["em"]),
                "metric_check": True, "order_check": True, "no_answer": result["no_answer"],
-               "searches_mean": result["searches_mean"], "seconds": read_json(run_dir / "run_done.json")["seconds"]}
+               "searches_mean": result["searches_mean"], "seconds": read_json(run_dir / "run_done.json")["seconds"],
+               "decoding": {key: workers.get(key) for key in ("used", "token_ranks", "do_sample_received",
+                                                              "sampling")}}
     write_json(out / "smoke.json", summary)
     return summary
 
@@ -1205,33 +1347,140 @@ def stage_f3_selfcheck(config, out):
 
 # ----------------------------------------------------------------------------- G0-R (section 2)
 
-def stage_g0r(config, out, test, panels):
-    init = config.models["INIT"]
-    both = ("ALL", "S")
-    official = evaluation(config, "eval-init-b256", init, VAL_BATCH_OFFICIAL, test, panels, both)
-    fast = evaluation(config, "eval-init-fast", init, config.val_batch_fast, test, panels, both)
-    consistency = dgr_stats.eval_consistency(official["em"], fast["em"], panels["ALL"])
-    result = {"official": strip(official), "fast": strip(fast), "consistency": consistency,
-              "fast_batch": config.val_batch_fast}
-    if consistency["fast_ok"]:
-        batch, r0 = config.val_batch_fast, fast
-    else:
-        repeat = evaluation(config, "eval-init-b256-repeat", init, VAL_BATCH_OFFICIAL, test, panels, both)
-        result["repeat"] = strip(repeat)
-        result["repeat_check"] = dgr_stats.repeat_consistent(official["em"], repeat["em"], panels["ALL"])
-        if not result["repeat_check"]["ok"]:
-            result["verdict"] = "STOP"
-            write_json(out / "g0r.json", result)
-            raise Stop("evaluation is not reproducible at the official batch (phi > 1.0%)")
-        batch, r0 = VAL_BATCH_OFFICIAL, official
-    # v1.1: R0 was read under v1, so its comparison with the published rows is a post-hoc record, not a verdict
-    result.update(val_batch=batch, r0_run=r0["run"], reproduction=dgr_stats.reproduction(r0["ALL"]["rates"]))
-    result["decoding"] = reported(decoding_facts, config, out, official["run"], test)
-    if batch == VAL_BATCH_OFFICIAL:
+TOOL_FILE = "eval_tool.json"
+TOOLS = ("sampler", "verl")  # the sampling module; the official greedy path
+P0_RUN = "eval-init-b256"    # INIT by the official validation as released (it samples), read under v1
+R0_RUNS = {"sampler": "eval-init-sampler", "verl": "eval-init-verl"}
+SSUB_RUN = "census-greedy"   # S-sub by the official greedy path (4.2)
+PROFILE_KEYS = ("accepted", "probes", "checks", "reference_cache", "reference_validation_seconds", "error")
+
+
+def tool_state(out):
+    path = Path(out) / TOOL_FILE
+    return read_json(path) if path.is_file() else {}
+
+
+def standard_tool(out):
+    """The evaluation tool G0-R settled on (section 2, v1.2)."""
+    state = tool_state(out)
+    if not state.get("decided") or state.get("tool") not in TOOLS:
+        raise Stop("no evaluation tool is chosen yet (section 2): run A (run_g0a.sh) first")
+    return state["tool"]
+
+
+def evaluation_identity(config, tool):
+    """What an evaluation depends on beside its model and the tool. The engine limits of the official greedy path
+    decide which sequences its engine computes together; those of the sampling module are kept by sampler_options."""
+    identity = {"test_files": config.test_files, "retriever_url": config.retriever_url, "n_gpus": config.n_gpus}
+    if tool == "verl":
+        identity["engine"] = {key: config.engineering.get(key) for key in ("gpu_memory_utilization",
+                                                                          "max_num_batched_tokens")}
+    return identity
+
+
+def chosen_tool(config):
+    """The standard tool, for an evaluation that follows the choice. Every arm is evaluated the way R0 was (section
+    2, v1.2), so a command line that changes what R0 was evaluated with is a technical stop."""
+    tool = standard_tool(config.out)
+    kept, now = tool_state(config.out).get("identity"), evaluation_identity(config, tool)
+    if kept is not None and kept != now:
+        changed = ", ".join(sorted(key for key in now if kept.get(key) != now[key]))
+        raise Stop(f"this command would not evaluate the way R0 was evaluated (section 2): {changed} changed since "
+                   f"the evaluation tool was chosen; use the settings of that call ({json.dumps(kept)[:400]})")
+    return tool
+
+
+def sampler_problem(out):
+    """Why the sampling module cannot be used with this code (its sample in the selftest did not pass), or None."""
+    try:
+        require_selftest(out, census=True)
+    except Stop as error:
+        return str(error)
+    return None
+
+
+def official_script(config, test, panels, halves):
+    """P0 (section 2, v1.2): INIT by the official validation as released, which samples. It was read under v1; the
+    finished run is reused, and only the comparison with the published rows reads it."""
+    settings = run_settings(config, P0_RUN, "eval", config.models["INIT"], config.test_files, VAL_BATCH_OFFICIAL)
+    return summarise_validation(launch(config, settings), P0_RUN, test["rows"], test["order_sha256"], panels, halves)
+
+
+def stage_tool(config, out, test, panels):
+    """Section 2 (v1.2): the standard evaluation tool, chosen on INIT alone, and R0 by it. The sampling module is
+    taken when it agrees with the official greedy path on S-sub (4.2) and its two evaluations of INIT flip at most
+    1.0% of the questions. When one of the two fails, or the module cannot run, the official greedy path is taken,
+    and it must be reproducible itself: an accepted equivalent profile shows that, else the single process is
+    repeated. Nothing is recorded as decided before R0 is there, so a command that stopped on the way takes the same
+    steps again from the runs and chunks that are kept."""
+    state = tool_state(out)
+    if state.get("decided"):
+        return state
+    init, both = config.models["INIT"], ("ALL", "S")
+    state = {"decided": False, "tool": None, "protocol": PROTOCOL_VERSION}
+    rejected = sampler_problem(out)
+    if rejected is None:
+        items_path, items = census_items(config, out, test)
+        census_verl_greedy(config, out, census_base(config, items_path), items)  # this path has to work: it may stop
+        try:
+            state["retriever"] = census_retriever(config.retriever_url)
+            state["path"], _, _ = path_consistency(config, out, test)
+            if not state["path"]["consistent"]:
+                rejected = "4.2 does not hold on S-sub"
+            else:
+                first = sampler_evaluation(config, R0_RUNS["sampler"], init, test, panels, both)
+                second = sampler_evaluation(config, R0_RUNS["sampler"] + "-repeat", init, test, panels, both)
+                state["repeat"] = dict(dgr_stats.repeat_consistent(first["em"], second["em"], panels["ALL"]),
+                                       runs=[first["run"], second["run"]])
+                if not state["repeat"]["ok"]:
+                    rejected = "its two evaluations of INIT differ (phi > 1.0%)"
+        except Stop as error:
+            rejected = f"it could not run: {error}"[:900]
+    tool = "sampler" if rejected is None else "verl"
+    if tool == "verl":
+        state["sampler_rejected"] = rejected
+        mark(out, event="eval_tool", tool=tool, reason=rejected[:300])
+        official = evaluation(config, R0_RUNS["verl"], init, VAL_BATCH_OFFICIAL, test, panels, both, tool="verl")
         with staged(out, "profile"):
             profile = stage_profile(config, out, test, official)
-        result["profile"] = {key: profile.get(key) for key in ("accepted", "probes", "checks", "reference_cache",
-                                                               "reference_validation_seconds", "error")}
+        if not profile.get("accepted"):  # no profile reproduced the records: the single process is repeated
+            again = evaluation(config, R0_RUNS["verl"] + "-repeat", init, VAL_BATCH_OFFICIAL, test, panels, both,
+                               equivalent=False, tool="verl")
+            state["repeat"] = dict(dgr_stats.repeat_consistent(official["em"], again["em"], panels["ALL"]),
+                                   runs=[official["run"], again["run"]])
+            if not state["repeat"]["ok"]:
+                write_json(out / TOOL_FILE, state)
+                raise Stop("evaluation is not reproducible (phi > 1.0%)")
+    state.update(decided=True, tool=tool, r0_run=R0_RUNS[tool], sampler_options=sampler_options(config),
+                 identity=evaluation_identity(config, tool), decided_utc=utc_now())
+    write_json(out / TOOL_FILE, state)
+    mark(out, event="eval_tool", tool=tool, r0_run=state["r0_run"])
+    return state
+
+
+def stage_g0r(config, out, test, panels):
+    """Section 2 (v1.2): P0 with its post-hoc comparison, the choice of the standard greedy evaluation, and R0."""
+    both = ("ALL", "S")
+    script = official_script(config, test, panels, both)
+    # P0 was read under v1, so its comparison with the published rows is a post-hoc record, not a verdict
+    result = {"p0_run": script["run"], "p0": strip(script),
+              "reproduction": dgr_stats.reproduction(script["ALL"]["rates"]),
+              "decoding": {"p0": reported(decoding_facts, config, out, script["run"], test)},
+              "val_batch": VAL_BATCH_OFFICIAL}
+    try:
+        with staged(out, "tool"):
+            tool = stage_tool(config, out, test, panels)
+    except Stop:
+        write_json(out / "g0r.json", dict(result, tool=tool_state(out), verdict="STOP"))
+        raise
+    chosen_tool(config)  # a later call must evaluate the way the call that chose the tool did
+    if tool["tool"] == "verl":  # a profile search that an error interrupted goes on here
+        with staged(out, "profile"):
+            profile = stage_profile(config, out, test, {"run": tool["r0_run"]})
+        result["profile"] = {key: profile.get(key) for key in PROFILE_KEYS}
+    r0 = read_json(out / "runs" / tool["r0_run"] / "run.json")
+    result.update(tool=tool, r0_run=tool["r0_run"], r0={half: r0[half] for half in both})
+    result["decoding"]["r0"] = reported(decoding_facts, config, out, tool["r0_run"], test)
     result["references"] = "evaluated at the end of run A (refs.json)"
     result["verdict"] = "DONE"
     write_json(out / "g0r.json", result)
@@ -1239,10 +1488,11 @@ def stage_g0r(config, out, test, panels):
 
 
 def stage_refs(config, out, test, panels, val_batch):
-    """Section 2: the three reference checkpoints, one evaluation each, reported only. Nothing depends on them, so
-    they come last in run A (REF1 and REF2 may have been evaluated before, beside INIT). The profile is checked for
-    the 3B checkpoints; the 7B reference always runs as the official single process."""
-    result = {"val_batch": val_batch, "references": {}}
+    """Section 2: the three reference checkpoints, one evaluation each by the standard tool, reported only. Nothing
+    depends on them, so they come last in run A (under the official greedy path REF1 and REF2 may have been evaluated
+    before, beside INIT; its profile is checked for the 3B checkpoints, and the 7B reference always runs as the
+    single process)."""
+    result = {"val_batch": val_batch, "tool": tool_state(out).get("tool"), "references": {}}
     for keys, equivalent in ((("REF1", "REF2"), True), (("REF3",), False)):
         runs = evaluations(config, [("eval-" + key.lower(), config.models[key]) for key in keys], val_batch, test,
                            panels, ("ALL", "S"), equivalent=equivalent)
@@ -1571,12 +1821,19 @@ def census_scores(config, out, base, label, files):
     return ranks, [row for row in rows if row["kind"] == "teacher"], facts
 
 
-def stage_census_smoke(config, out, test):
-    """The whole census path on the 256 questions of the smoke evaluation (greedy) and 16 of TRAIN-P (five samples
-    each), before any reading: questions, retrieval, sampling and scoring workers. The greedy trajectories are held
-    against the records of verl's smoke evaluation; the comparison is reported, 4.2 decides on S-sub."""
+def stage_census_smoke(config, out, test, smoke):
+    """The sampling module on the 256 questions of the smoke evaluation, before any reading. First an evaluation by it
+    (section 2, v1.2), held against the records of the official greedy path. Then the whole census path: those
+    questions greedy and 16 of TRAIN-P with five samples each, through the questions, retrieval, sampling and scoring
+    workers. Both comparisons are reported; 4.2 decides on S-sub."""
     items_path, items = census_items(config, out, test, "smoke.jsonl")
     retriever = census_retriever(config.retriever_url)
+    run_dir = sampler_run(config, SMOKE_SAMPLER_RUN, config.models["INIT"], items_path, smoke["rows"])
+    summarise_validation(run_dir, SMOKE_SAMPLER_RUN, smoke["rows"], smoke["order_sha256"], {}, ())
+    _, ours = read_records(run_dir / "val" / "val_1.jsonl", smoke["rows"], smoke["order_sha256"])
+    _, theirs = read_records(out / "runs" / SMOKE_RUN / "val" / "val_1.jsonl", smoke["rows"], smoke["order_sha256"])
+    evaluation_check = dict(dgr_lanes.records_equal(theirs, ours), run=SMOKE_SAMPLER_RUN, reference=SMOKE_RUN,
+                            seconds=read_json(run_dir / "run_done.json")["seconds"])
     base = census_base(config, items_path)
     chunks = census_jobs(items, (dgr_census.GREEDY,), 64, "smoke", "greedy") + census_jobs(
         items, tuple(range(dgr_census.SAMPLES)), 20, "trainp", "sampled")
@@ -1584,8 +1841,7 @@ def stage_census_smoke(config, out, test):
     ranks, teacher, scoring = census_scores(config, out, base, "smoke-score", files)
     records = census_records(files)
     greedy = {record["row"]: record for record in records if record["sample"] == dgr_census.GREEDY}
-    with open(out / "runs" / "smoke-init" / "val" / "val_1.jsonl", encoding="ascii") as stream:
-        verl = {test["smoke_rows"][record["pos"]]: record for record in map(json.loads, filter(str.strip, stream))}
+    verl = {test["smoke_rows"][record["pos"]]: record for record in theirs}
     if set(verl) != set(greedy):
         raise Stop("G0-C smoke: the smoke evaluation covers other questions")
     pairs = [(greedy[row], verl[row]) for row in sorted(verl)]
@@ -1593,6 +1849,7 @@ def stage_census_smoke(config, out, test):
     result = {"questions": len(pairs), "flips": sum(ours["em"] != theirs["em"] for ours, theirs in pairs),
               "same_answer": sum((ours["answer"] or "")[:200] == (theirs["answer"] or "") for ours, theirs in pairs),
               "same_length": sum(ours["response_tokens"] == theirs["response_tokens"] for ours, theirs in pairs),
+              "reference": SMOKE_RUN, "evaluation": evaluation_check,
               "retriever": retriever, "counts": dgr_census.record_counts(records),
               # generation.py pads observations before it cuts them at 500 tokens; right padding is assumed
               "padding_side": read_json(tokenizer).get("padding_side", "right") if tokenizer.is_file() else None,
@@ -1646,15 +1903,18 @@ def chunk_state(directory):
         return []
 
 
-def census_phase(config, out, plan, cpu_only=False):
-    """Run one phase of the census: one worker per GPU (or CPU worker) takes the plan's chunks in turn. Finished
-    chunks of the same plan are kept. The phase is finished when its chunks are: a worker that does not exit after
-    that is stopped, and so are all of them when no chunk was finished for config.census["stall_seconds"] (the
-    command then stops and the next call goes on from the finished chunks). Returns (chunk files in order, what the
-    phase cost)."""
+def census_phase(config, out, plan, cpu_only=False, root=None):
+    """Run one phase of the sampling module: one worker per GPU (or CPU worker) takes the plan's chunks in turn.
+    Finished chunks of the same plan are kept. The phase is finished when its chunks are: a worker that does not exit
+    after that is stopped, and so are all of them when no chunk was finished for config.census["stall_seconds"] (the
+    command then stops and the next call goes on from the finished chunks). `root`: where the phase keeps its
+    directory (the census: out/g0c; an evaluation: its run directory). Returns (chunk files in order, what the phase
+    cost)."""
+    root = out / "g0c" if root is None else Path(root)
+    owner = "G0-C" if root == out / "g0c" else root.name
     identity = {key: plan[key] for key in ("phase", "model", "items_sha256", "chunks")}
     key = dgr_census.digest([dgr_census.CONTRACT_VERSION, identity])[:12]
-    directory = out / "g0c" / f"{plan['label']}-{key}"
+    directory = root / f"{plan['label']}-{key}"
     files = [directory / "chunks" / (chunk["name"] + ".jsonl") for chunk in plan["chunks"]]
     done_path = directory / "phase.json"
     missing = missing_chunks(directory, plan["chunks"])
@@ -1708,12 +1968,12 @@ def census_phase(config, out, plan, cpu_only=False):
     if missing or any(codes):
         failed = next((rank for rank, code in enumerate(codes) if code), 0)
         tail = ascii_tail(logs[failed], LOG_TAIL_UNFINISHED) or ""
-        (out / "g0c" / "worker_tail.txt").write_text(tail, encoding="ascii")
+        (root / "worker_tail.txt").write_text(tail, encoding="ascii")
         what = f"stalled (no chunk finished in {limit:.0f} seconds)" if stalled else "failed"
-        raise Stop(f"G0-C phase {plan['label']} {what} (exit codes {codes}, {len(missing)} chunks missing): "
+        raise Stop(f"{owner} phase {plan['label']} {what} (exit codes {codes}, {len(missing)} chunks missing): "
                    f"{tail[-2500:]}")
-    if (out / "g0c" / "worker_tail.txt").is_file():  # of an earlier attempt
-        (out / "g0c" / "worker_tail.txt").unlink()
+    if (root / "worker_tail.txt").is_file():  # of an earlier attempt
+        (root / "worker_tail.txt").unlink()
     facts = {"seconds": seconds, "gpu_wait_seconds": waited, "chunks": len(files), "resources": resources,
              "keepalive": sampler.keepalive, "finished_utc": utc_now()}
     write_json(done_path, facts)
@@ -1739,25 +1999,59 @@ def census_records(files):
     return records
 
 
-def census_verl_route(config, out, base, items, val_batch):
-    """4.2 when the paths disagree: the same questions through verl itself. A learning-rate-0 run samples five
-    responses of every question and an evaluation run gives the greedy ones; both record the token ids, from which
-    the trajectories are rebuilt, with the pools from searching the recorded queries again."""
+def census_verl_inputs(config, out, base):
+    """The parquet files of the questions for verl (the directory and what they hold), written once."""
     directory = out / "g0c" / "verl"
     if not (directory / "parquet.json").is_file():
         facts = json.loads(census_command(config, ["parquet", "--items", base["items"], "--out", directory],
                                           "verl inputs").strip().splitlines()[-1])
         write_json(directory / "parquet.json", facts)
-    steps = read_json(directory / "parquet.json")["steps"]
-    init = config.models["INIT"]
-    greedy = dict(run_settings(config, "census-greedy", "eval", init, str(directory / "greedy.parquet"), val_batch),
-                  record_responses=True)
-    sampled = dict(run_settings(config, "census-sample", "dryrun", init, str(directory / "greedy.parquet"), val_batch,
-                                seed=1, steps=steps, lr=0.0, skip_validation=True), record_responses=True,
-                   train_files=str(directory / "train.parquet"))
-    greedy_dir, ssub = launch(config, greedy), [item for item in items if item["panel"] == "ssub"]
+    return directory, read_json(directory / "parquet.json")
+
+
+def census_verl_greedy(config, out, base, items):
+    """4.2 (v1.2): S-sub by the official greedy path, one single-process evaluation at the official batch. The token
+    ids of its responses are kept: the verl route of the census rebuilds its greedy trajectories from them. Returns
+    (run directory, the EM of the questions in S-sub order)."""
+    directory, _ = census_verl_inputs(config, out, base)
+    settings = dict(run_settings(config, SSUB_RUN, "eval", config.models["INIT"], str(directory / "greedy.parquet"),
+                                 VAL_BATCH_OFFICIAL, greedy=True), record_responses=True)
+    run_dir = launch(config, settings)
+    require_greedy(config, run_dir)
+    ssub = [item for item in items if item["panel"] == "ssub"]
     order = dgr_panels.order_digest([(item["source"], None, position) for position, item in enumerate(ssub)])
-    summarise_validation(greedy_dir, "census-greedy", len(ssub), order, {}, ())
+    return run_dir, summarise_validation(run_dir, SSUB_RUN, len(ssub), order, {}, ())["em"]
+
+
+def path_consistency(config, out, test):
+    """4.2 (v1.2) on INIT: the greedy answers of the sampling module to the 2,100 questions of S-sub against those
+    of the official greedy path. Both are kept and reused: G0-R chooses the evaluation tool by this check and G0-C
+    its route. Returns (the check, the chunk files of the module's greedy trajectories, what their phase cost)."""
+    items_path, items = census_items(config, out, test)
+    options = sampler_options(config)  # after the choice of the tool: the ones the check was made with
+    base = dict(census_base(config, items_path), engine=options["engine"])
+    _, verl = census_verl_greedy(config, out, base, items)
+    files, facts = census_phase(config, out, dict(base, phase="sample", label="greedy", chunks=census_jobs(
+        items, (dgr_census.GREEDY,), options["chunk"], "ssub")))
+    ssub = [item for item in items if item["panel"] == "ssub"]
+    ours = {record["row"]: record["em"] for record in census_records(files)}
+    path = dgr_census.path_check(ours, {item["row"]: em for item, em in zip(ssub, verl)},
+                                 {item["row"]: item["source"] for item in ssub})
+    return dict(path, reference_run=SSUB_RUN), files, facts
+
+
+def census_verl_route(config, out, base, items, val_batch):
+    """4.2 when the paths disagree: the same questions through verl itself. A learning-rate-0 run samples five
+    responses of every question and the evaluation by the official greedy path gives the greedy ones; both record
+    the token ids, from which the trajectories are rebuilt, with the pools from searching the recorded queries
+    again."""
+    directory, facts = census_verl_inputs(config, out, base)
+    steps = facts["steps"]
+    greedy_dir, _ = census_verl_greedy(config, out, base, items)
+    sampled = dict(run_settings(config, "census-sample", "dryrun", config.models["INIT"],
+                                str(directory / "greedy.parquet"), val_batch, seed=1, steps=steps, lr=0.0,
+                                skip_validation=True), record_responses=True,
+                   train_files=str(directory / "train.parquet"))
     sampled_dir = launch_training(config, sampled)
     audit_updates(sampled_dir, steps)
     if (sampled_dir / "ckpt").is_dir():  # the weights are those of INIT (checked by the dry run of 4.6)
@@ -1807,11 +2101,10 @@ def stage_g0c(config, out, test, g0r, dry):
             base, phase="sample", label=label, chunks=census_jobs(items, samples, size, panel)))
         return files
 
-    files = sample("greedy", (dgr_census.GREEDY,), "ssub")
+    path, files, phases["greedy"] = path_consistency(config, out, test)  # the runs and chunks G0-R left are reused
     r0 = em_of(read_json(out / "runs" / g0r["r0_run"] / "run.json"))
     sources = {item["row"]: item["source"] for item in items if item["panel"] == "ssub"}
     official = {row: r0[row] for row in sources}
-    path = dgr_census.path_check({record["row"]: record["em"] for record in census_records(files)}, official, sources)
     path["r0_run"] = g0r["r0_run"]
     result = {"key": key, "path": path, "route": "sampler" if path["consistent"] else "verl", "retriever": retriever}
     say(event="census_path", route=result["route"], phi=path["phi"], em_difference=path["em_difference"])
@@ -1826,7 +2119,7 @@ def stage_g0c(config, out, test, g0r, dry):
     result["teacher"].update(
         span_tokens_mean=statistics.mean(row["tokens"] for row in teacher) if teacher else None,
         span_decodes_to_answer=statistics.mean(row["span_ok"] for row in teacher) if teacher else None)
-    if result["route"] == "verl":
+    if result["route"] == "verl":  # reported: the rebuilt greedy trajectories against the same questions of R0
         greedy = {record["row"]: record["em"] for record in records if record["sample"] == dgr_census.GREEDY}
         result["path_verl"] = dgr_census.path_check(greedy, official, sources)
     if not result["position_check"]["ok"]:
@@ -1872,7 +2165,8 @@ def f3_model(config, out, alpha):
 def f3_fillers(config, out, running, val_batch):
     """F3 evaluations for the lanes that `running` evaluations leave free. They are recorded as finished runs and read
     by the F3 stage only; a checkpoint that cannot be written here is left to that stage."""
-    profile = usable_profile(config) if val_batch == VAL_BATCH_OFFICIAL else None
+    lanes = tool_state(out).get("tool") == "verl" and val_batch == VAL_BATCH_OFFICIAL
+    profile = usable_profile(config) if lanes else None
     free = profile["lanes"] - config.lane_failures - running if profile else 0
     specs = []
     for alpha in F3_ALPHAS:
@@ -2024,7 +2318,7 @@ def bundle(out, experiment, verdict, reason, names, runs=()):
     for name in runs:
         run_dir = out / "runs" / name
         for part in ("run.json", "run_done.json", "events.jsonl", "fit_done.json", "log_scan.json", "keepalive.json",
-                     "profile_failed.json", "timing.json"):
+                     "profile_failed.json", "timing.json", "worker_tail.txt"):
             if (run_dir / part).is_file():
                 sections.append((f"{name}_{part}", (run_dir / part).read_bytes()))
         steps = read_steps(run_dir)
@@ -2111,9 +2405,11 @@ def run_g0a_selftest(config):
         # G0-R, the dry run, F3 and run B depend on nothing below: they may run even when the census sample stops
         stages["core"] = "PASS"
         record(False)
-        census = stage_census_smoke(config, out, test)
+        census = stage_census_smoke(config, out, test, smoke)
         stages["g0c_smoke"] = {name: census[name] for name in ("questions", "flips", "same_answer", "same_length",
                                                                "position_check", "teacher_rows")}
+        stages["g0c_smoke"]["evaluation"] = {name: census["evaluation"][name] for name in (
+            "identical", "different", "em_different", "seconds")}
         record(True)
 
     verdict, reason, _ = guarded(body)
@@ -2151,12 +2447,18 @@ def run_g0a(config):
         test, panels, _ = build_panels(config, out)
         with staged(out, "g0r"):
             g0r = stage_g0r(config, out, test, panels)
-        stages["g0r"] = {"reproduction": g0r["reproduction"]["verdict"], "val_batch": g0r["val_batch"],
-                         "phi": g0r["consistency"]["phi"],
+        tool = g0r["tool"]
+        stages["g0r"] = {"tool": tool["tool"], "r0_run": g0r["r0_run"], "r0_m6_S": g0r["r0"]["S"]["M6"],
+                         "sampler_rejected": tool.get("sampler_rejected"),
+                         "path": {key: (tool.get("path") or {}).get(key) for key in ("phi", "em_difference",
+                                                                                     "consistent")},
+                         "repeat_phi": (tool.get("repeat") or {}).get("phi"),
+                         "profile": (g0r.get("profile") or {}).get("accepted"),
+                         "p0_reproduction": g0r["reproduction"]["verdict"],
                          "published": {key: {"class": row["class"], "delta_m7": round(row["delta_m7"], 4)}
                                        for key, row in g0r["reproduction"].get("rows", {}).items()},
-                         "profile": (g0r.get("profile") or {}).get("accepted"),
-                         "repeated_questions_same_response_pct": g0r["decoding"].get("same_response_pct")}
+                         "repeated_questions_same_response_pct": {
+                             key: (facts or {}).get("same_response_pct") for key, facts in g0r["decoding"].items()}}
         with staged(out, "dryrun"):
             dry = stage_dryrun(config, out, g0r["val_batch"])
         stages["dryrun"] = {"tau": dry["tau"], "level": dry["level"], "steps": dry["steps_rule"]["steps"],
@@ -2186,7 +2488,7 @@ def run_g0a(config):
     verdict, reason, _ = guarded(body)
     return finish(out, "dgr_g0a", verdict, reason, stages,
                   ["env/env_g0a.json", "env/probe_g0a.json", "panels/summary.json", "template.json", "g0r.json",
-                   PROFILE_FILE, LEVEL_FILE, TIMELINE_FILE, "dryrun.json", "g0c.json", "g0c_rows.json",
+                   TOOL_FILE, PROFILE_FILE, LEVEL_FILE, TIMELINE_FILE, "dryrun.json", "g0c.json", "g0c_rows.json",
                    "g0c_examples.json",
                    "g0c/worker_tail.txt", "f3/selfcheck.json", "f3.json", "refs.json", "gpu_wait.json"],
                   ("eval-", "probe-", "dryrun-", "census-"))
@@ -2203,6 +2505,7 @@ def run_g0b(config):
                 raise Stop(f"{name} is missing: run A (run_g0a.sh) first")
         if read_json(out / "g0r.json").get("verdict") != "DONE":  # one that stopped, left by an earlier call
             raise Stop("g0r.json is not a finished G0-R: run A (run_g0a.sh) first")
+        chosen_tool(config)
         audit_updates(out / "runs" / "dryrun-init", DRYRUN_STEPS)  # it may have run before this check existed
         check_environment(config, out, "g0b")
         test, panels, _ = build_panels(config, out)
@@ -2212,8 +2515,8 @@ def run_g0b(config):
 
     verdict, reason, _ = guarded(body)
     return finish(out, "dgr_g0b", verdict, reason, stages,
-                  ["env/env_g0b.json", "runs/dryrun-init/log_scan.json", "g0b.json", PROFILE_FILE, LEVEL_FILE,
-                   TIMELINE_FILE, "gpu_wait.json"],
+                  ["env/env_g0b.json", "runs/dryrun-init/log_scan.json", "g0b.json", TOOL_FILE, PROFILE_FILE,
+                   LEVEL_FILE, TIMELINE_FILE, "gpu_wait.json"],
                   ("train-",))
 
 
@@ -2362,6 +2665,7 @@ def selftest():
     gpus = {"gpus": [{"index": 0, "processes": [{"pid": 7}, {"pid": 9}]}]}
     checks["gpu_gate"] = found[0]["matches"] and [row["pid"] for row in busy_gpus(gpus, table)] == [9]
     checks.update(selftest_v11())
+    checks.update(selftest_v12())
     checks.update(selftest_census())
     return all(checks.values()), checks
 
@@ -2408,6 +2712,42 @@ def selftest_v11():
                                     exists=lambda _: next(seen))
     checks["start_gate"] = waited > 0 and dgr_lanes.has_event(['{"event": "ready", "time": 1.0}\n']) and \
         not dgr_lanes.has_event(['{"event": "ready", "time"'])
+    return checks
+
+
+def selftest_v12():
+    """The parts added by protocol v1.2: the greedy switch of the official path, the check of what the engines
+    decoded with, and the evaluation record of the sampling module."""
+    from work3 import dgr_fast, dgr_train
+
+    class Codec:
+        def decode_raw(self, ids):
+            return "".join(chr(token) for token in ids)
+
+    checks = {}
+    cfg = argparse.Namespace(out=Path("/o"), train_files="/t", n_gpus=4, retriever_url="http://h/r", engineering={})
+    plain, greedy = (run_settings(cfg, "x", "eval", "/m", "/v", 256, greedy=flag) for flag in (False, True))
+    checks["greedy_settings"] = "greedy" not in plain and greedy == dict(plain, greedy=True)
+    base = {"run": "x", "mode": "eval", "run_dir": "/tmp/x", "model": "/m", "train_files": "/t", "val_files": "/v",
+            "val_batch_size": 256, "retriever_url": "http://h/r"}
+    library = "actor_rollout_ref.model.external_lib=work3.dgr_fast"
+    checks["greedy_worker_patch"] = library in dgr_train.compose(dict(base, greedy=True)) and \
+        library not in dgr_train.compose(base)
+    worker = {"rank": 0, "greedy": True, "used": {"0|1": 5}}
+    four = [dict(worker, rank=rank) for rank in range(4)]
+    checks["greedy_records"] = dgr_lanes.greedy_problem(four, 4) is None and all(
+        dgr_lanes.greedy_problem(records, 4) is not None for records in (
+            four[:3], [dict(record, used={"0|1": 4, "1|0.95": 1}) for record in four],
+            [dict(record, used={}) for record in four], [dict(record, greedy=False) for record in four]))
+    checks["greedy_key"] = dgr_fast.used_key(argparse.Namespace(temperature=0, top_p=1.0)) == \
+        dgr_lanes.GREEDY_USED == dgr_fast.GREEDY_USED and dgr_fast.used_key(None) == "absent" and \
+        dgr_fast.used_key(argparse.Namespace(temperature=1.0, top_p=0.95)) == "1|0.95"
+    text = "<search>q</search><information>d</information><answer> a </answer>"
+    record = {"source": "nq", "em": 1, "response_tokens": len(text),
+              "segments": [[1, [ord(char) for char in text[:17]]], [0, [ord(char) for char in text[17:]]]]}
+    checks["evaluation_row"] = dgr_census.evaluation_row(record, 7, 3, Codec()) == {
+        "pos": 7, "source": "nq", "index": 3, "score": 1.0, "em": 1, "answer": "a", "searches": 1,
+        "response_tokens": len(text)}
     return checks
 
 

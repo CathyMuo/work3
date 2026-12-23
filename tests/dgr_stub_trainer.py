@@ -3,7 +3,8 @@
 leaves the files of a run behind. <STUB_PLAN> (a JSON file) says how each run behaves: {run name or its prefix:
 {"act": ..., "seconds": reported validation seconds, "work": seconds it really takes}}. Acts:
 ok, wrong (one record differs), crash, preempt, small_cache, few_workers, two_validations, hang (never ready, with a
-child process in its session), stall (ready, then writes nothing)."""
+child process in its session), stall (ready, then writes nothing), sampled (the engines of a greedy evaluation
+received sampling parameters), not_first (they took tokens that were not the most probable ones)."""
 
 import json
 import os
@@ -81,12 +82,16 @@ def train(settings_path):
     (run_dir / "val" / "val_1.jsonl").write_text("".join(json.dumps(record) + "\n" for record in found))
     for number in range(1, 3 if act == "two_validations" else 2):
         (run_dir / "val" / f"val_{number}.summary.json").write_text(json.dumps({"consistent": True, "mismatch": []}))
-    if fast:
+    greedy = bool(settings.get("greedy"))
+    if fast or greedy:  # what work3.dgr_fast leaves in every GPU worker
         for rank in range(WORKERS - (act == "few_workers")):
             (run_dir / f"worker_{rank}.json").write_text(json.dumps({
-                "rank": rank, "level": fast["level"], "blocks": fast["blocks"], "calls": {"generate": 3},
-                "seconds": {"generate": 1.5}, "syncs": 1, "peak_mib": {"generate": 50000},
-                "headroom_mib": {"generate": plan.get("headroom", 20000)}}))
+                "rank": rank, "level": fast.get("level", "official"), "blocks": fast.get("blocks"),
+                "calls": {"generate": 3}, "seconds": {"generate": 1.5}, "syncs": 1, "peak_mib": {"generate": 50000},
+                "headroom_mib": {"generate": plan.get("headroom", 20000)}, "greedy": greedy,
+                "used": {"0|1": 3} if greedy and act != "sampled" else {"1|0.95": 3},
+                "token_ranks": {"first": 900, "other": 4 if act == "not_first" or not greedy else 0, "unknown": 0}}))
+    if fast:
         (run_dir / "timing.json").write_text(json.dumps({"seconds": {"loop": 2.0}}))
     event(event="validation", seconds=plan.get("seconds", 100.0))
     event(event="finished", time=time.time())

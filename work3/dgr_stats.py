@@ -1,6 +1,6 @@
 """Statistics and decision rules of the DGR first batch.
 
-Frozen protocol: research/protocols/dgr_p1_v1_1.md (sections 1.5-1.8, 2, 3.2-3.6, 5.3; the confirmation rule of
+Frozen protocol: research/protocols/dgr_p1_v1_2.md (sections 1.5-1.8, 2, 3.2-3.6, 5.3; the confirmation rule of
 section 9 is a plan and is only provided here as a function with explicit arguments). Every quantity is in percent
 points (EM in [0, 100]). An EM vector is a sequence indexed by test row position holding 0 or 1; a panel is a mapping
 data_source -> list of row positions.
