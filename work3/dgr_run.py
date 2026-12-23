@@ -1,15 +1,18 @@
-"""Orchestrator of the DGR first batch on the factory machine (protocol research/protocols/dgr_p1_v1.md):
+"""Orchestrator of the DGR first batch on the factory machine (protocol research/protocols/dgr_p1_v1_1.md):
 
     python -m work3.dgr_run g0a --selftest   checks before any reading: the offline selftest, model fingerprints,
-                                              trainer interface probe, retrieval server, panels (1.3), the
-                                              256-question evaluation of INIT (recorded means equal verl's
+                                              trainer interface probe, retrieval server, panels (1.3), the prompt
+                                              template of both parquet files and the chat template of INIT (1.2),
+                                              the 256-question evaluation of INIT (recorded means equal verl's
                                               per-source means), the F3 self-check of 5.2 (alpha 1 gives INIT,
                                               alpha 0 gives BASE0, tensor by tensor) and, last, the census workers
                                               on the same questions (only G0-C needs that last check)
     python -m work3.dgr_run g0a              run A of section 8 in its order: G0-R (section 2), the
                                               learning-rate-0 dry run (4.6), G0-C (4.1 to 4.5 and the self-teacher
-                                              premises of 7.2; work3.dgr_census) and F3 (section 5); `--skip f3`
-                                              ends after G0-C and leaves F3 to a later call
+                                              premises of 7.2; work3.dgr_census) and F3 (section 5), then the
+                                              three reference checkpoints of section 2 (reported only); `--skip f3`
+                                              ends after G0-C and leaves F3 and the references to a later call,
+                                              `--skip refs` ends after F3
     python -m work3.dgr_run g0b              run B of section 8: G0-B (section 3); it needs G0-R and the dry run
     python -m work3.dgr_run selftest         offline checks on synthetic data (no GPU, verl or data)
 
@@ -21,6 +24,12 @@ updates that would destroy the policy under the official code; every continued-t
 audited for them, and a run that had one stops the command before its validation is read and is not repeated. Resource
 readings are reported only. Screening summaries read TEST-S only; the full test set is summarised only for the G0-R
 evaluations of the official checkpoints, and TEST-C is never summarised.
+Evaluations at the official batch may run under an equivalent profile (section 2 of v1.1, an engineering parameter;
+work3.dgr_shards): several processes on the same GPUs, each on whole 256-row blocks of the test set, or one process
+that keeps the weights on the GPU. G0-R accepts a profile only when INIT's records under it equal the official ones
+question by question; an evaluation under it that cannot be used is repeated by the official single process. A
+continued-training run saves its last checkpoint without validating; the checkpoint is then evaluated like any
+other model directory.
 Standard library only at import time (pyarrow and torch are used by subprocesses); Python 3.9 compatible.
 """
 
@@ -42,20 +51,21 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from work3 import dgr_census, dgr_census_gpu, dgr_panels, dgr_stats
+from work3 import dgr_census, dgr_census_gpu, dgr_panels, dgr_shards, dgr_stats
 from work3.asset_formats import redact
 from work3.asset_inventory import code_fingerprint, gpu_facts, nearest, process_table, summarize_model, utc_now
-from work3.dgr_train import compare_blobs
+from work3.dgr_train import FROZEN, compare_blobs
 from work3.dgr_verl import is_under
 from work3.mv_core import chunks_of, read_chunk, reset_claims, sha256_file, stop_processes
 from work3.rspo_bundle import PART_MAX, build, parse, part_names, split
 
 REPO = Path(__file__).resolve().parents[1]
-PROTOCOL = "research/protocols/dgr_p1_v1.md"
-PROTOCOL_VERSION = "DGR-P1-v1"
-PROTOCOL_SHA256 = "3b1cd0b6667075737539f7d95e81aa02826a164970ddbb0410ec1bcc4f1509b9"
+PROTOCOL = "research/protocols/dgr_p1_v1_1.md"
+PROTOCOL_VERSION = "DGR-P1-v1.1"
+PROTOCOL_SHA256 = "2a917a455dc64c55d2d061763899001f6ed1865bf9bc048a2e4cb10751c8f240"
 CODE_FILES = ("scripts/dgr/run_g0a.sh", "scripts/dgr/run_g0b.sh", "work3/dgr_run.py", "work3/dgr_stats.py",
-              "work3/dgr_panels.py", "work3/dgr_verl.py", "work3/dgr_train.py", "work3/dgr_extrap.py",
+              "work3/dgr_panels.py", "work3/dgr_shards.py", "work3/dgr_verl.py", "work3/dgr_train.py",
+              "work3/dgr_extrap.py",
               "work3/dgr_census.py", "work3/dgr_census_gpu.py", "work3/rspo_text.py", "work3/answer_prior_text.py",
               "work3/mv_core.py", "work3/mv_votes.py", "work3/sr1_reference.json", "work3/rspo_bundle.py",
               "work3/asset_inventory.py", "work3/asset_formats.py", "work3/wiki_rsi_progress.py", PROTOCOL)
@@ -191,6 +201,10 @@ class Config:
                                   "max_num_seqs": args.census_chunk,
                                   "max_num_batched_tokens": args.census_max_num_batched_tokens}}
         self.out = Path(args.out).resolve() if args.out else progress_root() / OUT_NAME
+        self.profiles = dgr_shards.candidates(args.eval_shards, args.eval_shard_memory,
+                                              args.gpu_memory_utilization, not args.eval_offload_weights)
+        self.shard_reserve_gib = args.eval_shard_reserve_gib
+        self.shard_ready_seconds = args.eval_shard_ready_minutes * 60.0
         self.gpu_wait = not args.no_gpu_wait
         self.skip = tuple(getattr(args, "skip", None) or ())
 
@@ -214,6 +228,20 @@ def add_common(parser):
     parser.add_argument("--census-score-tokens", type=int, default=24576, help="engineering: fp32 batch, in tokens")
     parser.add_argument("--census-stall-minutes", type=float, default=CENSUS_STALL_SECONDS / 60.0,
                         help="engineering: stop a G0-C phase that finished no chunk for this long (0: never)")
+    parser.add_argument("--eval-shards", type=int, default=2,
+                        help="engineering: processes of the equivalent evaluation profile G0-R tries first "
+                             "(1: one process with the weights kept on the GPU; 0: official evaluation only)")
+    parser.add_argument("--eval-shard-memory", default="auto",
+                        help="engineering: GPU memory fraction of each of those processes, in starting order "
+                             "(auto: worked out from the free memory when each one starts)")
+    parser.add_argument("--eval-offload-weights", action="store_true",
+                        help="engineering: the profile's processes move the weights off the GPU between calls")
+    parser.add_argument("--eval-shard-reserve-gib", type=float, default=None,
+                        help="engineering: GiB every GPU must keep free per process beyond the weights and caches "
+                             "of the processes (default 2)")
+    parser.add_argument("--eval-shard-ready-minutes", type=float, default=15.0,
+                        help="engineering: give a profile up when one of its processes is not ready by then "
+                             "(an evaluation process was ready after about 80 s on the factory machine)")
     parser.add_argument("--no-gpu-wait", action="store_true", help="do not wait for the GPUs to be free")
 
 
@@ -453,6 +481,47 @@ def build_panels(config, out):
     return test, panels, smoke
 
 
+# ----------------------------------------------------------------------------- prompt template (1.2, v1.1)
+
+TEMPLATE_SAMPLES = 64
+TEMPLATE_SCRIPT = """import sys
+from transformers import AutoTokenizer
+from work3 import dgr_panels as p
+from work3.rspo_text import TEMPLATE
+train, test, init, base, out, count = sys.argv[1:7]
+report, samples = {}, []
+for name, path in (('test', test), ('train', train)):
+    prompts = p.read_prompts(path)
+    report[name] = p.template_report(prompts, TEMPLATE)
+    samples += p.spread(prompts, int(count))
+report['chat'] = p.chat_report(samples, {'INIT': AutoTokenizer.from_pretrained(init),
+                                         'BASE0': AutoTokenizer.from_pretrained(base)})
+open(out, 'w').write(p.dump(report))
+"""
+
+
+def stage_template(config, out):
+    """Section 1.2 (v1.1): the prompts of both parquet files are the official template, and INIT's tokenizer renders
+    and tokenizes them as BASE0's does (training used BASE0's). CPU only; a failure is a technical stop."""
+    path = out / "template.json"
+    if path.is_file():
+        path.unlink()
+    done = subprocess.run([config.python, "-B", "-c", TEMPLATE_SCRIPT, config.train_files, config.test_files,
+                           config.models["INIT"], config.models["BASE0"], str(path), str(TEMPLATE_SAMPLES)],
+                          cwd=str(REPO), env=child_env(config, cpu_only=True), capture_output=True, text=True,
+                          errors="replace")
+    if done.returncode != 0 or not path.is_file():
+        raise Stop(f"template check did not run (1.2): {done.stderr[-1500:]}")
+    report = read_json(path)
+    failed = [name for name in ("test", "train", "chat") if not report[name]["ok"]]
+    report["verdict"] = "FAIL" if failed else "PASS"
+    write_json(path, report)
+    if failed:
+        raise Stop(f"template check failed (1.2) in {failed}: "
+                   f"{json.dumps({name: report[name] for name in failed}, ensure_ascii=True)[:900]}")
+    return report
+
+
 # ----------------------------------------------------------------------------- one run
 
 def run_settings(config, name, mode, model, val_files, val_batch, seed=1, steps=0, lr=0.0, kl=0.001,
@@ -484,6 +553,16 @@ def check_process(config, run_dir, required):
                    f"expected under {config.sr1_root}")
 
 
+def set_aside(run_dir):
+    """Move the directory of an attempt that did not finish out of the way; it is kept for inspection."""
+    stamp = time.strftime("%Y%m%d%H%M%S")
+    target, count = run_dir.with_name(f"{run_dir.name}.failed-{stamp}"), 1
+    while target.exists():
+        count += 1
+        target = run_dir.with_name(f"{run_dir.name}.failed-{stamp}-{count}")
+    run_dir.rename(target)
+
+
 def launch(config, settings):
     """Run one verl job; a finished run with the same settings is reused. Returns the run directory."""
     run_dir = Path(settings["run_dir"])
@@ -498,7 +577,7 @@ def launch(config, settings):
         if (run_dir / "train.log").is_file():  # an attempt that crashed or was killed
             refuse_nonfinite(run_dir, scan_run(run_dir, settings["steps"]))
     if run_dir.exists():
-        run_dir.rename(run_dir.with_name(run_dir.name + ".failed-" + time.strftime("%Y%m%d%H%M%S")))
+        set_aside(run_dir)
     run_dir.mkdir(parents=True)
     write_json(run_dir / "settings.json", settings)
     waited = wait_for_gpus(config, settings["run"])
@@ -563,9 +642,350 @@ def summarise_validation(run_dir, name, rows, order, panels, halves):
     return dict(out, em=em)
 
 
-def evaluation(config, name, model, val_batch, test, panels, halves=("S",)):
-    run_dir = launch(config, run_settings(config, name, "eval", model, config.test_files, val_batch))
+# ----------------------------------------------------------------------------- equivalent evaluation (section 2, v1.1)
+
+PROFILE_FILE = "eval_profile.json"
+PROFILE_POLL_SECONDS = 5.0
+BLOCKS_WAIT_SECONDS = 180.0  # the engine's line may reach the log a little after the process reports it is ready
+MAX_TOKENS = FROZEN["max_prompt_length"] + FROZEN["max_response_length"]  # the longest sequence an engine holds
+SHARD_SCRIPT = """import json, sys
+from work3 import dgr_panels as p
+source, plan_path = sys.argv[1:3]
+plan = json.load(open(plan_path))
+for item in plan['shards']:
+    p.write_subset(source, item['positions'], item['file'])
+    rows = p.read_parquet_rows(item['file'])
+    item.update(rows=len(rows), order_sha256=p.order_digest(rows))
+    del item['positions']
+open(plan['manifest'], 'w').write(p.dump(plan))
+"""
+
+
+def shard_files(config, test, shards):
+    """The parquet file and row positions of every shard (work3.dgr_shards.plan), written once per shard count. One
+    shard is the test set itself."""
+    positions = dgr_shards.plan(test["rows"], shards)
+    if shards == 1:
+        return [{"file": config.test_files, "rows": test["rows"], "order_sha256": test["order_sha256"]}], positions
+    directory = config.out / "shards" / str(shards)
+    manifest = directory / "manifest.json"
+    wanted = {"source": config.test_files, "source_order_sha256": test["order_sha256"], "block": dgr_shards.BLOCK,
+              "positions_sha256": [dgr_shards.positions_digest(rows) for rows in positions]}
+    if manifest.is_file():
+        found = read_json(manifest)
+        if all(found.get(key) == value for key, value in wanted.items()) and all(
+                os.path.isfile(item["file"]) and item["rows"] == len(rows)
+                for item, rows in zip(found["shards"], positions)):
+            return found["shards"], positions
+    directory.mkdir(parents=True, exist_ok=True)
+    plan = dict(wanted, manifest=str(manifest), shards=[{"file": str(directory / f"shard-{number}.parquet"),
+                                                         "positions": rows} for number, rows in enumerate(positions)])
+    write_json(directory / "plan.json", plan)
+    done = subprocess.run([config.python, "-B", "-c", SHARD_SCRIPT, config.test_files, str(directory / "plan.json")],
+                          cwd=str(REPO), env=child_env(config, cpu_only=True), capture_output=True, text=True,
+                          errors="replace")
+    if done.returncode != 0 or not manifest.is_file():
+        raise dgr_shards.Failure(f"shard files: {done.stderr[-800:]}")
+    return read_json(manifest)["shards"], positions
+
+
+def read_lines(path):
+    if not Path(path).is_file():
+        return []
+    with open(path, encoding="utf-8", errors="replace") as stream:
+        return stream.readlines()
+
+
+def wait_ready(process, shard_dir, seconds, poll=PROFILE_POLL_SECONDS, clock=time.time, sleep=time.sleep):
+    """Until the shard's process built its workers and waits at the gate; Failure when it ended or took too long."""
+    deadline = clock() + seconds
+    while not dgr_shards.has_event(read_lines(shard_dir / "events.jsonl")):
+        if process.poll() is not None:
+            raise dgr_shards.Failure(f"{shard_dir.name}: the process ended before it was ready "
+                                     f"(exit {process.poll()}): {ascii_tail(shard_dir / 'train.log', 1200)}")
+        if clock() > deadline:
+            raise dgr_shards.Failure(f"{shard_dir.name}: not ready after {seconds:.0f} s")
+        sleep(poll)
+
+
+def wait_blocks(shard_dir, seconds=BLOCKS_WAIT_SECONDS, poll=PROFILE_POLL_SECONDS, clock=time.time, sleep=time.sleep):
+    """The cache blocks the engine of a ready process reported in its log, or None when the line does not come."""
+    deadline = clock() + seconds
+    while True:
+        blocks = dgr_shards.parse_blocks(read_lines(shard_dir / "train.log"))
+        if blocks is not None or clock() > deadline:
+            return blocks
+        sleep(poll)
+
+
+def cache_block_mib(model):
+    """MiB of one cache block of the model directory (from its config.json)."""
+    try:
+        return dgr_shards.block_bytes(read_json(Path(model) / "config.json")) / 2 ** 20
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise dgr_shards.Failure(f"cache block size of {model}: {error!r}")
+
+
+def wait_exit(processes, poll=PROFILE_POLL_SECONDS, sleep=time.sleep):
+    """Until every process ended; the first non-zero exit is a Failure (the caller stops the others)."""
+    while True:
+        codes = [process.poll() for process in processes]
+        if any(code not in (None, 0) for code in codes):
+            raise dgr_shards.Failure(f"process exit codes {codes} (None: still running)")
+        if all(code == 0 for code in codes):
+            return
+        sleep(poll)
+
+
+def shard_records(config, shard_dir, item, number):
+    """One finished shard: it used the reviewed trainer, its engine preempted nothing, its single validation call is
+    consistent with verl's metrics and its records are the rows of its file in order."""
+    if not (shard_dir / "fit_done.json").is_file():
+        raise dgr_shards.Failure(f"shard {number}: no fit_done.json")
+    check_process(config, shard_dir, required=True)
+    if any(dgr_shards.PREEMPTED in line for line in read_lines(shard_dir / "train.log")):
+        raise dgr_shards.Failure(f"shard {number}: the engine preempted a sequence (not enough cache)")
+    summaries = sorted((shard_dir / "val").glob("val_*.summary.json"))
+    if len(summaries) != 1 or not read_json(summaries[0])["consistent"]:
+        raise dgr_shards.Failure(f"shard {number}: {len(summaries)} validation calls, or one that differs from verl")
+    try:
+        _, records = read_records(shard_dir / "val" / summaries[0].name.replace(".summary.json", ".jsonl"),
+                                  item["rows"], item["order_sha256"])
+    except Stop as error:
+        raise dgr_shards.Failure(f"shard {number}: {error}")
+    return records
+
+
+def collect_logs(run_dir, shards, limit):
+    """The run's train.log: the tail of every shard's log (validation metrics withheld), for the return bundle."""
+    with open(run_dir / "train.log", "w", encoding="utf-8") as log:
+        for settings in shards:
+            log.write(f"==== {settings['run']} ====\n{ascii_tail(Path(settings['run_dir']) / 'train.log', limit)}\n")
+
+
+def profile_failed(run_dir, shards, profile, error, memory, seconds):
+    collect_logs(run_dir, shards, 6000)
+    write_json(run_dir / "profile_failed.json", {"profile": profile, "reason": str(error)[:1500], "memory": memory,
+                                                 "seconds": seconds})
+
+
+def launch_profile(config, name, model, profile, test):
+    """One evaluation under an equivalent profile; a finished one with the same settings is reused. Returns the run
+    directory, which then holds the merged records in the layout of a single run. Raises dgr_shards.Failure when
+    the attempt cannot be used; nothing of it is recorded as done."""
+    target = dict(run_settings(config, name, "eval", model, config.test_files, VAL_BATCH_OFFICIAL), profile=profile)
+    run_dir = Path(target["run_dir"])
+    if finished(target):
+        return run_dir
+    require_reviewed_tree(config)
+    items, positions = shard_files(config, test, profile["shards"])
+    if run_dir.exists():
+        set_aside(run_dir)
+    run_dir.mkdir(parents=True)
+    several = profile["shards"] > 1
+    gate = run_dir / "gate" if several else None
+    shards = []
+    for number, item in enumerate(items):
+        settings = run_settings(config, f"{name}.s{number}", "eval", model, item["file"], VAL_BATCH_OFFICIAL)
+        settings["run_dir"] = str(run_dir / "shards" / str(number))
+        settings["engineering"] = dict(settings["engineering"], param_offload=not profile["keep_weights"])
+        if not several:
+            settings["engineering"]["gpu_memory_utilization"] = profile["memory"][number]
+        else:  # its share of the GPU memory is set when it starts
+            settings["start_gate"] = str(gate)
+        shards.append(settings)
+    waited = wait_for_gpus(config, name)
+    say(event="run_start", run=name, mode="eval", profile=profile, gpu_wait_seconds=waited)
+    memory = {"before_mib": dgr_shards.used_mib(gpu_facts().get("gpus", [])), "ready_mib": []}
+    sampler = ResourceSampler()
+    sampler.start()
+    started = time.time()
+    processes, logs = [], []
+    try:
+        if several:  # every engine must hold its whole share of a batch at the longest sequence (work3.dgr_shards)
+            needed = dgr_shards.blocks_needed(VAL_BATCH_OFFICIAL, config.n_gpus, MAX_TOKENS)
+            block_mib = cache_block_mib(model)
+            memory["cache"] = {"blocks_needed": needed, "block_mib": round(block_mib, 4),
+                               "target_mib": round(dgr_shards.blocks_for(needed) * block_mib, 1), "processes": []}
+            footprint = dgr_shards.FOOTPRINT_GIB * 1024
+        for number, settings in enumerate(shards):
+            shard_dir = Path(settings["run_dir"])
+            shard_dir.mkdir(parents=True)
+            if several:
+                free = dgr_shards.min_free_mib(gpu_facts().get("gpus", []))
+                fraction = profile["memory"][number] if profile["memory"] != dgr_shards.AUTO else \
+                    dgr_shards.auto_fraction(free, footprint, memory["cache"]["target_mib"])
+                settings["engineering"]["gpu_memory_utilization"] = fraction
+                entry = {"run": settings["run"], "free_mib": free, "fraction": fraction,
+                         "footprint_assumed_mib": round(footprint, 1)}
+                memory["cache"]["processes"].append(entry)
+            write_json(shard_dir / "settings.json", settings)
+            logs.append(open(shard_dir / "train.log", "w", encoding="utf-8", errors="replace"))
+            processes.append(subprocess.Popen(
+                [config.python, "-B", "-m", "work3.dgr_train", "run", "--settings", str(shard_dir / "settings.json")],
+                cwd=config.sr1_root, env=dict(child_env(config), PYTHONUNBUFFERED="1"), stdout=logs[-1],
+                stderr=subprocess.STDOUT, start_new_session=True))
+            if several:  # the next process starts when this one holds its memory
+                wait_ready(processes[-1], shard_dir, config.shard_ready_seconds)
+                entry["blocks"] = wait_blocks(shard_dir, min(BLOCKS_WAIT_SECONDS, config.shard_ready_seconds))
+                memory["ready_mib"].append(dgr_shards.used_mib(gpu_facts().get("gpus", [])))
+                if not dgr_shards.blocks_enough(entry["blocks"], needed):
+                    raise dgr_shards.Failure(f"{settings['run']}: its engine reports a cache of {entry['blocks']} "
+                                             f"blocks, {needed} are needed beside the share kept free")
+                if free is not None:
+                    seen = dgr_shards.observed_footprint(free, entry["blocks"], fraction, block_mib)
+                    entry["footprint_mib"] = round(seen, 1)
+                    if 1024 <= seen <= 48 * 1024:  # the next process is sized with what this one was seen to hold
+                        footprint = seen + 512
+        if several:
+            entries = memory["cache"]["processes"]
+            held = [entry["footprint_mib"] + entry["blocks"] * block_mib if "footprint_mib" in entry else None
+                    for entry in entries]
+            memory["gate"] = dgr_shards.gate_memory(gpu_facts().get("gpus", []), entries[0]["free_mib"], held,
+                                                    config.shard_reserve_gib)
+            if not memory["gate"]["ok"]:
+                raise dgr_shards.Failure(f"not enough free GPU memory to start validating: {memory['gate']}")
+            gate.write_text("go\n", encoding="ascii")
+        wait_exit(processes)
+    except dgr_shards.Failure as error:
+        stop_processes(processes)
+        for log in logs:
+            log.close()
+        say(event="run_end", run=name, returncode="profile failed", seconds=round(time.time() - started, 1))
+        profile_failed(run_dir, shards, profile, error, memory, round(time.time() - started, 1))
+        raise
+    except BaseException:
+        stop_processes(processes)
+        raise
+    finally:
+        resources = sampler.stop()
+        for log in logs:
+            log.close()
+    seconds = round(time.time() - started, 1)
+    say(event="run_end", run=name, returncode=0, seconds=seconds)
+    try:
+        parts = [shard_records(config, Path(settings["run_dir"]), item, number)
+                 for number, (settings, item) in enumerate(zip(shards, items))]
+        records = dgr_shards.merge_records(parts, positions)
+    except dgr_shards.Failure as error:
+        profile_failed(run_dir, shards, profile, error, memory, seconds)
+        raise
+    (run_dir / "val").mkdir()
+    with open(run_dir / "val" / "val_1.jsonl", "w", encoding="ascii") as stream:
+        for record in records:
+            stream.write(json.dumps(record, ensure_ascii=True, sort_keys=True) + "\n")
+    write_json(run_dir / "val" / "val_1.summary.json", {"consistent": True, "mismatch": [], "records": len(records),
+                                                        "shards": [len(part) for part in parts]})
+    with open(run_dir / "events.jsonl", "w", encoding="ascii") as events:
+        for settings in shards:
+            events.writelines(line for line in read_lines(Path(settings["run_dir"]) / "events.jsonl")
+                              if line.endswith("\n"))
+    collect_logs(run_dir, shards, 1800)
+    write_json(run_dir / "run_done.json", {
+        "settings": target, "seconds": seconds, "gpu_wait_seconds": waited, "resources": resources,
+        "keepalive": sampler.keepalive, "memory": memory, "finished_utc": utc_now(),
+        "shards": [{"run": settings["run"], "rows": item["rows"],
+                    "gpu_memory_utilization": settings["engineering"]["gpu_memory_utilization"],
+                    "cache_blocks": dgr_shards.parse_blocks(read_lines(Path(settings["run_dir"]) / "train.log")),
+                    "validation_seconds": next((json.loads(line).get("seconds") for line in read_lines(
+                        Path(settings["run_dir"]) / "events.jsonl") if '"event": "validation"' in line), None)}
+                   for settings, item in zip(shards, items)]})
+    return run_dir
+
+
+def accepted_profile(out):
+    """The equivalent profile G0-R accepted in this output directory, or None."""
+    path = Path(out) / PROFILE_FILE
+    state = read_json(path) if path.is_file() else {}
+    return state.get("accepted") if state.get("decided") else None
+
+
+def usable_profile(config):
+    """The accepted profile, while this call still lists it among its candidates (--eval-shards 0 lists none, so
+    that a profile can be left without touching what G0-R recorded)."""
+    profile = accepted_profile(config.out)
+    return profile if profile is not None and profile in config.profiles else None
+
+
+def note_fallback(out, name, error):
+    """An evaluation that left the accepted profile: the reason is kept where the return bundle carries it (the
+    attempt's own directory is set aside by the official run that follows)."""
+    path = Path(out) / PROFILE_FILE
+    state = read_json(path) if path.is_file() else {}
+    state.setdefault("fallbacks", []).append({"run": name, "reason": str(error)[:600], "utc": utc_now()})
+    write_json(path, state)
+
+
+def finished_evaluation(official):
+    """The record of a finished evaluation with these official settings, run by the official single process or
+    under an equivalent profile, or None."""
+    path = Path(official["run_dir"]) / "run_done.json"
+    done = read_json(path) if path.is_file() else {}
+    settings = dict(done.get("settings") or {})
+    settings.pop("profile", None)
+    return done if settings == official else None
+
+
+def evaluation(config, name, model, val_batch, test, panels, halves=("S",), equivalent=True):
+    """One evaluation of a model directory on the whole test set. At the official batch it runs under the accepted
+    equivalent profile when there is one (equivalent=False: never, for models the profile was not sized for); an
+    attempt that cannot be used is repeated by the official single process."""
+    official = run_settings(config, name, "eval", model, config.test_files, val_batch)
+    run_dir = None
+    if finished_evaluation(official):
+        run_dir = Path(official["run_dir"])
+        check_process(config, run_dir, required=False)
+    elif equivalent and val_batch == VAL_BATCH_OFFICIAL and usable_profile(config):
+        try:
+            run_dir = launch_profile(config, name, model, usable_profile(config), test)
+        except dgr_shards.Failure as error:
+            say(event="profile_fallback", run=name, reason=str(error)[:400])
+            note_fallback(config.out, name, error)
+    if run_dir is None:
+        run_dir = launch(config, official)
     return summarise_validation(run_dir, name, test["rows"], test["order_sha256"], panels, halves)
+
+
+def stage_profile(config, out, test, panels, official):
+    """Section 2 (v1.1): try the candidate profiles on INIT in order and accept the first whose records equal the
+    official evaluation's question by question. Decided once per list of candidates; the outcome only says how later
+    evaluations are run."""
+    path = out / PROFILE_FILE
+    state = read_json(path) if path.is_file() else {}
+    if state.get("decided") and state.get("candidates") == config.profiles:
+        return state
+    state = {"candidates": config.profiles, "decided": False, "accepted": None, "reference_run": official["run"],
+             "tried": [], "fallbacks": state.get("fallbacks", [])}
+    write_json(path, state)  # no profile is in use while the candidates are tried
+    reference, reference_seconds = None, None
+    if config.profiles:
+        reference_dir = out / "runs" / official["run"]
+        _, reference = read_records(reference_dir / "val" / "val_1.jsonl", test["rows"], test["order_sha256"])
+        reference_seconds = read_json(reference_dir / "run_done.json").get("seconds")
+        state["reference_cache"] = {  # reported only: the official engine's cache against the worst case of a batch
+            "blocks": dgr_shards.parse_blocks(read_lines(reference_dir / "train.log")),
+            "blocks_needed": dgr_shards.blocks_needed(VAL_BATCH_OFFICIAL, config.n_gpus, MAX_TOKENS)}
+    for number, profile in enumerate(config.profiles, 1):
+        name = f"eval-init-profile{number}"
+        entry = {"profile": profile, "run": name}
+        state["tried"].append(entry)
+        try:
+            run_dir = launch_profile(config, name, config.models["INIT"], profile, test)
+            summarise_validation(run_dir, name, test["rows"], test["order_sha256"], panels, ("ALL", "S"))
+            _, records = read_records(run_dir / "val" / "val_1.jsonl", test["rows"], test["order_sha256"])
+        except dgr_shards.Failure as error:
+            entry["failed"] = str(error)[:600]
+            say(event="profile_rejected", run=name, reason=entry["failed"][:300])
+            continue
+        entry["check"] = dgr_shards.records_equal(reference, records)
+        entry["seconds"] = read_json(run_dir / "run_done.json")["seconds"]
+        entry["official_seconds"] = reference_seconds
+        if entry["check"]["identical"]:
+            state["accepted"] = profile
+            break
+    state["decided"] = True
+    write_json(path, state)
+    return state
 
 
 def strip(summary):
@@ -630,15 +1050,29 @@ def stage_g0r(config, out, test, panels):
             write_json(out / "g0r.json", result)
             raise Stop("evaluation is not reproducible at the official batch (phi > 1.0%)")
         batch, r0 = VAL_BATCH_OFFICIAL, official
+    # v1.1: R0 was read under v1, so its comparison with the published rows is a post-hoc record, not a verdict
     result.update(val_batch=batch, r0_run=r0["run"], reproduction=dgr_stats.reproduction(r0["ALL"]["rates"]))
-    if result["reproduction"]["verdict"] == "stop":
-        result["verdict"] = "STOP"
-        write_json(out / "g0r.json", result)
-        raise Stop(f"R0 differs from the published numbers by {result['reproduction']['delta_m7']:.2f} in M7 (> 3.0)")
-    result["references"] = {key: strip(evaluation(config, "eval-" + key.lower(), config.models[key], batch, test,
-                                                  panels, both)) for key in ("REF1", "REF2", "REF3")}
+    if batch == VAL_BATCH_OFFICIAL:
+        profile = stage_profile(config, out, test, panels, official)
+        result["profile"] = {"accepted": profile["accepted"], "tried": profile["tried"],
+                             "reference_cache": profile.get("reference_cache")}
+    result["references"] = "evaluated at the end of run A (refs.json)"
     result["verdict"] = "DONE"
     write_json(out / "g0r.json", result)
+    return result
+
+
+def stage_refs(config, out, test, panels, val_batch):
+    """Section 2: the three reference checkpoints, one evaluation each, reported only. Nothing depends on them, so
+    they come last in run A. The profile is sized for the 3B checkpoints; the 7B reference always runs as the
+    official single process."""
+    result = {"val_batch": val_batch, "references": {}}
+    for key in ("REF1", "REF2", "REF3"):
+        result["references"][key] = strip(evaluation(config, "eval-" + key.lower(), config.models[key], val_batch,
+                                                     test, panels, ("ALL", "S"), equivalent=key != "REF3"))
+        write_json(out / "refs.json", dict(result, verdict="RUNNING"))
+    result["verdict"] = "DONE"
+    write_json(out / "refs.json", result)
     return result
 
 
@@ -1188,16 +1622,22 @@ def stage_f3(config, out, test, panels, r0, val_batch):
 # ----------------------------------------------------------------------------- G0-B (section 3)
 
 def train_run(config, name, lr, kl, seed, steps, val_batch, test, panels):
+    """One continued-training run and the evaluation of its last checkpoint (3.1). The trainer saves the checkpoint
+    and does not validate; the saved directory is then evaluated the way INIT was for R0 (val_only of a model
+    directory, run `<name>-eval`), which lets it use the accepted equivalent profile. A run with non-finite updates
+    is stopped by the audit before any evaluation of it starts."""
     settings = run_settings(config, name, "train", config.models["INIT"], config.test_files, val_batch, seed=seed,
-                            steps=steps, lr=lr, kl=kl)
+                            steps=steps, lr=lr, kl=kl, skip_validation=True)
     run_dir = launch(config, settings)
     audit_updates(run_dir, steps)
     lines = read_steps(run_dir)
     if len(lines) != steps:
         raise Stop(f"{name}: {len(lines)} steps logged, {steps} expected")
-    if not (run_dir / "ckpt" / "actor" / f"global_step_{steps}").is_dir():
+    checkpoint = run_dir / "ckpt" / "actor" / f"global_step_{steps}"
+    if not checkpoint.is_dir():
         raise Stop(f"{name}: no checkpoint of step {steps}")
-    summary = summarise_validation(run_dir, name, test["rows"], test["order_sha256"], panels, ("S",))
+    summary = evaluation(config, name + "-eval", str(checkpoint), val_batch, test, panels, ("S",))
+    summary["eval_seconds"] = read_json(config.out / "runs" / (name + "-eval") / "run_done.json").get("seconds")
     metrics = read_step_log(run_dir)
     summary.update(train_em=[line["score_mean"] for line in lines],
                    dead_fraction=[line["dead_fraction"] for line in lines],
@@ -1283,7 +1723,8 @@ def bundle(out, experiment, verdict, reason, names, runs=()):
             sections.append((name.replace("/", "_"), (out / name).read_bytes()))
     for name in runs:
         run_dir = out / "runs" / name
-        for part in ("run.json", "run_done.json", "events.jsonl", "fit_done.json", "log_scan.json", "keepalive.json"):
+        for part in ("run.json", "run_done.json", "events.jsonl", "fit_done.json", "log_scan.json", "keepalive.json",
+                     "profile_failed.json"):
             if (run_dir / part).is_file():
                 sections.append((f"{name}_{part}", (run_dir / part).read_bytes()))
         steps = read_steps(run_dir)
@@ -1354,6 +1795,9 @@ def run_g0a_selftest(config):
                          "retriever": env["retriever"]["health"].get("first_title")}
         test, _, smoke = build_panels(config, out)
         stages["panels"] = {"rows": test["rows"], "duplicates": test["duplicates"], "smoke": smoke["rows"]}
+        template = stage_template(config, out)
+        stages["template"] = {"verdict": template["verdict"], "test_rows": template["test"]["rows"],
+                              "train_rows": template["train"]["rows"], "chat_samples": template["chat"]["samples"]}
         stages["smoke"] = stage_smoke(config, out, smoke)
         check = stage_f3_selfcheck(config, out)
         stages["f3_selfcheck"] = {"pass": check["pass"], "tensors": check["tensors"]}
@@ -1373,8 +1817,9 @@ def run_g0a_selftest(config):
 
     verdict, reason, _ = guarded(body)
     return finish(out, "dgr_g0a_selftest", verdict, reason, stages,
-                  ["env/env_selftest.json", "env/probe_selftest.json", "panels/summary.json", "smoke.json",
-                   "g0c/smoke.json", "g0c/worker_tail.txt", "f3/selfcheck.json", "gpu_wait.json"], ("smoke-",))
+                  ["env/env_selftest.json", "env/probe_selftest.json", "panels/summary.json", "template.json",
+                   "smoke.json", "g0c/smoke.json", "g0c/worker_tail.txt", "f3/selfcheck.json", "gpu_wait.json"],
+                  ("smoke-",))
 
 
 def require_selftest(out, census=False):
@@ -1392,7 +1837,8 @@ def require_selftest(out, census=False):
 
 def run_g0a(config):
     """Run A in the order of section 8. Run B needs only the dry run of it: `--skip f3` ends this call after G0-C,
-    so that run B can come before F3; a later call without it finds G0-C done and runs F3."""
+    so that run B can come before F3; a later call without it finds G0-C done and runs F3, then the reference
+    checkpoints of G0-R (reported only; `--skip refs` leaves them to one more call, so that F3 is returned first)."""
     out = config.out
     out.mkdir(parents=True, exist_ok=True)
     stages = {}
@@ -1404,7 +1850,10 @@ def run_g0a(config):
         test, panels, _ = build_panels(config, out)
         g0r = stage_g0r(config, out, test, panels)
         stages["g0r"] = {"reproduction": g0r["reproduction"]["verdict"], "val_batch": g0r["val_batch"],
-                         "phi": g0r["consistency"]["phi"]}
+                         "phi": g0r["consistency"]["phi"],
+                         "published": {key: {"class": row["class"], "delta_m7": round(row["delta_m7"], 4)}
+                                       for key, row in g0r["reproduction"].get("rows", {}).items()},
+                         "profile": (g0r.get("profile") or {}).get("accepted")}
         dry = stage_dryrun(config, out, g0r["val_batch"])
         stages["dryrun"] = {"tau": dry["tau"], "steps": dry["steps_rule"]["steps"], "pi_dead": dry["pi_dead_train"],
                             "premise_pi_dead": dry["premise_pi_dead"]}
@@ -1415,17 +1864,23 @@ def run_g0a(config):
                          "teacher_auc": census["teacher"]["auc"],
                          "teacher_negative": census["teacher"]["read_dead_negative"]}
         if "f3" in skip:
-            stages["f3"] = "left to a later call (--skip f3)"
+            stages["f3"] = stages["refs"] = "left to a later call (--skip f3)"
             return
         r0 = read_json(out / "runs" / g0r["r0_run"] / "run.json")
         f3 = stage_f3(config, out, test, panels, em_of(r0), g0r["val_batch"])
         stages["f3"] = {"verdict": f3["verdict"], "alpha_star": f3["decision"]["alpha_star"]}
+        if "refs" in skip:
+            stages["refs"] = "left to a later call (--skip refs)"
+            return
+        refs = stage_refs(config, out, test, panels, g0r["val_batch"])
+        stages["refs"] = {key: round(run["ALL"]["M7"], 4) for key, run in refs["references"].items()}
 
     verdict, reason, _ = guarded(body)
     return finish(out, "dgr_g0a", verdict, reason, stages,
-                  ["env/env_g0a.json", "env/probe_g0a.json", "panels/summary.json", "g0r.json", "dryrun.json",
-                   "g0c.json", "g0c_rows.json", "g0c_examples.json", "g0c/worker_tail.txt", "f3/selfcheck.json",
-                   "f3.json", "gpu_wait.json"], ("eval-", "dryrun-", "census-"))
+                  ["env/env_g0a.json", "env/probe_g0a.json", "panels/summary.json", "template.json", "g0r.json",
+                   PROFILE_FILE, "dryrun.json", "g0c.json", "g0c_rows.json", "g0c_examples.json",
+                   "g0c/worker_tail.txt", "f3/selfcheck.json", "f3.json", "refs.json", "gpu_wait.json"],
+                  ("eval-", "dryrun-", "census-"))
 
 
 def run_g0b(config):
@@ -1437,6 +1892,8 @@ def run_g0b(config):
         for name in ("g0r.json", "dryrun.json"):
             if not (out / name).is_file():
                 raise Stop(f"{name} is missing: run A (run_g0a.sh) first")
+        if read_json(out / "g0r.json").get("verdict") != "DONE":  # one that stopped, left by an earlier call
+            raise Stop("g0r.json is not a finished G0-R: run A (run_g0a.sh) first")
         audit_updates(out / "runs" / "dryrun-init", DRYRUN_STEPS)  # it may have run before this check existed
         check_environment(config, out, "g0b")
         test, panels, _ = build_panels(config, out)
@@ -1445,7 +1902,8 @@ def run_g0b(config):
 
     verdict, reason, _ = guarded(body)
     return finish(out, "dgr_g0b", verdict, reason, stages,
-                  ["env/env_g0b.json", "runs/dryrun-init/log_scan.json", "g0b.json", "gpu_wait.json"], ("train-",))
+                  ["env/env_g0b.json", "runs/dryrun-init/log_scan.json", "g0b.json", PROFILE_FILE, "gpu_wait.json"],
+                  ("train-",))
 
 
 # ----------------------------------------------------------------------------- offline selftest
@@ -1592,8 +2050,71 @@ def selftest():
     found = retriever_processes(table)
     gpus = {"gpus": [{"index": 0, "processes": [{"pid": 7}, {"pid": 9}]}]}
     checks["gpu_gate"] = found[0]["matches"] and [row["pid"] for row in busy_gpus(gpus, table)] == [9]
+    checks.update(selftest_v11())
     checks.update(selftest_census())
     return all(checks.values()), checks
+
+
+def selftest_v11():
+    """The parts added by protocol v1.1: the post-hoc record of section 2, the template check of 1.2 and the
+    equivalent evaluation profile."""
+    from work3 import dgr_verl
+    from work3.rspo_text import TEMPLATE
+
+    checks = {}
+    record = dgr_stats.reproduction(dgr_stats.PUBLISHED_ROWS["B"]["rates"])
+    checks["published_rows"] = record["verdict"] == "posthoc" and record["rows"]["B"]["class"] == "reproduced" and \
+        record["rows"]["A"]["class"] == "measured" and dgr_stats.PUBLISHED_MAIN == "A"
+    good = [{"content": TEMPLATE.format(question="who?"), "role": "user"}]
+    prompts = [good, [{"content": "Question: who?\n", "role": "user"}], good + good,
+               [{"content": TEMPLATE.format(question=""), "role": "user"}], [dict(good[0], role="system")]]
+    checks["template_report"] = dgr_panels.template_report([good] * 3, TEMPLATE)["ok"] and \
+        dgr_panels.template_report(prompts, TEMPLATE)["bad"] == 4 and not dgr_panels.template_report([], TEMPLATE)["ok"]
+    positions = dgr_shards.plan(dgr_panels.TEST_ROWS, 2)
+    checks["shard_plan"] = [len(rows) for rows in positions] == [25857, 25856] and positions[0][-1] == 51712 and \
+        positions[1][:2] == [256, 257] and sorted(positions[0] + positions[1]) == list(range(dgr_panels.TEST_ROWS))
+    small = dgr_shards.plan(600, 2)  # blocks 0 and 2 (the short one) in shard 0, block 1 in shard 1
+    whole = [{"pos": row, "source": "nq", "index": row, "em": row % 2, "answer": "a", "searches": 1,
+              "response_tokens": 9} for row in range(600)]
+    parts = [[dict(whole[row], pos=local) for local, row in enumerate(rows)] for rows in small]
+    merged = dgr_shards.merge_records(parts, small)
+    changed = [dict(record, answer="b") if record["pos"] == 300 else record for record in merged]
+    checks["shard_merge"] = merged == whole and dgr_shards.records_equal(whole, merged)["identical"] and \
+        dgr_shards.records_equal(whole, changed)["different"] == 1 and \
+        not dgr_shards.records_equal(whole, merged[:-1])["identical"]
+    try:
+        dgr_shards.merge_records([parts[0][:-1], parts[1]], small)
+        checks["shard_merge_incomplete"] = False
+    except dgr_shards.Failure:
+        checks["shard_merge_incomplete"] = True
+    gpus = [{"memory_total_mib": 81559, "memory_used_mib": used} for used in (57000, 62000)]
+    held = [18000 + 11600, 18000 + 11600]  # per process: weights (both copies) and cache
+    checks["gate_memory"] = dgr_shards.gate_memory(gpus[:1], 70000, held)["ok"] and \
+        not dgr_shards.gate_memory(gpus[:1], 62000, held)["ok"] and \
+        not dgr_shards.gate_memory(gpus, 70000, held, reserve_gib=10.0)["ok"] and \
+        not dgr_shards.gate_memory([], 70000, held)["ok"] and \
+        not dgr_shards.gate_memory(gpus[:1], 70000, [held[0], None])["ok"]
+    checks["profiles"] = dgr_shards.candidates(2, "auto", 0.55) == [
+        {"shards": 2, "memory": "auto", "keep_weights": True},
+        {"shards": 1, "memory": [0.55], "keep_weights": True}] and dgr_shards.candidates(0, "", 0.55) == [] and \
+        dgr_shards.candidates(2, "0.23,0.42", 0.55)[0]["memory"] == [0.23, 0.42]
+    qwen3b = {"num_hidden_layers": 36, "num_attention_heads": 16, "num_key_value_heads": 2, "hidden_size": 2048}
+    needed = dgr_shards.blocks_needed(VAL_BATCH_OFFICIAL, 4, MAX_TOKENS)  # 64 sequences of 4596 tokens
+    fraction = dgr_shards.auto_fraction(70000, 20480, 11000.0)
+    checks["cache_blocks"] = (needed, dgr_shards.block_bytes(qwen3b), MAX_TOKENS) == (18496, 589824, 4596) and \
+        dgr_shards.blocks_enough(18682, needed) and not dgr_shards.blocks_enough(18681, needed) and \
+        not dgr_shards.blocks_enough(None, needed) and dgr_shards.blocks_for(needed) == 20552 and \
+        dgr_shards.parse_blocks(["(WorkerDict pid=7) INFO spmd_gpu_executor.py:140] # GPU blocks: 20110, "
+                                 "# CPU blocks: 0\n", "x # GPU blocks: 20100, # CPU blocks: 0\n"]) == 20100 and \
+        dgr_shards.parse_blocks(["nothing"]) is None and abs(fraction - 0.2222) < 1e-9 and \
+        abs(dgr_shards.observed_footprint(70000, 19556, 0.2222, 0.5625) - 20493.2) < 1.0
+    ticks = iter(range(100))
+    seen = iter([False, False, True])
+    waited = dgr_verl.wait_for_gate("/gate", limit=50, clock=lambda: next(ticks), sleep=lambda _: None,
+                                    exists=lambda _: next(seen))
+    checks["start_gate"] = waited > 0 and dgr_shards.has_event(['{"event": "ready", "time": 1.0}\n']) and \
+        not dgr_shards.has_event(['{"event": "ready", "time"'])
+    return checks
 
 
 def selftest_census():
@@ -1630,8 +2151,9 @@ def main(argv=None):
     one = sub.add_parser("g0a")
     add_common(one)
     one.add_argument("--selftest", action="store_true", help="the checks before any reading")
-    one.add_argument("--skip", action="append", choices=("f3",), default=None,
-                     help="end run A after G0-C and leave F3 to a later call (it does not change any result)")
+    one.add_argument("--skip", action="append", choices=("f3", "refs"), default=None,
+                     help="f3: end run A after G0-C and leave F3 and the reference checkpoints to a later call; "
+                          "refs: end it after F3 and leave the reference checkpoints (it does not change any result)")
     add_common(sub.add_parser("g0b"))
     sub.add_parser("selftest")
     args = parser.parse_args(argv)

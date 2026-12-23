@@ -113,9 +113,9 @@ class Stage(Base):
     def test_stalled_workers_stop(self):
         """Workers that finish no chunk for the time allowed are stopped and the command stops with them, so that
         whatever follows it can run; the next call goes on as usual."""
-        started = time.time()
-        with mock.patch.dict(os.environ, CENSUS_STUB_HANG="1"), mock.patch.object(dr, "CENSUS_STALL_SECONDS", 0.5):
-            with self.assertRaisesRegex(dr.Stop, r"phase greedy stalled \(no chunk finished in 0 seconds\).*"
+        started = time.time()  # the limit leaves the stand-in workers time to start and print their first line
+        with mock.patch.dict(os.environ, CENSUS_STUB_HANG="1"), mock.patch.object(dr, "CENSUS_STALL_SECONDS", 6.0):
+            with self.assertRaisesRegex(dr.Stop, r"phase greedy stalled \(no chunk finished in 6 seconds\).*"
                                                  r"4 chunks missing.*loading the engine"):
                 self.stage()
         self.assertLess(time.time() - started, 60)

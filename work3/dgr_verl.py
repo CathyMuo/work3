@@ -1,5 +1,5 @@
 """In-process hooks of the DGR launcher for the Search-R1 trainer (verl 0.1), installed in the process that runs
-RayPPOTrainer (protocol research/protocols/dgr_p1_v1.md, sections 1.4, 1.8, 2, 4.6):
+RayPPOTrainer (protocol research/protocols/dgr_p1_v1_1.md, sections 1.4, 1.8, 2, 4.6):
 
 - seeds: Python, NumPy and Torch are seeded before the data loaders are built and again right before fit(), so the
   training data order is a function of the seed (1.8);
@@ -382,6 +382,20 @@ class ValRecorder:
 
 # ----------------------------------------------------------------------------- installation
 
+GATE_SECONDS = 7200.0  # a process that waits at a start gate for longer than this ends itself
+
+
+def wait_for_gate(path, limit=GATE_SECONDS, poll=1.0, clock=time.time, sleep=time.sleep, exists=os.path.exists):
+    """Block until the gate file exists (protocol section 2, v1.1: processes that share the GPUs take their memory
+    one after another and start validating together). Returns the seconds waited; raises after `limit` seconds."""
+    started = clock()
+    while not exists(path):
+        if clock() - started > limit:
+            raise RuntimeError(f"start gate {path} did not open within {limit:.0f} s")
+        sleep(poll)
+    return clock() - started
+
+
 def full_val_loader(trainer):
     """The trainer's validation loader without dropping the last partial batch (same dataset, order and size)."""
     from torch.utils.data import DataLoader
@@ -428,6 +442,10 @@ def install(settings, trainer_module=None, loader_factory=None):
                               "init_global_step": start_step, "time": time.time()})
         if start_step.strip() not in ("", "0"):
             raise RuntimeError(f"INIT_GLOBAL_STEP={start_step!r}: the trainer would not start from step 0")
+        if settings.get("start_gate"):  # the workers are built: this process holds its GPU memory and waits
+            append_jsonl(events, {"event": "ready", "time": time.time()})
+            waited = wait_for_gate(settings["start_gate"], float(settings.get("start_gate_seconds", GATE_SECONDS)))
+            append_jsonl(events, {"event": "gate", "waited_seconds": round(waited, 1), "time": time.time()})
         recorder = None
         if self.val_reward_fn is not None:
             recorder = ValRecorder(self.val_reward_fn, self.tokenizer, os.path.join(run_dir, "val"), record_responses)

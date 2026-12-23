@@ -1,4 +1,4 @@
-"""Question panels of the DGR first batch (protocol research/protocols/dgr_p1_v1.md, section 1.3), fixed by hashes
+"""Question panels of the DGR first batch (protocol research/protocols/dgr_p1_v1_1.md, section 1.3), fixed by hashes
 before any result is seen:
 
 - key of a row: SHA-256 of prefix + data_source + "\\n" + prompt[0].content (UTF-8), prefix "w3-fr-v1\\n" for the
@@ -226,3 +226,70 @@ def build(train_path, test_path):
 
 def dump(value):
     return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+
+
+# ----------------------------------------------------------------------------- prompt template (1.2, v1.1)
+
+def read_prompts(path):
+    """The `prompt` cell of every row, in parquet row order (needs pyarrow)."""
+    import pyarrow.parquet as pq
+
+    return pq.read_table(path, columns=["prompt"]).column("prompt").to_pylist()
+
+
+def template_report(prompts, template, examples=3):
+    """Section 1.2: every prompt is a single user message whose content is `template` with a non-empty question in
+    place of {question} (rspo_text.TEMPLATE is the official make_prefix text, word for word)."""
+    prefix, suffix = template.split("{question}")
+    bad, shown = 0, []
+    for position, prompt in enumerate(prompts):
+        message = prompt[0] if isinstance(prompt, (list, tuple)) and len(prompt) == 1 else None
+        content = message.get("content") if isinstance(message, dict) else None
+        good = (isinstance(content, str) and message.get("role") == "user" and content.startswith(prefix)
+                and content.endswith(suffix) and len(content) > len(prefix) + len(suffix))
+        if not good:
+            bad += 1
+            if len(shown) < examples:
+                shown.append({"row": position, "messages": len(prompt) if isinstance(prompt, (list, tuple)) else None,
+                              "role": message.get("role") if isinstance(message, dict) else None,
+                              "head": content[:120] if isinstance(content, str) else None,
+                              "tail": content[-40:] if isinstance(content, str) else None})
+    return {"rows": len(prompts), "bad": bad, "ok": bool(prompts) and bad == 0, "examples": shown,
+            "prefix_sha256": hashlib.sha256(prefix.encode("utf-8")).hexdigest()}
+
+
+def spread(items, count):
+    """Up to `count` items at evenly spaced positions, the first one included."""
+    if not items:
+        return []
+    count = min(count, len(items))
+    return [items[number * len(items) // count] for number in range(count)]
+
+
+def chat_report(samples, tokenizers):
+    """Section 1.2: the same messages rendered and tokenized as verl's RLHFDataset does (chat template with the
+    generation prompt, then the tokenizer without special tokens) by each tokenizer; all must have a chat template
+    and give the same text and the same ids. tokenizers: {name: tokenizer}; samples: prompt cells."""
+    texts, ids, has = {}, {}, {}
+    for name, tokenizer in tokenizers.items():
+        has[name] = bool(getattr(tokenizer, "chat_template", None))
+        if not has[name]:
+            continue
+        texts[name] = [tokenizer.apply_chat_template(list(sample), add_generation_prompt=True, tokenize=False)
+                       for sample in samples]
+        ids[name] = [list(tokenizer(text, add_special_tokens=False)["input_ids"]) for text in texts[name]]
+    names = sorted(tokenizers)
+    complete = bool(samples) and all(has.values())
+    text_equal = complete and all(texts[name] == texts[names[0]] for name in names)
+    ids_equal = complete and all(ids[name] == ids[names[0]] for name in names)
+    out = {"samples": len(samples), "has_template": has, "text_equal": text_equal, "ids_equal": ids_equal,
+           "ok": complete and text_equal and ids_equal,
+           "text_sha256": {name: hashlib.sha256("\n".join(texts[name]).encode("utf-8")).hexdigest() for name in texts},
+           "tokens": {name: sum(len(row) for row in ids[name]) for name in ids}}
+    if samples and names[0] in texts:  # what the chat template puts around the first message's content
+        content = samples[0][0]["content"]
+        rendered = texts[names[0]][0]
+        cut = rendered.find(content)
+        out["wrapper"] = {"before": rendered[:cut] if cut >= 0 else None,
+                          "after": rendered[cut + len(content):] if cut >= 0 else None}
+    return out

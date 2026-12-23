@@ -1,4 +1,4 @@
-"""G0-C, the census of all-wrong groups and the upper bounds (protocol research/protocols/dgr_p1_v1.md, section 4) and
+"""G0-C, the census of all-wrong groups and the upper bounds (protocol research/protocols/dgr_p1_v1_1.md, section 4) and
 the self-teacher premises of F1 (7.2): everything that needs neither a GPU nor the tokenizer library.
 
 - the interaction contract of 1.2, turn by turn as Search-R1's generation.py applies it (Episode, run_episodes);

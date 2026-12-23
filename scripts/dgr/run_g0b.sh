@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# DGR first batch, run B: G0-B continued-training baselines (protocol research/protocols/dgr_p1_v1.md, section 3).
+# DGR first batch, run B: G0-B continued-training baselines (protocol research/protocols/dgr_p1_v1_1.md, section 3).
 #   bash scripts/dgr/run_g0b.sh   needs the selftest and run A (G0-R and the dry run) in the same output directory
 # Guide: docs/factory/dgr_g0.md. Uses the four GPUs (keep-alive training paused, retrieval server running).
 set -euo pipefail

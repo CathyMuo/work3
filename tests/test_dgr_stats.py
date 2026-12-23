@@ -201,18 +201,46 @@ class SectionTwo(unittest.TestCase):
         self.assertTrue(st.eval_consistency(a, b, panel)["fast_ok"])
         self.assertTrue(st.repeat_consistent(a, b, panel)["ok"])
 
-    def test_reproduction(self):
-        exact = dict(st.PUBLISHED)
-        self.assertEqual(st.reproduction(exact)["verdict"], "reproduced")
-        out = st.reproduction(dict(exact, nq=exact["nq"] + 4.0))  # dM7 = 0.571, NQ outside +-3
-        self.assertEqual(out["verdict"], "measured")
-        self.assertTrue(out["gap_case"])
-        out = st.reproduction({key: value + 2.0 for key, value in exact.items()})
-        self.assertEqual((out["verdict"], out["gap_case"]), ("measured", False))
-        self.assertAlmostEqual(out["delta_m7"], 2.0 + (sum(exact.values()) / 7 - 33.6))
-        self.assertEqual(st.reproduction({key: value - 3.5 for key, value in exact.items()})["verdict"], "stop")
-        bamboogle = st.reproduction(dict(exact, bamboogle=exact["bamboogle"] + 6.0))  # not one of the six sets
-        self.assertEqual(bamboogle["verdict"], "reproduced")
+    def test_against_published(self):
+        for row in ("A", "B"):
+            exact = dict(st.PUBLISHED_ROWS[row]["rates"])
+            mean7 = st.PUBLISHED_ROWS[row]["mean7"]
+            self.assertAlmostEqual(sum(exact.values()) / 7, mean7, delta=0.05)  # the paper rounds its means
+            self.assertEqual(st.against_published(exact, row)["class"], "reproduced")
+            out = st.against_published(dict(exact, nq=exact["nq"] + 4.0), row)  # dM7 = 0.571, NQ outside +-3
+            self.assertEqual((out["class"], out["gap_case"]), ("measured", True))
+            out = st.against_published({key: value + 2.0 for key, value in exact.items()}, row)
+            self.assertEqual((out["class"], out["gap_case"]), ("measured", False))
+            self.assertAlmostEqual(out["delta_m7"], 2.0 + (sum(exact.values()) / 7 - mean7))
+            low = {key: value - 3.5 for key, value in exact.items()}
+            self.assertEqual(st.against_published(low, row)["class"], "deviates")
+            bamboogle = dict(exact, bamboogle=exact["bamboogle"] + 6.0)  # not one of the six sets
+            self.assertEqual(st.against_published(bamboogle, row)["class"], "reproduced")
+
+    def test_thresholds_and_rows_of_section_2(self):
+        self.assertEqual((st.REPRO_MEAN, st.REPRO_SET, st.REPRO_STOP), (1.5, 3.0, 3.0))  # unchanged from v1
+        self.assertEqual(st.PUBLISHED_MAIN, "A")
+        self.assertIs(st.PUBLISHED, st.PUBLISHED_ROWS["A"]["rates"])
+        self.assertEqual(st.PUBLISHED_ROWS["B"]["rates"], {"nq": 39.7, "triviaqa": 56.5, "popqa": 39.1,
+                                                          "hotpotqa": 33.1, "2wikimultihopqa": 31.0,
+                                                          "musique": 12.4, "bamboogle": 23.2})  # the row v1 cited
+        self.assertEqual(st.PUBLISHED_ROWS["B"]["mean7"], 33.6)
+
+    def test_reproduction_is_a_posthoc_record(self):
+        # the rates of the factory's R0 (return #97): row B deviates by 3.72 as v1 found, row A is within its bounds
+        r0 = {"nq": 41.4958, "triviaqa": 55.0477, "popqa": 41.5901, "hotpotqa": 34.5577, "2wikimultihopqa": 37.3569,
+              "musique": 15.1741, "bamboogle": 36.0}
+        out = st.reproduction(r0)
+        self.assertEqual((out["verdict"], out["main_row"]), ("posthoc", "A"))
+        self.assertEqual({key: row["class"] for key, row in out["rows"].items()},
+                         {"A": "reproduced", "B": "deviates"})
+        self.assertAlmostEqual(out["rows"]["B"]["delta_m7"], 3.7175, places=3)
+        self.assertAlmostEqual(out["rows"]["A"]["delta_m7"], 0.8175, places=3)
+        self.assertAlmostEqual(out["delta_m7"], out["rows"]["A"]["delta_m7"])
+        self.assertAlmostEqual(max(abs(out["per_set"][source]) for source in st.SOURCES6), 1.0901, places=3)
+        self.assertAlmostEqual(out["rows"]["B"]["per_set"]["2wikimultihopqa"], 6.3569, places=3)
+        for rates in (r0, st.PUBLISHED_ROWS["B"]["rates"], {key: 0.0 for key in r0}):
+            self.assertEqual(st.reproduction(rates)["verdict"], "posthoc")  # never a stop, never a pass
 
 
 class F3Decision(unittest.TestCase):

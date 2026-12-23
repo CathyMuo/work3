@@ -48,7 +48,8 @@ def config(out, **changes):
     values = {"models": {key: f"/models/{key}" for key in dr.MODELS}, "val_batch_fast": 1024, "out": Path(out),
               "n_gpus": 4, "train_files": "/data/train.parquet", "test_files": "/data/test.parquet",
               "retriever_url": "http://127.0.0.1:8000/retrieve", "engineering": {}, "gpu_wait": False,
-              "python": "python3", "sr1_root": "/sr1"}
+              "python": "python3", "sr1_root": "/sr1", "profiles": [], "shard_reserve_gib": None,
+              "shard_ready_seconds": 5.0}
     values.update(changes)
     return types.SimpleNamespace(**values)
 
@@ -154,30 +155,53 @@ class G0R(unittest.TestCase):
         self.scratch.cleanup()
 
     def run_g0r(self, vectors):
-        def evaluation(cfg, name, model, val_batch, test, panels, halves=("S",)):
+        def evaluation(cfg, name, model, val_batch, test, panels, halves=("S",), equivalent=True):
             self.calls.append((name, val_batch))
+            self.equivalent[name] = equivalent
             em = vectors.get(name, self.em)
             out = {"run": name, "rows": len(em), "em": em, "em_bitmap": dgr_panels.pack_bits(em)}
             for half in halves:
                 out[half] = dgr_stats.summary(em, panels[half])
             return out
 
+        self.equivalent = {}
         with mock.patch.object(dr, "evaluation", evaluation):
             return dr.stage_g0r(config(self.scratch.name), Path(self.scratch.name), {}, self.panels)
 
     def test_fast_batch_adopted(self):
         out = self.run_g0r({})
         self.assertEqual((out["val_batch"], out["r0_run"]), (1024, "eval-init-fast"))
-        self.assertEqual(out["reproduction"]["verdict"], "reproduced")
-        self.assertEqual([name for name, _ in self.calls],
-                         ["eval-init-b256", "eval-init-fast", "eval-ref1", "eval-ref2", "eval-ref3"])
-        self.assertEqual(self.calls[-1][1], 1024)
+        self.assertEqual(out["reproduction"]["verdict"], "posthoc")  # v1.1: a record, not a verdict
+        self.assertEqual(out["reproduction"]["rows"]["A"]["class"], "reproduced")
+        self.assertEqual([name for name, _ in self.calls], ["eval-init-b256", "eval-init-fast"])
+        self.assertNotIn("profile", out)  # equivalent profiles belong to the official batch only
+        self.assertIsInstance(out["references"], str)  # the reference checkpoints come last in run A
 
     def test_official_batch_and_repeat(self):
         out = self.run_g0r({"eval-init-fast": flip(self.em, range(0, 7000, 80))})  # 88 flips = 1.26%
         self.assertEqual((out["val_batch"], out["r0_run"]), (256, "eval-init-b256"))
         self.assertTrue(out["repeat_check"]["ok"])
         self.assertEqual(self.calls[2], ("eval-init-b256-repeat", 256))
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(out["profile"], {"accepted": None, "tried": [], "reference_cache": None})  # no candidates
+        state = json.loads((Path(self.scratch.name) / dr.PROFILE_FILE).read_text())
+        self.assertEqual((state["decided"], state["accepted"]), (True, None))
+
+    def test_reference_checkpoints(self):
+        """Section 2: one evaluation each, reported only; the 7B one never runs under an equivalent profile."""
+        def evaluation(cfg, name, model, val_batch, test, panels, halves=("S",), equivalent=True):
+            self.calls.append((name, model, val_batch, halves, equivalent))
+            return {"run": name, "rows": len(self.em), "em": self.em, "ALL": {"M7": 30.0}, "S": {"M7": 31.0}}
+
+        out = Path(self.scratch.name)
+        with mock.patch.object(dr, "evaluation", evaluation):
+            refs = dr.stage_refs(config(out), out, {}, self.panels, 256)
+        self.assertEqual(self.calls, [("eval-ref1", "/models/REF1", 256, ("ALL", "S"), True),
+                                      ("eval-ref2", "/models/REF2", 256, ("ALL", "S"), True),
+                                      ("eval-ref3", "/models/REF3", 256, ("ALL", "S"), False)])
+        self.assertEqual((refs["verdict"], sorted(refs["references"])), ("DONE", ["REF1", "REF2", "REF3"]))
+        self.assertNotIn("em", refs["references"]["REF1"])
+        self.assertEqual(json.loads((out / "refs.json").read_text())["verdict"], "DONE")
 
     def test_irreproducible_evaluation_stops(self):
         with self.assertRaises(dr.Stop):
@@ -185,14 +209,18 @@ class G0R(unittest.TestCase):
                           "eval-init-b256-repeat": flip(self.em, range(1, 7000, 80))})
         self.assertEqual(json.loads((Path(self.scratch.name) / "g0r.json").read_text())["verdict"], "STOP")
 
-    def test_far_from_published_stops(self):
+    def test_far_from_published_is_recorded_and_does_not_stop(self):
+        """v1.1, section 2: R0 was read under v1; its distance from the published rows is a post-hoc record."""
         low = list(self.em)
         for k in range(7):
             ones = [row for row in self.panel[SOURCES7[k]] if low[row]]
             for row in ones[:40]:  # -4.0 points on every set
                 low[row] = 0
-        with self.assertRaises(dr.Stop):
-            self.run_g0r({"eval-init-b256": low, "eval-init-fast": low})
+        out = self.run_g0r({"eval-init-b256": low, "eval-init-fast": low})
+        self.assertEqual((out["verdict"], out["reproduction"]["verdict"]), ("DONE", "posthoc"))
+        self.assertEqual(out["reproduction"]["rows"]["A"]["class"], "deviates")
+        self.assertAlmostEqual(out["reproduction"]["delta_m7"], -4.0 + (sum(dgr_stats.PUBLISHED.values()) / 7 - 36.5))
+        self.assertEqual(json.loads((Path(self.scratch.name) / "g0r.json").read_text())["verdict"], "DONE")
 
 
 class DryRun(unittest.TestCase):
@@ -398,8 +426,12 @@ class Audit(unittest.TestCase):
             out = Path(scratch)
             fingerprint, _ = dr.code_fingerprint(dr.REPO, dr.CODE_FILES)
             (out / "selftest.json").write_text(json.dumps({"verdict": "PASS", "fingerprint": fingerprint}))
-            for name in ("g0r.json", "dryrun.json"):
-                (out / name).write_text("{}")
+            (out / "g0r.json").write_text('{"verdict": "STOP"}')  # a G0-R that stopped is not a finished one
+            (out / "dryrun.json").write_text("{}")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(dr.run_g0b(config(out)), 1)
+            self.assertIn("not a finished G0-R", json.loads((out / "dgr_g0b.json").read_text())["reason"])
+            (out / "g0r.json").write_text('{"verdict": "DONE"}')
             run = out / "runs" / "dryrun-init"
             run.mkdir(parents=True)
             (run / "fit_done.json").write_text('{"global_steps": 17}')
@@ -663,8 +695,8 @@ class Order(unittest.TestCase):
         r0.mkdir(parents=True)
         (r0 / "run.json").write_text(json.dumps({"rows": 8, "em_bitmap": dgr_panels.pack_bits([1] * 8)}))
         calls = []
-        g0r = {"reproduction": {"verdict": "reproduced"}, "val_batch": 1024, "consistency": {"phi": 0.0},
-               "r0_run": "eval-init-fast"}
+        g0r = {"reproduction": {"verdict": "posthoc", "rows": {"A": {"class": "reproduced", "delta_m7": 0.8175}}},
+               "val_batch": 1024, "consistency": {"phi": 0.0}, "r0_run": "eval-init-fast"}
         dry = {"tau": 100.0, "steps_rule": {"steps": 200}, "pi_dead_train": 0.3, "premise_pi_dead": True}
 
         def stage_g0c(cfg, directory, test, found_g0r, found_dry):
@@ -678,7 +710,9 @@ class Order(unittest.TestCase):
                    mock.patch.object(dr, "stage_dryrun", lambda *a: calls.append("dryrun") or dry),
                    mock.patch.object(dr, "stage_g0c", stage_g0c),
                    mock.patch.object(dr, "stage_f3", lambda *a: calls.append("f3") or {
-                       "verdict": "no_pass", "decision": {"alpha_star": 1.15}})]
+                       "verdict": "no_pass", "decision": {"alpha_star": 1.15}}),
+                   mock.patch.object(dr, "stage_refs", lambda *a: calls.append("refs") or {
+                       "references": {key: {"ALL": {"M7": 30.123456}} for key in ("REF1", "REF2", "REF3")}})]
         with contextlib.ExitStack() as stack:
             for patch in patches:
                 stack.enter_context(patch)
@@ -689,9 +723,11 @@ class Order(unittest.TestCase):
     def test_order(self):
         with tempfile.TemporaryDirectory() as scratch:
             code, calls, summary = self.run_a(Path(scratch), lambda: self.CENSUS)
-        self.assertEqual((code, calls), (0, ["env", "g0r", "dryrun", "g0c", "f3"]))
+        self.assertEqual((code, calls), (0, ["env", "g0r", "dryrun", "g0c", "f3", "refs"]))
         self.assertEqual(summary["stages"]["g0c"]["premises"], {"F1": False, "F2": False})
         self.assertEqual(summary["stages"]["f3"]["verdict"], "no_pass")
+        self.assertEqual(summary["stages"]["refs"], {"REF1": 30.1235, "REF2": 30.1235, "REF3": 30.1235})
+        self.assertEqual(summary["stages"]["g0r"]["published"], {"A": {"class": "reproduced", "delta_m7": 0.8175}})
 
     def test_f3_waits_for_g0c(self):
         def stop():
@@ -717,6 +753,15 @@ class Order(unittest.TestCase):
             code, calls, summary = self.run_a(Path(scratch), lambda: self.CENSUS, skip=("f3",))
         self.assertEqual((code, calls, summary["verdict"]), (0, ["env", "g0r", "dryrun", "g0c"], "PASS"))
         self.assertEqual(summary["stages"]["f3"], "left to a later call (--skip f3)")
+        self.assertEqual(summary["stages"]["refs"], "left to a later call (--skip f3)")
+
+    def test_references_left_to_a_later_call(self):
+        """F3 is returned before the three reference evaluations (reported only) take the GPUs."""
+        with tempfile.TemporaryDirectory() as scratch:
+            code, calls, summary = self.run_a(Path(scratch), lambda: self.CENSUS, skip=("refs",))
+        self.assertEqual((code, calls, summary["verdict"]), (0, ["env", "g0r", "dryrun", "g0c", "f3"], "PASS"))
+        self.assertEqual(summary["stages"]["f3"]["verdict"], "no_pass")
+        self.assertEqual(summary["stages"]["refs"], "left to a later call (--skip refs)")
         self.assertEqual(summary["stages"]["g0c"]["U_QTA"], 0.5)
 
     def test_g0c_needs_its_sample_of_the_selftest(self):
@@ -734,13 +779,13 @@ class Order(unittest.TestCase):
             seen = []
             with mock.patch.object(dr, "run_g0a", lambda cfg: seen.append(cfg.skip) or 0), \
                     mock.patch.object(dr, "run_g0b", lambda cfg: seen.append(cfg.skip) or 0):
-                for extra in ([], ["--skip", "f3"]):
+                for extra in ([], ["--skip", "f3"], ["--skip", "refs"]):
                     self.assertEqual(dr.main(["g0a", "--out", scratch, "--sr1-root", scratch] + extra), 0)
                 self.assertEqual(dr.main(["g0b", "--out", scratch, "--sr1-root", scratch]), 0)
                 for refused in ("g0c", "g0r"):  # only F3 can be left out: nothing in run A follows it
                     with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                         dr.main(["g0a", "--out", scratch, "--sr1-root", scratch, "--skip", refused])
-        self.assertEqual(seen, [(), ("f3",), ()])
+        self.assertEqual(seen, [(), ("f3",), ("refs",), ()])
 
 
 class SelftestLevels(unittest.TestCase):
@@ -754,6 +799,8 @@ class SelftestLevels(unittest.TestCase):
         patches = [mock.patch.object(dr, "selftest", lambda: (True, {})),
                    mock.patch.object(dr, "check_environment", lambda *a: env),
                    mock.patch.object(dr, "build_panels", lambda *a: ({"rows": 9, "duplicates": 0}, {}, {"rows": 4})),
+                   mock.patch.object(dr, "stage_template", lambda *a: order.append("template") or {
+                       "verdict": "PASS", "test": {"rows": 9}, "train": {"rows": 30}, "chat": {"samples": 8}}),
                    mock.patch.object(dr, "stage_smoke", lambda *a: order.append("smoke") or {"verdict": "PASS"}),
                    mock.patch.object(dr, "stage_f3_selfcheck",
                                      lambda *a: order.append("f3") or {"pass": True, "tensors": 435}),
@@ -773,7 +820,8 @@ class SelftestLevels(unittest.TestCase):
             out = Path(scratch)
             code, order, summary = self.run_selftest(out, stop)
             record = json.loads((out / "selftest.json").read_text())
-            self.assertEqual((code, order, summary["verdict"]), (1, ["smoke", "f3", "census"], "STOP"))
+            self.assertEqual((code, order, summary["verdict"]), (1, ["template", "smoke", "f3", "census"], "STOP"))
+            self.assertEqual(summary["stages"]["template"]["verdict"], "PASS")
             self.assertEqual((summary["stages"]["core"], "g0c_smoke" in summary["stages"]), ("PASS", False))
             self.assertEqual((record["verdict"], record["census"]), ("PASS", False))
             dr.require_selftest(out)  # run B and the stages of run A other than G0-C may start

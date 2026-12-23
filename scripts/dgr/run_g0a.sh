@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# DGR first batch, run A (protocol research/protocols/dgr_p1_v1.md, section 8).
+# DGR first batch, run A (protocol research/protocols/dgr_p1_v1_1.md, section 8).
 #   bash scripts/dgr/run_g0a.sh --selftest   checks before any reading (small runs of every path, F3 self-check)
 #   bash scripts/dgr/run_g0a.sh              G0-R, the learning-rate-0 dry run, G0-C, then F3
 # Guide: docs/factory/dgr_g0.md. Uses the four GPUs (keep-alive training paused, retrieval server running).

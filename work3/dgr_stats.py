@@ -1,6 +1,6 @@
 """Statistics and decision rules of the DGR first batch.
 
-Frozen protocol: research/protocols/dgr_p1_v1.md (sections 1.5-1.8, 2, 3.2-3.6, 5.3; the confirmation rule of
+Frozen protocol: research/protocols/dgr_p1_v1_1.md (sections 1.5-1.8, 2, 3.2-3.6, 5.3; the confirmation rule of
 section 9 is a plan and is only provided here as a function with explicit arguments). Every quantity is in percent
 points (EM in [0, 100]). An EM vector is a sequence indexed by test row position holding 0 or 1; a panel is a mapping
 data_source -> list of row positions.
@@ -15,10 +15,20 @@ SOURCES6 = ("nq", "triviaqa", "popqa", "hotpotqa", "2wikimultihopqa", "musique")
 SOURCES7 = SOURCES6 + ("bamboogle",)
 MULTIHOP3 = ("hotpotqa", "2wikimultihopqa", "musique")
 
-# Search-R1 v5 tables 2 and 3, Qwen2.5-3B-Instruct GRPO row (EM x 100), and the mean the paper reports.
-PUBLISHED = {"nq": 39.7, "triviaqa": 56.5, "popqa": 39.1, "hotpotqa": 33.1, "2wikimultihopqa": 31.0,
-             "musique": 12.4, "bamboogle": 23.2}
-PUBLISHED_MEAN7 = 33.6
+# Section 2 (v1.1): the two rows the Search-R1 paper (arXiv 2503.09516) gives for Qwen2.5-3B-Instruct GRPO (EM x 100)
+# with the means it reports. Row A: table 3 of versions 1 and 2, the training run INIT is taken to come from. Row B:
+# versions 3 to 5, a later training run; protocol v1 cited this row.
+PUBLISHED_ROWS = {
+    "A": {"source": "arXiv 2503.09516 v1-v2, table 3", "mean7": 36.5,
+          "rates": {"nq": 40.9, "triviaqa": 55.2, "popqa": 40.5, "hotpotqa": 34.5, "2wikimultihopqa": 36.9,
+                    "musique": 15.4, "bamboogle": 32.0}},
+    "B": {"source": "arXiv 2503.09516 v3-v5, table 3", "mean7": 33.6,
+          "rates": {"nq": 39.7, "triviaqa": 56.5, "popqa": 39.1, "hotpotqa": 33.1, "2wikimultihopqa": 31.0,
+                    "musique": 12.4, "bamboogle": 23.2}},
+}
+PUBLISHED_MAIN = "A"
+PUBLISHED = PUBLISHED_ROWS[PUBLISHED_MAIN]["rates"]
+PUBLISHED_MEAN7 = PUBLISHED_ROWS[PUBLISHED_MAIN]["mean7"]
 
 SIGMA_FLOOR_PAIRED = 0.30   # 1.6: floor of the conservative seed sd of a difference
 SIGMA_FLOOR_ARM = 0.21      # 1.6: floor of one arm's conservative seed sd (unpaired form)
@@ -347,23 +357,35 @@ def repeat_consistent(em_first, em_second, full_panel):
     return {"phi": phi, "ok": phi <= PHI_MAX}
 
 
-def reproduction(rates):
-    """Section 2, against PUBLISHED. "reproduced": |dM7| <= 1.5 and the six large sets within +-3.0; "measured":
-    |dM7| <= 3.0 otherwise (continue, cite the published numbers only, R0 is the measured evaluation); "stop":
-    |dM7| > 3.0 (technical stop). The protocol does not name the case |dM7| <= 1.5 with a large set outside +-3.0; it
-    is neither a reproduction nor a stop and is reported as "measured" with gap_case set."""
+def against_published(rates, row=PUBLISHED_MAIN):
+    """Section 2: one published row against measured per-source rates, with the thresholds of v1 unchanged.
+    "reproduced": |dM7| <= 1.5 and the six large sets within +-3.0; "deviates": |dM7| > 3.0; "measured" otherwise.
+    The protocol does not name the case |dM7| <= 1.5 with a large set outside +-3.0; it is reported as "measured"
+    with gap_case set."""
+    published = PUBLISHED_ROWS[row]
     mean7 = sum(rates[source] for source in SOURCES7) / len(SOURCES7)
-    delta = mean7 - PUBLISHED_MEAN7
-    per_set = {source: rates[source] - PUBLISHED[source] for source in SOURCES7}
+    delta = mean7 - published["mean7"]
+    per_set = {source: rates[source] - published["rates"][source] for source in SOURCES7}
     sets_ok = all(abs(per_set[source]) <= REPRO_SET for source in SOURCES6)
     if abs(delta) > REPRO_STOP:
-        verdict = "stop"
+        outcome = "deviates"
     elif abs(delta) <= REPRO_MEAN and sets_ok:
-        verdict = "reproduced"
+        outcome = "reproduced"
     else:
-        verdict = "measured"
-    return {"verdict": verdict, "m7": mean7, "delta_m7": delta, "per_set": per_set, "six_sets_within": sets_ok,
-            "gap_case": abs(delta) <= REPRO_MEAN and not sets_ok}
+        outcome = "measured"
+    return {"source": published["source"], "class": outcome, "m7": mean7, "delta_m7": delta, "per_set": per_set,
+            "six_sets_within": sets_ok, "gap_case": abs(delta) <= REPRO_MEAN and not sets_ok}
+
+
+def reproduction(rates):
+    """Section 2 (v1.1): the record of R0 against both published rows. R0 was read under v1, so the record is a
+    post-hoc comparison and never a verdict: "verdict" is always "posthoc", and whether the batch goes on does not
+    depend on it. The keys of the main row are repeated at the top level."""
+    rows = {key: against_published(rates, key) for key in sorted(PUBLISHED_ROWS)}
+    main = rows[PUBLISHED_MAIN]
+    return {"verdict": "posthoc", "main_row": PUBLISHED_MAIN, "rows": rows, "m7": main["m7"],
+            "delta_m7": main["delta_m7"], "per_set": main["per_set"], "six_sets_within": main["six_sets_within"],
+            "gap_case": main["gap_case"]}
 
 
 def f3_decision(alpha_runs, r0_run, panel_s):

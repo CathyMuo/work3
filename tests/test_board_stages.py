@@ -146,14 +146,18 @@ class StateRoadmapTest(unittest.TestCase):
 
     def test_only_current_gates_remain(self):
         gates = json.loads((B.ROOT / "research" / "STATE.json").read_text(encoding="utf-8"))["frozen_gates"]
-        self.assertEqual(sorted(gates), ["DGR_P1_V1", "JIA_TEST_V1", "MIXREAD_V2", "MV_DIAG_V1"])
+        self.assertEqual(sorted(gates), ["DGR_P1_V1_1", "JIA_TEST_V1", "MIXREAD_V2", "MV_DIAG_V1"])
         for key in gates:  # each one says how it ended, or for the live plan where it stands
             self.assertIn("status", gates[key], key)
-        dgr = gates["DGR_P1_V1"]
+        dgr = gates["DGR_P1_V1_1"]
         self.assertIn("冻结（2026-12-21）", dgr["status"])
-        self.assertEqual(dgr["file"], "research/protocols/dgr_p1_v1.md")
+        self.assertIn("v1.1 修订于 2026-12-23", dgr["status"])
+        self.assertEqual(dgr["file"], "research/protocols/dgr_p1_v1_1.md")
         protocol = (B.ROOT / dgr["file"]).read_bytes()
         self.assertEqual(hashlib.sha256(protocol).hexdigest(), dgr["sha256"])
+        earlier = dgr["previous"]  # the text frozen first stays as it was
+        self.assertEqual(earlier["file"], "research/protocols/dgr_p1_v1.md")
+        self.assertEqual(hashlib.sha256((B.ROOT / earlier["file"]).read_bytes()).hexdigest(), earlier["sha256"])
         self.assertIn("1.2816", dgr["SCREEN"])
         self.assertIn("2.394", dgr["F3"])
         mix = gates["MIXREAD_V2"]

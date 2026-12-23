@@ -1,5 +1,5 @@
 """Launcher of the DGR runs on the Search-R1 trainer (verl 0.1), run with the Search-R1 interpreter from the
-Search-R1 directory (protocol research/protocols/dgr_p1_v1.md, sections 1.1, 1.2, 2, 3.1, 4.6):
+Search-R1 directory (protocol research/protocols/dgr_p1_v1_1.md, sections 1.1, 1.2, 2, 3.1, 4.6):
 
     python -m work3.dgr_train overrides --settings FILE      print the composed Hydra overrides
     python -m work3.dgr_train run --settings FILE            run verl.trainer.main_ppo with them, after making sure
