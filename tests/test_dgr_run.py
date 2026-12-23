@@ -48,8 +48,8 @@ def config(out, **changes):
     values = {"models": {key: f"/models/{key}" for key in dr.MODELS}, "val_batch_fast": 1024, "out": Path(out),
               "n_gpus": 4, "train_files": "/data/train.parquet", "test_files": "/data/test.parquet",
               "retriever_url": "http://127.0.0.1:8000/retrieve", "engineering": {}, "gpu_wait": False,
-              "python": "python3", "sr1_root": "/sr1", "profiles": [], "shard_reserve_gib": None,
-              "shard_ready_seconds": 5.0}
+              "python": "python3", "sr1_root": "/sr1", "profiles": [], "train_level": "resident",
+              "lane_failures": 0, "lane_ready_seconds": 5.0, "lane_stall_seconds": 5.0}
     values.update(changes)
     return types.SimpleNamespace(**values)
 
@@ -165,7 +165,12 @@ class G0R(unittest.TestCase):
             return out
 
         self.equivalent = {}
-        with mock.patch.object(dr, "evaluation", evaluation):
+        def decoding(cfg, out, run_name, test):
+            return {"run": run_name, "same_response_pct": 40.0}
+
+        with mock.patch.object(dr, "evaluation", evaluation), mock.patch.object(dr, "decoding_facts", decoding), \
+                mock.patch.object(dr, "require_reviewed_tree", lambda cfg: None), \
+                contextlib.redirect_stdout(io.StringIO()):
             return dr.stage_g0r(config(self.scratch.name), Path(self.scratch.name), {}, self.panels)
 
     def test_fast_batch_adopted(self):
@@ -183,22 +188,25 @@ class G0R(unittest.TestCase):
         self.assertTrue(out["repeat_check"]["ok"])
         self.assertEqual(self.calls[2], ("eval-init-b256-repeat", 256))
         self.assertEqual(len(self.calls), 3)
-        self.assertEqual(out["profile"], {"accepted": None, "tried": [], "reference_cache": None})  # no candidates
+        self.assertEqual((out["profile"]["accepted"], out["profile"]["probes"], out["profile"]["checks"]),
+                         (None, [], []))  # no candidates
+        self.assertEqual(out["decoding"], {"run": "eval-init-b256", "same_response_pct": 40.0})
         state = json.loads((Path(self.scratch.name) / dr.PROFILE_FILE).read_text())
         self.assertEqual((state["decided"], state["accepted"]), (True, None))
 
     def test_reference_checkpoints(self):
         """Section 2: one evaluation each, reported only; the 7B one never runs under an equivalent profile."""
-        def evaluation(cfg, name, model, val_batch, test, panels, halves=("S",), equivalent=True):
-            self.calls.append((name, model, val_batch, halves, equivalent))
-            return {"run": name, "rows": len(self.em), "em": self.em, "ALL": {"M7": 30.0}, "S": {"M7": 31.0}}
+        def evaluations(cfg, specs, val_batch, test, panels, halves=("S",), fillers=(), equivalent=True):
+            self.calls.append((specs, val_batch, halves, equivalent))
+            return {name: {"run": name, "rows": len(self.em), "em": self.em, "ALL": {"M7": 30.0}, "S": {"M7": 31.0}}
+                    for name, _ in specs}
 
         out = Path(self.scratch.name)
-        with mock.patch.object(dr, "evaluation", evaluation):
+        with mock.patch.object(dr, "evaluations", evaluations):
             refs = dr.stage_refs(config(out), out, {}, self.panels, 256)
-        self.assertEqual(self.calls, [("eval-ref1", "/models/REF1", 256, ("ALL", "S"), True),
-                                      ("eval-ref2", "/models/REF2", 256, ("ALL", "S"), True),
-                                      ("eval-ref3", "/models/REF3", 256, ("ALL", "S"), False)])
+        self.assertEqual(self.calls, [
+            ([("eval-ref1", "/models/REF1"), ("eval-ref2", "/models/REF2")], 256, ("ALL", "S"), True),
+            ([("eval-ref3", "/models/REF3")], 256, ("ALL", "S"), False)])
         self.assertEqual((refs["verdict"], sorted(refs["references"])), ("DONE", ["REF1", "REF2", "REF3"]))
         self.assertNotIn("em", refs["references"]["REF1"])
         self.assertEqual(json.loads((out / "refs.json").read_text())["verdict"], "DONE")
@@ -418,7 +426,7 @@ class Audit(unittest.TestCase):
 
             with mock.patch.object(dr, "launch", launch), mock.patch.object(dr, "summarise_validation", forbidden):
                 with self.assertRaisesRegex(dr.Stop, "train-b0-s1: non-finite updates"):
-                    dr.train_run(config(out), "train-b0-s1", 1e-6, 0.001, 1, 2, 1024, {}, {})
+                    dr.train_runs(config(out), out, [("train-b0-s1", 1e-6, 0.001, 1)], 2, 1024, {}, {})
             self.assertTrue((out / "runs" / "train-b0-s1" / "log_scan.json").is_file())
 
     def test_run_b_audits_the_finished_dry_run_first(self):
@@ -636,7 +644,7 @@ class G0B(unittest.TestCase):
         self.scratch.cleanup()
 
     def run_g0b(self, m6, collapse=()):
-        def train_run(cfg, name, lr, kl, seed, steps, val_batch, test, panels):
+        def one(name, lr, kl, seed, steps, val_batch):
             self.calls.append((name, lr, kl, seed, steps, val_batch))
             gain = m6(name)
             em = list(self.base)
@@ -647,7 +655,12 @@ class G0B(unittest.TestCase):
             return {"run": name, "em": em, "S": {"M6": 40.0 + gain}, "train_em": train_em,
                     "pairing": [f"seed{seed}"] * 20}
 
-        with mock.patch.object(dr, "train_run", train_run):
+        def train_runs(cfg, out, specs, steps, val_batch, test, panels):
+            self.batches.append([name for name, *_ in specs])
+            return {spec[0]: one(*spec, steps, val_batch) for spec in specs}
+
+        self.batches = []
+        with mock.patch.object(dr, "train_runs", train_runs):
             return dr.stage_g0b(config(self.out), self.out, {}, {"S": self.panel})
 
     def test_b0_kept(self):
@@ -655,6 +668,7 @@ class G0B(unittest.TestCase):
         self.assertEqual(out["bstar"]["arm"], "B0")
         self.assertEqual([c[0] for c in self.calls], ["train-b0-s1", "train-b0-s2", "train-b0-s3", "train-b1-s1",
                                                       "train-b1-s2"])
+        self.assertEqual([len(batch) for batch in self.batches], [3, 2])  # the runs of an arm are evaluated together
         self.assertEqual(self.calls[3][1:3], (2e-6, 0.001))
         self.assertEqual(self.calls[0][4:], (100, 1024))
         self.assertIn(out["verdict"], ("DONE", "UNDERPOWERED"))
@@ -667,12 +681,20 @@ class G0B(unittest.TestCase):
         self.assertEqual(out["bstar"]["runs"], ["B1-s1", "B1-s2", "B1-s3"])
 
     def test_fallback_after_b0_collapse(self):
+        """3.4: one collapse of B0 sends the whole configuration down, so B1 is not trained under it any more."""
         out = self.run_g0b(lambda name: 2.0, collapse={"train-b0-s2"})
         self.assertEqual(out["bstar"]["config"], "fallback")
         names = [c[0] for c in self.calls]
-        self.assertEqual(names[5:], ["train-b0f-s1", "train-b0f-s2", "train-b0f-s3", "train-b1f-s1", "train-b1f-s2"])
-        self.assertEqual(self.calls[5][1:3], (5e-7, 0.005))
-        self.assertEqual(self.calls[8][1:3], (1e-6, 0.005))
+        self.assertEqual(names[3:], ["train-b0f-s1", "train-b0f-s2", "train-b0f-s3", "train-b1f-s1", "train-b1f-s2"])
+        self.assertEqual(self.calls[3][1:3], (5e-7, 0.005))
+        self.assertEqual(self.calls[6][1:3], (1e-6, 0.005))
+        self.assertEqual([entry["skipped"] for entry in out["configs"]], [["B1-s1", "B1-s2"], []])
+
+    def test_collapse_of_b1_changes_nothing(self):
+        """3.4 reads B0 only: a collapsed B1 run is recorded, the configuration stays."""
+        out = self.run_g0b(lambda name: 2.0, collapse={"train-b1-s1"})
+        self.assertEqual((out["bstar"]["config"], len(out["configs"])), ("normal", 1))
+        self.assertTrue(out["configs"][0]["collapse"]["B1-s1"]["collapsed"])
 
     def test_collapse_twice_stops(self):
         with self.assertRaises(dr.Stop):
@@ -696,8 +718,9 @@ class Order(unittest.TestCase):
         (r0 / "run.json").write_text(json.dumps({"rows": 8, "em_bitmap": dgr_panels.pack_bits([1] * 8)}))
         calls = []
         g0r = {"reproduction": {"verdict": "posthoc", "rows": {"A": {"class": "reproduced", "delta_m7": 0.8175}}},
-               "val_batch": 1024, "consistency": {"phi": 0.0}, "r0_run": "eval-init-fast"}
-        dry = {"tau": 100.0, "steps_rule": {"steps": 200}, "pi_dead_train": 0.3, "premise_pi_dead": True}
+               "val_batch": 1024, "consistency": {"phi": 0.0}, "r0_run": "eval-init-fast",
+               "decoding": {"same_response_pct": 40.0}}
+        dry = {"tau": 100.0, "level": "resident", "steps_rule": {"steps": 200}, "pi_dead_train": 0.3, "premise_pi_dead": True}
 
         def stage_g0c(cfg, directory, test, found_g0r, found_dry):
             self.assertEqual((found_g0r, found_dry), (g0r, dry))

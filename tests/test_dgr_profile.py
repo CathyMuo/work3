@@ -1,164 +1,99 @@
 """Protocol v1.1: the template check of section 1.2, the start gate, and the equivalent evaluation profile of
-section 2 (work3.dgr_shards and its orchestration in work3.dgr_run) with the trainer processes replaced by
-stand-ins."""
+section 2 (work3.dgr_lanes and its orchestration in work3.dgr_run). The trainer is a stand-in program, started, watched
+and stopped as real processes; tests/dgr_stub_trainer.py says what it leaves behind."""
 
 import contextlib
 import io
 import json
 import os
+import signal
+import subprocess
+import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from work3 import dgr_panels, dgr_run as dr, dgr_shards as sh, dgr_stats, dgr_verl
+from tests import dgr_stub_trainer as stub
+from work3 import dgr_lanes, dgr_panels, dgr_run as dr, dgr_stats, dgr_verl
 from work3.rspo_bundle import parse
 from work3.rspo_text import TEMPLATE
 
-ROWS = 600  # blocks 0 and 2 (the short one, 88 rows) in shard 0 of two, block 1 in shard 1
-SOURCES = ("nq", "popqa")
-PREEMPT_LINE = ("(WorkerDict pid=7) WARNING scheduler.py:1489] Sequence group 12 is preempted by "
-                "PreemptionMode.RECOMPUTE mode because there is not enough KV cache space.\n")
+BLOCKS = dgr_lanes.blocks_for(dr.cache_needed(4))
+PROFILES = dgr_lanes.candidates(3, BLOCKS, 0.55)
+ONE, TWO, THREE, LIGHT = PROFILES
 
 
-def test_rows():
-    return [(SOURCES[row * 2 // ROWS], f"question {row}", row) for row in range(ROWS)]
+def slowness():
+    """How much longer a process takes to start here than on an idle machine (at least 1): every duration of the
+    stand-in runs is multiplied by it, so that the order of events does not depend on the machine."""
+    started = time.time()
+    for _ in range(3):
+        subprocess.run([sys.executable, "-S", str(Path(stub.__file__).resolve()), "--nothing"], check=True)
+    return min(20.0, max(1.0, (time.time() - started) / 3 / 0.05))
 
 
-def official_records():
-    return [{"pos": row, "source": source, "index": index, "score": float(row % 3 == 0), "em": int(row % 3 == 0),
-             "answer": f"a{row}" if row % 5 else None, "searches": row % 4, "response_tokens": 100 + row}
-            for row, (source, _, index) in enumerate(test_rows())]
+SLOW = None
 
 
-def config(out, **changes):
-    values = {"models": {key: f"/models/{key}" for key in dr.MODELS}, "val_batch_fast": 1024, "out": Path(out),
-              "n_gpus": 4, "train_files": "/data/train.parquet", "test_files": "/data/test.parquet",
-              "retriever_url": "http://127.0.0.1:8000/retrieve", "engineering": {"gpu_memory_utilization": 0.55},
-              "gpu_wait": False, "python": "python3", "sr1_root": "/sr1", "shard_reserve_gib": None,
-              "shard_ready_seconds": 0.0, "profiles": sh.candidates(2, "auto", 0.55)}
-    values.update(changes)
-    return types.SimpleNamespace(**values)
-
-
-class Sampler:
-    keepalive = {"checks": 1, "hits": 0, "pids": []}
-
-    def start(self):
-        pass
-
-    def stop(self):
-        return {"0": {"samples": 1}}
-
-
-class Plan(unittest.TestCase):
-    def test_blocks_keep_the_official_batches(self):
-        for rows, shards in ((dgr_panels.TEST_ROWS, 2), (dgr_panels.TEST_ROWS, 3), (ROWS, 2), (256, 1), (257, 2)):
-            positions = sh.plan(rows, shards)
-            self.assertEqual(sorted(row for part in positions for row in part), list(range(rows)))
-            for part in positions:  # every batch of 256 a shard's loader forms is one batch of the official loader
-                for start in range(0, len(part), sh.BLOCK):
-                    batch = part[start:start + sh.BLOCK]
-                    self.assertEqual(batch[0] % sh.BLOCK, 0)
-                    self.assertEqual(batch, list(range(batch[0], min(batch[0] + sh.BLOCK, rows))))
-        self.assertEqual([len(part) for part in sh.plan(dgr_panels.TEST_ROWS, 2)], [25857, 25856])
-        self.assertEqual(sh.plan(dgr_panels.TEST_ROWS, 2)[0][-1], dgr_panels.TEST_ROWS - 1)  # the one-row last batch
-        with self.assertRaises(ValueError):
-            sh.plan(256, 2)
-        self.assertNotEqual(sh.positions_digest([0, 1]), sh.positions_digest([1, 0]))
+class Lanes(unittest.TestCase):
+    """The pure parts (work3.dgr_lanes)."""
 
     def test_candidates(self):
-        self.assertEqual(sh.candidates(2, "0.17,0.33", 0.55), [
-            {"shards": 2, "memory": [0.17, 0.33], "keep_weights": True},
-            {"shards": 1, "memory": [0.55], "keep_weights": True}])
-        self.assertEqual(sh.candidates(2, " Auto ", 0.55)[0], {"shards": 2, "memory": "auto", "keep_weights": True})
-        self.assertEqual(sh.candidates(1, "ignored", 0.5), [{"shards": 1, "memory": [0.5], "keep_weights": True}])
-        self.assertEqual(sh.candidates(2, "0.2,0.3", 0.55, keep_weights=False),
-                         [{"shards": 2, "memory": [0.2, 0.3], "keep_weights": False}])
-        self.assertEqual(sh.candidates(0, "0.17,0.33", 0.55), [])
-        for bad in ("0.2", "0.2,1.5", "0.2,0.3,0.4", "0.2,0"):
-            with self.assertRaises(ValueError):
-                sh.candidates(2, bad, 0.55)
+        self.assertEqual([(p["lanes"], p["level"], p["blocks"], p["memory"]) for p in PROFILES],
+                         [(1, "resident", BLOCKS, 0.9), (2, "resident", BLOCKS, 0.9), (3, "resident", BLOCKS, 0.9),
+                          (1, "light", None, 0.55)])
+        self.assertEqual(dgr_lanes.candidates(0, BLOCKS, 0.55), [])
 
-    def test_merge_and_compare(self):
-        whole = official_records()
-        positions = sh.plan(ROWS, 2)
-        parts = [[dict(whole[row], pos=local) for local, row in enumerate(rows)] for rows in positions]
-        merged = sh.merge_records([list(reversed(parts[0])), parts[1]], positions)
-        self.assertEqual(merged, whole)
-        self.assertTrue(sh.records_equal(whole, merged)["identical"])
-        changed = [dict(record, em=1 - record["em"]) if record["pos"] in (7, 300) else record for record in merged]
-        changed[11] = dict(changed[11], response_tokens=1)
-        check = sh.records_equal(whole, changed)
-        self.assertEqual((check["identical"], check["different"], check["em_different"]), (False, 3, 2))
-        self.assertEqual([item["pos"] for item in check["examples"]], [7, 11, 300])
-        self.assertFalse(sh.records_equal(whole, merged[:-1])["identical"])
-        for broken in ([parts[0][:-1], parts[1]], [parts[0], parts[1] + [dict(parts[1][0])]]):
-            with self.assertRaises(sh.Failure):
-                sh.merge_records(broken, positions)
-        with self.assertRaises(sh.Failure):
-            sh.merge_records(parts, [positions[0], positions[0][:256]])  # a row twice, another missing
-
-    def test_gate_memory(self):
-        gpus = [{"memory_total_mib": 81559, "memory_used_mib": 57000}, {"memory_total_mib": 81559,
-                                                                         "memory_used_mib": 66000}]
-        held = [18000 + 11600, 18000 + 11600]   # per process: its weights (both copies) and its cache
-        ok = sh.gate_memory(gpus[:1], 70000, held)
-        self.assertEqual((ok["ok"], ok["need_mib"], ok["predicted_free_mib"], ok["free_mib"]),
-                         (True, 4096, 10800, [24559]))
-        self.assertFalse(sh.gate_memory(gpus[:1], 63000, held)["ok"])          # the predicted peak leaves 3800 MiB
-        self.assertFalse(sh.gate_memory(gpus, 70000, held, reserve_gib=8.0)["ok"])   # the second GPU has 15.2 GiB
-        self.assertTrue(sh.gate_memory(gpus, 70000, held, reserve_gib=5.0)["ok"])
-        self.assertFalse(sh.gate_memory([], 70000, held)["ok"])
-        self.assertFalse(sh.gate_memory(gpus[:1], None, held)["ok"])
-        self.assertFalse(sh.gate_memory(gpus[:1], 70000, [held[0], None])["ok"])
-        self.assertFalse(sh.gate_memory(gpus[:1], 70000, [])["ok"])
-        self.assertFalse(sh.gate_memory([{"memory_total_mib": 81559, "memory_used_mib": None}], 70000, held)["ok"])
-        self.assertEqual(sh.min_free_mib(gpus), 15559)
-        self.assertIsNone(sh.min_free_mib(gpus + [{"memory_total_mib": 81559, "memory_used_mib": None}]))
-        self.assertIsNone(sh.min_free_mib([]))
+    def test_search(self):
+        self.assertTrue(dr.profile_search_check(dr.cache_needed(4)))
 
     def test_cache_that_cannot_change_the_schedule(self):
         """One engine gets 64 of the 256 rows of a batch; a sequence is at most 4096 + 500 tokens, 288 blocks of 16
         tokens, and the engine wants one more block free before it appends."""
-        needed = sh.blocks_needed(256, 4, 4596)
+        needed = dgr_lanes.blocks_needed(256, 4, 4596)
         self.assertEqual(needed, 64 * 289)
-        self.assertEqual(sh.blocks_needed(1, 4, 4596), 289)       # the one-row last batch
-        self.assertEqual(sh.blocks_needed(257, 4, 4096), 65 * 257)
-        self.assertTrue(sh.blocks_enough(18682, needed))          # 18682 - 186 kept free = 18496
-        self.assertFalse(sh.blocks_enough(18681, needed))
-        self.assertFalse(sh.blocks_enough(None, needed))
-        self.assertTrue(sh.blocks_enough(sh.blocks_for(needed), needed))
-        self.assertEqual(sh.blocks_for(needed), 20552)
-        qwen3b = {"num_hidden_layers": 36, "num_attention_heads": 16, "num_key_value_heads": 2, "hidden_size": 2048}
-        self.assertEqual(sh.block_bytes(qwen3b), 589824)          # 0.5625 MiB
-        self.assertEqual(sh.block_bytes({"num_hidden_layers": 2, "num_attention_heads": 4, "hidden_size": 64}),
-                         2 * 2 * 4 * 16 * 16 * 2)                 # no grouped heads: every head has its own
-        lines = ["(WorkerDict pid=7) INFO 12-23 spmd_gpu_executor.py:140] # GPU blocks: 20110, # CPU blocks: 0\n",
-                 "(WorkerDict pid=8) INFO 12-23 spmd_gpu_executor.py:140] # GPU blocks: 20100, # CPU blocks: 0\n"]
-        self.assertEqual(sh.parse_blocks(lines), 20100)
-        self.assertIsNone(sh.parse_blocks(["# CPU blocks: 0\n"]))
-
-    def test_auto_fraction(self):
-        """The engine takes fraction x (free memory once the process holds its weights)."""
-        target = sh.blocks_for(sh.blocks_needed(256, 4, 4596)) * 0.5625      # 11560.5 MiB
-        first = sh.auto_fraction(70000, 20480, target)
-        self.assertAlmostEqual(first, 0.2335)
-        got = int(first * (70000 - 18300) / 0.5625)                          # the process held 18300 MiB, not 20480
-        self.assertTrue(sh.blocks_enough(got, sh.blocks_needed(256, 4, 4596)))
-        seen = sh.observed_footprint(70000, got, first, 0.5625)
-        self.assertAlmostEqual(seen, 18300, delta=3)
-        second = sh.auto_fraction(70000 - 18300 + 5900 - got * 0.5625, seen + 512, target)
-        self.assertTrue(0.3 < second < 0.5)
-        for free, footprint in ((20000, 20480), (30000, 20480), (None, 20480)):
-            with self.assertRaises(sh.Failure):
-                sh.auto_fraction(free, footprint, target)
+        self.assertEqual(dgr_lanes.blocks_needed(1, 4, 4596), 289)       # the one-row last batch
+        self.assertEqual(dgr_lanes.blocks_needed(257, 4, 4096), 65 * 257)
+        self.assertTrue(dgr_lanes.blocks_enough(18682, needed))          # 18682 - 186 kept free = 18496
+        self.assertFalse(dgr_lanes.blocks_enough(18681, needed))
+        self.assertTrue(dgr_lanes.blocks_enough(dgr_lanes.blocks_for(needed), needed))
 
     def test_ready_event(self):
-        self.assertTrue(sh.has_event(['{"event": "process"}\n', '{"event": "ready", "time": 1.5}\n']))
-        self.assertFalse(sh.has_event(['{"event": "process"}\n', '{"event": "ready", "time": 1.5}']))  # half written
-        self.assertFalse(sh.has_event(['{"event": "gate"}\n']))
+        self.assertTrue(dgr_lanes.has_event(['{"event": "process"}\n', '{"event": "ready", "time": 1.5}\n']))
+        self.assertFalse(dgr_lanes.has_event(['{"event": "ready", "time": 1.5}']))  # half written
+        self.assertFalse(dgr_lanes.has_event(['{"event": "gate"}\n']))
+
+    def test_records_equal(self):
+        whole = stub.records()
+        changed = [dict(record, em=1 - record["em"]) if record["pos"] in (7, 300) else record for record in whole]
+        changed[11] = dict(changed[11], response_tokens=1)
+        check = dgr_lanes.records_equal(whole, changed)
+        self.assertEqual((check["identical"], check["different"], check["em_different"]), (False, 3, 2))
+        self.assertEqual([item["pos"] for item in check["examples"]], [7, 11, 300])
+
+    def test_merge_workers(self):
+        records = [{"rank": rank, "level": "resident", "blocks": 5, "calls": {"generate": 9}, "seconds": {},
+                    "syncs": 1, "peak_mib": {"generate": 100 + rank}, "headroom_mib": {"generate": 900 - rank}}
+                   for rank in (1, 0, 2)]
+        records[2]["peak_mib"]["update"] = 7
+        merged = dgr_lanes.merge_workers(records)
+        self.assertEqual((merged["ranks"], merged["calls"], merged["peak_mib"], merged["headroom_mib"]),
+                         (3, {"generate": 9}, {"generate": 102, "update": 7}, {"generate": 898}))
+
+    def test_sampling_parameters_and_repeats(self):
+        line = "(WorkerDict pid=7) kwargs: {'n': 1, 'max_tokens': 500, 'temperature': 1.0, 'top_p': 0.95}\n"
+        self.assertEqual(dgr_lanes.parse_sampling(["x\n", line])["temperature"], 1.0)
+        self.assertIsNone(dgr_lanes.parse_sampling(["kwargs: {'n': 1}\n"]))
+        rows = [("nq", "q1", 0), ("nq", "q2", 1), ("popqa", "q1", 0), ("nq", "q1", 2), ("nq", "q1", 3)]
+        self.assertEqual(dgr_panels.repeats(rows), [[0, 3], [0, 4]])
+        records = [{"answer": answer, "searches": 1, "response_tokens": size}
+                   for answer, size in (("a", 5), ("b", 5), ("a", 5), ("a", 5), ("a", 6))]
+        self.assertEqual(dgr_lanes.repeat_agreement(records, [[0, 3], [0, 4]]),
+                         {"pairs": 2, "same_response_pct": 50.0, "same_answer_pct": 100.0})
+        self.assertIsNone(dgr_lanes.repeat_agreement(records, [])["same_answer_pct"])
 
 
 class Template(unittest.TestCase):
@@ -216,8 +151,10 @@ class Template(unittest.TestCase):
                     Path(command[8]).write_text(json.dumps(report), encoding="ascii")
                 return types.SimpleNamespace(returncode=0 if report is not None else 1, stderr="no transformers")
 
+            settings = types.SimpleNamespace(python="python3", sr1_root="/sr1", train_files="/t", test_files="/v",
+                                             models={"INIT": "/i", "BASE0": "/b"})
             with tempfile.TemporaryDirectory() as scratch, mock.patch.object(dr.subprocess, "run", fake):
-                out = dr.stage_template(config(scratch), Path(scratch))
+                out = dr.stage_template(settings, Path(scratch))
                 return out, json.loads((Path(scratch) / "template.json").read_text())
 
         part = {"rows": 5, "bad": 0, "ok": True, "examples": []}
@@ -252,394 +189,505 @@ class Gate(unittest.TestCase):
             self.assertLess(dgr_verl.wait_for_gate(str(gate), limit=1.0), 1.0)
 
 
-class Profile(unittest.TestCase):
-    """launch_profile, evaluation and stage_profile with every trainer process replaced by a stand-in that is ready
-    at once and writes its shard's records when the gate opens (or at once without a gate)."""
+class Base(unittest.TestCase):
+    """A factory machine in a scratch directory: 600 test questions, a prefix of 256, real processes."""
 
     def setUp(self):
+        global SLOW
+        SLOW = SLOW or slowness()
         self.scratch = tempfile.TemporaryDirectory()
-        self.out = Path(self.scratch.name)
-        self.rows = test_rows()
-        self.test = {"rows": ROWS, "order_sha256": dgr_panels.order_digest(self.rows)}
-        self.panels = {"ALL": {source: [row for row in range(ROWS) if self.rows[row][0] == source]
-                               for source in SOURCES}}
-        self.panels["S"] = {source: rows[::2] for source, rows in self.panels["ALL"].items()}
-        self.records = official_records()
-        self.behaviour, self.started, self.stopped, self.free_mib = {}, [], [], 70000
-        self.shard_rows = {}
-        case = self
-
-        class Process:
-            pid = 0
-
-            def __init__(self, command, **kwargs):
-                assert kwargs["start_new_session"] and kwargs["cwd"] == "/sr1"
-                with open(command[-1], encoding="ascii") as stream:
-                    self.settings = json.load(stream)
-                self.dir, self.code = Path(self.settings["run_dir"]), None
-                self.mode = case.behaviour.get(self.settings["run"], "ok")
-                case.started.append(self.settings)
-                assert kwargs["env"]["PYTHONUNBUFFERED"] == "1"
-                # the engine: its cache is fraction x (memory free once the process holds its 18000 MiB of weights);
-                # the bf16 copy (5900 MiB) leaves the GPU again when the engine is built
-                fraction = self.settings["engineering"]["gpu_memory_utilization"]
-                blocks = 15000 if self.mode == "small_cache" else int(fraction * (case.free_mib - 18000) / 0.5625)
-                if self.mode != "no_blocks_line":
-                    kwargs["stdout"].write(f"(WorkerDict pid=7) INFO spmd_gpu_executor.py:140] # GPU blocks: "
-                                           f"{blocks}, # CPU blocks: 0\n")
-                    kwargs["stdout"].flush()
-                self.held = int(18000 - 5900 + blocks * 0.5625)
-                case.free_mib -= self.held
-                events = [{"event": "process", "verl_file": "/sr1/verl/__init__.py"}]
-                if self.mode != "never_ready":
-                    events.append({"event": "ready", "time": 1.0})
-                self.write_events(events, "w")
-
-            def write_events(self, events, mode):
-                with open(self.dir / "events.jsonl", mode, encoding="ascii") as stream:
-                    stream.writelines(json.dumps(event, sort_keys=True) + "\n" for event in events)
-
-            def poll(self):
-                gate = self.settings.get("start_gate")
-                if self.code is None and self.mode != "never_ready" and (gate is None or os.path.exists(gate)):
-                    self.finish()
-                return self.code
-
-            def release(self):
-                case.free_mib, self.held = case.free_mib + self.held, 0
-
-            def finish(self):
-                self.release()
-                if self.mode == "crash":
-                    self.code = 1
-                    return
-                rows = case.shard_rows[self.settings["val_files"]]
-                records = [dict(case.records[row], pos=local) for local, row in enumerate(rows)]
-                if self.mode == "one_answer_differs":
-                    records[3] = dict(records[3], answer="another")
-                (self.dir / "val").mkdir()
-                (self.dir / "val" / "val_1.jsonl").write_text(
-                    "".join(json.dumps(record) + "\n" for record in records), encoding="ascii")
-                (self.dir / "val" / "val_1.summary.json").write_text(
-                    json.dumps({"consistent": self.mode != "inconsistent", "mismatch": [],
-                                "means": {"nq": 0.3}}), encoding="ascii")
-                (self.dir / "fit_done.json").write_text("{}", encoding="ascii")
-                self.write_events([{"event": "validation", "seconds": 12.5}], "a")
-                with open(self.dir / "train.log", "a", encoding="utf-8") as log:
-                    log.write("validation generation end\n" + (PREEMPT_LINE if self.mode == "preempt" else ""))
-                self.code = 0
-
-        def shard_files(cfg, test, shards):
-            positions = sh.plan(test["rows"], shards)
-            items = []
-            for number, rows in enumerate(positions):
-                path = cfg.test_files if shards == 1 else f"/shards/{shards}/shard-{number}.parquet"
-                self.shard_rows[path] = rows
-                items.append({"file": path, "rows": len(rows),
-                              "order_sha256": dgr_panels.order_digest([self.rows[row] for row in rows])})
-            return items, positions
-
-        def official_launch(cfg, settings):
-            self.started.append(settings)
-            run_dir = Path(settings["run_dir"])
-            if run_dir.exists():
-                run_dir.rename(run_dir.with_name(run_dir.name + ".failed-x"))
-            (run_dir / "val").mkdir(parents=True)
-            (run_dir / "val" / "val_1.jsonl").write_text(
-                "".join(json.dumps(record) + "\n" for record in self.records), encoding="ascii")
-            (run_dir / "val" / "val_1.summary.json").write_text(json.dumps({"consistent": True, "mismatch": []}))
-            dr.write_json(run_dir / "run_done.json", {"settings": settings, "seconds": 100.0})
-            return run_dir
-
-        self.official_launch = official_launch
-        patches = [mock.patch.object(dr.subprocess, "Popen", Process),
+        root = Path(self.scratch.name)
+        self.out, self.plan = root / "out", root / "plan.json"
+        python = root / "python"
+        python.write_text(f'#!/bin/sh\nexec "{sys.executable}" -S "{Path(stub.__file__).resolve()}" "$@"\n')
+        python.chmod(0o755)
+        (root / "sr1").mkdir()
+        self.behave({})
+        self.config = types.SimpleNamespace(
+            models={key: f"/models/{key}" for key in dr.MODELS}, val_batch_fast=1024, out=self.out, n_gpus=4,
+            train_files="/data/train.parquet", test_files="/data/test.parquet", retriever_url="http://127.0.0.1:1/r",
+            engineering={"gpu_memory_utilization": 0.55}, gpu_wait=False, python=str(python),
+            sr1_root=str(root / "sr1"), profiles=PROFILES, train_level="resident", lane_failures=0,
+            lane_ready_seconds=60.0, lane_stall_seconds=60.0)
+        rows = stub.rows()
+        self.test = {"rows": len(rows), "order_sha256": dgr_panels.order_digest(rows)}
+        panel = {source: [row for row in range(len(rows)) if rows[row][0] == source] for source in stub.SOURCES}
+        self.panels = {"S": panel, "ALL": panel}
+        sampler = dr.ResourceSampler
+        patches = [mock.patch.dict(os.environ, {"STUB_PLAN": str(self.plan)}),
+                   mock.patch.object(dr, "ResourceSampler", lambda: sampler(facts=lambda: {}, table=lambda: [])),
                    mock.patch.object(dr, "require_reviewed_tree", lambda cfg: None),
-                   mock.patch.object(dr, "shard_files", shard_files),
-                   mock.patch.object(dr, "ResourceSampler", Sampler),
-                   mock.patch.object(dr, "stop_processes", lambda processes: self.stopped.append(len(processes)) or [
-                       process.release() for process in processes]),
-                   mock.patch.object(dr, "gpu_facts", lambda: {"ok": True, "gpus": [
-                       {"index": 0, "memory_total_mib": 81559, "memory_used_mib": 81559 - self.free_mib}]}),
-                   mock.patch.object(dr, "launch", official_launch),
-                   mock.patch.object(dr, "cache_block_mib", lambda model: 0.5625),
-                   mock.patch("sys.stdout", io.StringIO())]
+                   mock.patch.object(dr, "POOL_POLL_SECONDS", 0.02), mock.patch.object(dr, "PREFIX_ROWS", 256),
+                   mock.patch.object(dr.dgr_stats, "summary", lambda em, panel: {"M6": 100.0 * sum(em) / len(em)}),
+                   contextlib.redirect_stdout(io.StringIO())]
         self.stack = contextlib.ExitStack()
         for patch in patches:
             self.stack.enter_context(patch)
-        self.two, self.one = sh.candidates(2, "auto", 0.55)
 
     def tearDown(self):
         self.stack.close()
         self.scratch.cleanup()
 
-    def read(self, run_dir):
-        return dr.read_records(run_dir / "val" / "val_1.jsonl", ROWS, self.test["order_sha256"])[1]
+    def behave(self, plan):
+        self.plan.write_text(json.dumps({name: dict(act, work=act.get("work", 0.05) * SLOW)
+                                         for name, act in plan.items()}))
 
-    def test_two_processes_share_the_gpus_and_merge(self):
-        cfg = config(self.out)
-        run_dir = dr.launch_profile(cfg, "eval-x", "/models/X", self.two, self.test)
-        self.assertEqual(self.read(run_dir), self.records)
-        first, second = self.started
-        self.assertEqual([one["run"] for one in self.started], ["eval-x.s0", "eval-x.s1"])
-        # 70000 MiB free, 20480 assumed for the weights: 11560.5 / 49520; then 45759 free and 18000.5 + 512 seen
-        self.assertEqual([one["engineering"]["gpu_memory_utilization"] for one in self.started], [0.2335, 0.4244])
-        self.assertEqual([one["engineering"]["param_offload"] for one in self.started], [False, False])
-        self.assertEqual((first["val_batch_size"], first["n_gpus"], first["mode"]), (256, 4, "eval"))
-        self.assertEqual(first["start_gate"], second["start_gate"])
-        self.assertTrue(Path(first["start_gate"]).is_file())
-        self.assertEqual(first["run_dir"], str(run_dir / "shards" / "0"))
-        done = json.loads((run_dir / "run_done.json").read_text())
-        self.assertEqual(done["settings"]["profile"], self.two)
-        self.assertEqual(done["settings"]["val_files"], "/data/test.parquet")
-        self.assertEqual([item["rows"] for item in done["shards"]], [344, 256])
-        self.assertEqual(done["shards"][0]["validation_seconds"], 12.5)
-        self.assertEqual([item["cache_blocks"] for item in done["shards"]], [21585, 20943])
-        self.assertEqual([item["gpu_memory_utilization"] for item in done["shards"]], [0.2335, 0.4244])
-        self.assertTrue(done["memory"]["gate"]["ok"])
-        self.assertEqual(len(done["memory"]["ready_mib"]), 2)
-        cache = done["memory"]["cache"]
-        self.assertEqual((cache["blocks_needed"], cache["target_mib"]), (18496, 11560.5))
-        self.assertEqual([item["blocks"] for item in cache["processes"]], [21585, 20943])
-        self.assertAlmostEqual(cache["processes"][0]["footprint_mib"], 18000, delta=3)
-        self.assertEqual(cache["processes"][1]["footprint_assumed_mib"], cache["processes"][0]["footprint_mib"] + 512)
-        gate_check = done["memory"]["gate"]  # 70000 - 2 x (18000 of weights + its cache), 2 x 2 GiB to spare
-        self.assertEqual((gate_check["need_mib"], gate_check["free_mib"]), (4096, [21879]))
-        self.assertAlmostEqual(gate_check["predicted_free_mib"], 70000 - 36000 - (21585 + 20943) * 0.5625, delta=5)
-        summary = json.loads((run_dir / "val" / "val_1.summary.json").read_text())
-        self.assertNotIn("means", summary)  # per-shard means cover TEST-C rows and stay in the shard directories
-        self.assertEqual(len(dr.read_lines(run_dir / "events.jsonl")), 6)
-        self.assertIn("==== eval-x.s1 ====", (run_dir / "train.log").read_text())
-        self.assertEqual(self.stopped, [])
-        dr.launch_profile(cfg, "eval-x", "/models/X", self.two, self.test)  # finished: reused
-        self.assertEqual(len(self.started), 2)
-        dr.launch_profile(cfg, "eval-x", "/models/X", self.one, self.test)  # another profile: not the same run
-        self.assertEqual(len(self.started), 3)
+    def timeline(self, event="run_start"):
+        lines = [json.loads(line) for line in dr.read_lines(self.out / dr.TIMELINE_FILE)]
+        return [line.get("run") for line in lines if line["event"] == event]
 
-    def test_one_process_keeps_the_weights_and_needs_no_gate(self):
-        run_dir = dr.launch_profile(config(self.out), "eval-x", "/models/X", self.one, self.test)
-        self.assertEqual(self.read(run_dir), self.records)
-        (only,) = self.started
-        self.assertNotIn("start_gate", only)
-        self.assertEqual((only["val_files"], only["engineering"]["gpu_memory_utilization"],
-                          only["engineering"]["param_offload"]), ("/data/test.parquet", 0.55, False))
-        done = json.loads((run_dir / "run_done.json").read_text())
-        self.assertEqual({"gate", "cache"} & set(done["memory"]), set())  # the official engine settings: no check
-        self.assertEqual(done["shards"][0]["cache_blocks"], int(0.55 * 52000 / 0.5625))
+    def done(self, name):
+        return dr.read_json(self.out / "runs" / name / "run_done.json")
 
-    def test_attempts_that_cannot_be_used(self):
-        cases = {"crash": ("eval-x.s1", "exit codes"), "preempt": ("eval-x.s0", "preempted"),
-                 "never_ready": ("eval-x.s0", "not ready"), "inconsistent": ("eval-x.s1", "differs from verl")}
-        for mode, (run, text) in cases.items():
-            self.behaviour = {run: mode}
-            before = len(self.stopped)
-            with self.assertRaisesRegex(sh.Failure, text):
-                dr.launch_profile(config(self.out), "eval-x", "/models/X", self.two, self.test)
-            run_dir = self.out / "runs" / "eval-x"
-            self.assertFalse((run_dir / "run_done.json").exists(), mode)
-            self.assertIn(text, json.loads((run_dir / "profile_failed.json").read_text())["reason"])
-            self.assertTrue((run_dir / "train.log").is_file())
-            self.assertEqual(len(self.stopped) - before, 1 if mode in ("crash", "never_ready") else 0, mode)
-            self.free_mib = 70000
-        cases = {"small_cache": ("eval-x.s1", "a cache of 15000 blocks, 18496 are needed", 2),
-                 "no_blocks_line": ("eval-x.s0", "a cache of None blocks", 1)}
-        for mode, (run, text, running) in cases.items():  # stopped before anything validates
-            self.behaviour = {run: mode}
-            with self.assertRaisesRegex(sh.Failure, text):
-                dr.launch_profile(config(self.out), "eval-x", "/models/X", self.two, self.test)
-            self.assertFalse((self.out / "runs" / "eval-x" / "gate").exists(), mode)
-            self.assertEqual(self.stopped[-1], running, mode)
-            self.free_mib = 70000
-        self.behaviour = {}
-        fixed = {"shards": 2, "memory": [0.17, 0.33], "keep_weights": True}  # 0.17 x 52000 MiB: 15715 blocks
-        with self.assertRaisesRegex(sh.Failure, "a cache of 15715 blocks"):
-            dr.launch_profile(config(self.out), "eval-x", "/models/X", fixed, self.test)
-        self.free_mib = 62000  # both caches fit; with both copies of the weights the peak leaves under 2 x 2 GiB
-        with self.assertRaisesRegex(sh.Failure, "not enough free GPU memory"):
-            dr.launch_profile(config(self.out), "eval-x", "/models/X", self.two, self.test)
-        self.assertFalse((self.out / "runs" / "eval-x" / "gate").exists())  # nothing started validating
-        self.assertEqual(self.stopped[-1], 2)
-        self.free_mib = 30000  # not even the first cache
-        with self.assertRaisesRegex(sh.Failure, "no room for a cache"):
-            dr.launch_profile(config(self.out), "eval-x", "/models/X", self.two, self.test)
-        self.assertEqual(self.stopped[-1], 0)
-        self.free_mib = 70000
-        run_dir = dr.launch_profile(config(self.out), "eval-x", "/models/X", self.two, self.test)
-        self.assertEqual(self.read(run_dir), self.records)  # the failed attempts were moved aside
-        self.assertEqual(len(list((self.out / "runs").glob("eval-x.failed-*"))) >= 1, True)
+    def official(self, name="eval-init-b256", model="INIT"):
+        settings = dr.run_settings(self.config, name, "eval", f"/models/{model}", self.config.test_files, 256)
+        dr.launch(self.config, settings)
+        return settings
 
     def accept(self, profile):
-        dr.write_json(self.out / dr.PROFILE_FILE, {"decided": True, "accepted": profile, "candidates": [profile]})
+        dr.write_json(self.out / dr.PROFILE_FILE, {"candidates": PROFILES, "decided": True, "accepted": profile,
+                                                   "verified": [profile] if profile else [], "probes": [],
+                                                   "checks": [], "fallbacks": []})
 
-    def test_evaluation_uses_the_accepted_profile_and_falls_back(self):
-        cfg = config(self.out)
-        out = dr.evaluation(cfg, "eval-a", "/models/A", 256, self.test, self.panels)  # nothing accepted: official
-        self.assertEqual([one["run"] for one in self.started], ["eval-a"])
-        self.assertEqual(out["em"], [record["em"] for record in self.records])
-        self.accept(self.two)
-        again = dr.evaluation(cfg, "eval-a", "/models/A", 256, self.test, self.panels)  # the finished run is kept
-        self.assertEqual((len(self.started), again["em"] == out["em"]), (1, True))
-        under = dr.evaluation(cfg, "eval-b", "/models/B", 256, self.test, self.panels)
-        self.assertEqual([one["run"] for one in self.started[1:]], ["eval-b.s0", "eval-b.s1"])
-        self.assertEqual((under["em"], under["S"]), (out["em"], out["S"]))
-        dr.evaluation(cfg, "eval-b", "/models/B", 256, self.test, self.panels)  # reused under the profile
-        self.assertEqual(len(self.started), 3)
-        self.accept(None)
-        dr.evaluation(cfg, "eval-b", "/models/B", 256, self.test, self.panels)  # still reused: same official settings
-        self.assertEqual(len(self.started), 3)
-        self.accept(self.two)
-        dr.evaluation(cfg, "eval-c", "/models/7B", 256, self.test, self.panels, equivalent=False)
-        dr.evaluation(cfg, "eval-d", "/models/D", 1024, self.test, self.panels)  # not the official batch
-        self.assertEqual([one["run"] for one in self.started[3:]], ["eval-c", "eval-d"])
-        self.behaviour = {"eval-e.s1": "crash"}
-        fallback = dr.evaluation(cfg, "eval-e", "/models/E", 256, self.test, self.panels)
-        self.assertEqual([one["run"] for one in self.started[5:]], ["eval-e.s0", "eval-e.s1", "eval-e"])
-        self.assertEqual(fallback["em"], out["em"])
-        done = json.loads((self.out / "runs" / "eval-e" / "run_done.json").read_text())
-        self.assertNotIn("profile", done["settings"])
-
-    def test_fallbacks_are_kept_and_a_profile_can_be_left(self):
-        cfg = config(self.out)
-        state = dr.stage_profile(cfg, self.out, self.test, self.panels, self.official(cfg))
-        self.assertEqual((state["accepted"], state["fallbacks"]), (self.two, []))
-        self.behaviour = {"eval-e.s1": "crash"}
-        dr.evaluation(cfg, "eval-e", "/models/E", 256, self.test, self.panels)
-        (noted,) = json.loads((self.out / dr.PROFILE_FILE).read_text())["fallbacks"]  # where the bundle carries it
-        self.assertEqual(noted["run"], "eval-e")
-        self.assertIn("exit codes", noted["reason"])
-        self.behaviour = {}
-        none = config(self.out, profiles=[])  # --eval-shards 0 on a later command: the accepted profile is left
-        self.assertEqual((dr.accepted_profile(self.out), dr.usable_profile(none)), (self.two, None))
-        dr.evaluation(none, "eval-f", "/models/F", 256, self.test, self.panels)
-        self.assertEqual(self.started[-1]["run"], "eval-f")
-        single = config(self.out, profiles=[self.one])  # and so it is when the call lists other candidates only
-        dr.evaluation(single, "eval-g", "/models/G", 256, self.test, self.panels)
-        self.assertEqual(self.started[-1]["run"], "eval-g")
-        dr.evaluation(none, "eval-e", "/models/E", 256, self.test, self.panels)  # what is finished is reused
-        self.assertEqual(self.started[-1]["run"], "eval-g")
-        state = dr.stage_profile(none, self.out, self.test, self.panels, {"run": "eval-init-b256"})
-        self.assertEqual((state["accepted"], [item["run"] for item in state["fallbacks"]]), (None, ["eval-e"]))
-
-    def test_failed_attempt_is_returned(self):
-        self.behaviour = {"eval-init-profile1.s0": "crash"}
-        with self.assertRaises(sh.Failure):
-            dr.launch_profile(config(self.out), "eval-init-profile1", "/models/INIT", self.two, self.test)
-        with mock.patch.object(dr, "git_head", lambda: "0" * 40):
-            files, _ = dr.bundle(self.out, "dgr_g0a", "PASS", None, [], dr.run_names(self.out, ("eval-",)))
-        _, sections = parse(Path(files[0]).read_text(encoding="ascii"))
-        names = [section["path"] for section in sections]
-        self.assertEqual(names, ["eval-init-profile1_profile_failed.json", "eval-init-profile1_train_log_tail.txt"])
-        failed = json.loads(sections[0]["content"].decode("ascii"))
-        self.assertIn("exit codes", failed["reason"])
-        self.assertEqual(failed["memory"]["cache"]["blocks_needed"], 18496)
-
-    def official(self, cfg):
-        settings = dr.run_settings(cfg, "eval-init-b256", "eval", cfg.models["INIT"], cfg.test_files, 256)
-        self.official_launch(cfg, settings)
-        self.started.clear()
-        return {"run": "eval-init-b256"}
-
-    def test_stage_accepts_the_first_identical_profile(self):
-        cfg = config(self.out)
-        state = dr.stage_profile(cfg, self.out, self.test, self.panels, self.official(cfg))
-        self.assertEqual((state["decided"], state["accepted"]), (True, self.two))
-        (tried,) = state["tried"]
-        self.assertEqual((tried["run"], tried["check"]["identical"], tried["official_seconds"]),
-                         ("eval-init-profile1", True, 100.0))
-        self.assertEqual(dr.accepted_profile(self.out), self.two)
-        self.assertTrue((self.out / "runs" / "eval-init-profile1" / "run.json").is_file())
-        count = len(self.started)
-        self.assertEqual(dr.stage_profile(cfg, self.out, self.test, self.panels, {"run": "eval-init-b256"}), state)
-        self.assertEqual(len(self.started), count)  # decided once
-        fewer = config(self.out, profiles=sh.candidates(1, "", 0.55))
-        self.assertEqual(dr.stage_profile(fewer, self.out, self.test, self.panels,
-                                          {"run": "eval-init-b256"})["accepted"], self.one)  # other candidates
-
-    def test_stage_rejects_a_profile_that_changes_one_record(self):
-        cfg = config(self.out)
-        self.behaviour = {"eval-init-profile1.s1": "one_answer_differs"}
-        state = dr.stage_profile(cfg, self.out, self.test, self.panels, self.official(cfg))
-        first, second = state["tried"]
-        self.assertEqual((first["check"]["identical"], first["check"]["different"], first["check"]["em_different"]),
-                         (False, 1, 0))
-        self.assertEqual((second["run"], second["check"]["identical"]), ("eval-init-profile2", True))
-        self.assertEqual(state["accepted"], self.one)
-
-    def test_stage_without_a_usable_profile(self):
-        cfg = config(self.out)
-        self.behaviour = {"eval-init-profile1.s0": "crash", "eval-init-profile2.s0": "preempt"}
-        state = dr.stage_profile(cfg, self.out, self.test, self.panels, self.official(cfg))
-        self.assertEqual((state["decided"], state["accepted"]), (True, None))
-        self.assertEqual(["failed" in item for item in state["tried"]], [True, True])
-        self.assertIsNone(dr.accepted_profile(self.out))
-        dr.evaluation(cfg, "eval-ref1", "/models/REF1", 256, self.test, self.panels)
-        self.assertEqual(self.started[-1]["run"], "eval-ref1")  # the official single process
+    def pool(self, names, fillers=(), profile=THREE, **options):
+        return dr.run_pool(self.config, profile, [(name, "/m/" + name) for name in names],
+                           [(name, "/m/" + name) for name in fillers], self.test["rows"], self.test["order_sha256"],
+                           **options)
 
 
-class TrainRun(unittest.TestCase):
-    def test_last_checkpoint_is_evaluated_as_a_model_directory(self):
-        """3.1: the trainer saves and does not validate; the saved checkpoint goes through `evaluation`, like INIT."""
+class Pool(Base):
+    def test_evaluations_run_side_by_side(self):
+        self.behave({"": {"work": 0.6}})
+        self.assertEqual(self.pool(["a", "b", "c", "d"], fillers=["x"]), {})
+        self.assertEqual(self.timeline(), ["a", "b", "c", "d", "x"])  # required ones first
+        times = {name: [dr.event_value(self.out / "runs" / name, event, "time") for event in ("working", "finished")]
+                 for name in "abcd"}
+        self.assertLess(times["c"][0], times["a"][1])  # three at a time
+        self.assertGreater(times["d"][0], min(times[name][1] for name in "abc"))
+        done = self.done("a")
+        self.assertEqual((done["settings"]["profile"], done["cache_blocks"], done["validation_seconds"]),
+                         (THREE, BLOCKS, 100.0))
+        self.assertEqual((done["timing"]["workers"]["ranks"], done["timing"]["loop"]["seconds"]["loop"]), (4, 2.0))
+        started = dr.read_json(self.out / "runs" / "a" / "settings.json")
+        self.assertEqual((started["fast"]["level"], started["fast"]["blocks"],
+                          started["engineering"]["gpu_memory_utilization"]), ("resident", BLOCKS, 0.9))
+        self.assertNotIn("profile", started)
+        self.assertEqual((started["val_batch_size"], started["val_files"]), (256, self.config.test_files))
+
+    def test_free_lanes_take_later_evaluations(self):
+        self.behave({"": {"work": 0.8}})
+        self.assertEqual(self.pool(["a"], fillers=["x", "y", "z"]), {})
+        self.assertEqual(self.timeline(), ["a", "x", "y"])
+        with mock.patch.object(dr, "FILLER_WINDOW_SECONDS", 0.0):  # "b" is not a fresh neighbour any more
+            self.assertEqual(self.pool(["b"], fillers=["z"]), {})
+        self.assertFalse((self.out / "runs" / "z").exists())
+
+    def test_processes_that_cannot_be_used(self):
+        self.behave({"crash": {"act": "crash"}, "preempt": {"act": "preempt"}, "small": {"act": "small_cache"},
+                     "few": {"act": "few_workers"}, "two": {"act": "two_validations"}, "stall": {"act": "stall"},
+                     "hang": {"act": "hang"}})
+        reasons = {"crash": "exit code 3.*out of memory", "preempt": "preempted", "small": "cache of 100 blocks",
+                   "few": "3 worker records", "two": "2 validation calls", "stall": "nothing written",
+                   "hang": "not ready"}
+        for name, reason in reasons.items():
+            self.config.lane_failures = 0
+            self.config.lane_ready_seconds = 0.8 * SLOW if name == "hang" else 60.0
+            self.config.lane_stall_seconds = 0.8 * SLOW if name == "stall" else 60.0
+            failures = self.pool([name, "good-" + name], profile=TWO)
+            self.assertEqual(list(failures), [name])
+            self.assertRegex(failures[name].replace("\n", " "), reason)
+            self.assertEqual(self.config.lane_failures, 1)  # one lane less for the rest of the command
+            self.assertFalse((self.out / "runs" / name / "run_done.json").exists())
+            self.assertRegex(dr.read_json(self.out / "runs" / name / "profile_failed.json")["reason"].replace(
+                "\n", " "), reason)
+            self.assertTrue((self.out / "runs" / ("good-" + name) / "run_done.json").is_file())
+        child = int((self.out / "runs" / "hang" / "child.pid").read_text())
+        self.assertFalse(alive(child))  # what a given-up process had started is gone too
+
+    def test_no_lane_left(self):
+        self.behave({"": {"act": "crash"}})
+        failures = self.pool(["a", "b", "c", "d"], profile=TWO)
+        self.assertEqual(sorted(failures), ["a", "b", "c", "d"])
+        self.assertEqual(failures["d"], "no lane left after earlier failures")
+        self.assertEqual(len(self.timeline()), 2)
+
+    def test_an_interrupted_pool_leaves_no_process(self):
+        self.behave({"": {"act": "hang"}})
+
+        def interrupt(seconds):
+            if (self.out / "runs" / "a" / "child.pid").is_file() and \
+                    (self.out / "runs" / "a" / "child.pid").read_text():
+                raise KeyboardInterrupt
+            nap(seconds)
+
+        nap = time.sleep
+        with mock.patch.object(dr.time, "sleep", interrupt), self.assertRaises(KeyboardInterrupt):
+            self.pool(["a"])
+        self.assertFalse(alive(int((self.out / "runs" / "a" / "child.pid").read_text())))
+
+    def test_gate_and_common_failure(self):
+        gate = Path(self.scratch.name) / "gate"
+        self.assertEqual(self.pool(["a", "b"], profile=TWO, gate=gate), {})
+        ready = max(dr.event_value(self.out / "runs" / name, "ready", "event") is not None for name in "ab")
+        starts = [dr.event_value(self.out / "runs" / name, "working", "time") for name in "ab"]
+        self.assertTrue(ready and abs(starts[0] - starts[1]) < 0.3 * SLOW)  # they waited for each other
+        gate.unlink()
+        self.behave({"c": {"act": "crash"}})
+        self.assertIn("c", self.pool(["d", "c"], profile=TWO, gate=gate))
+        self.assertFalse(gate.exists() or (self.out / "runs" / "d" / "run_done.json").exists())
+
+
+def alive(pid):
+    for _ in range(100):
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except OSError:
+            return False
+        if state == "Z":
+            return False
+        time.sleep(0.02)
+    return True
+
+
+class Leftovers(unittest.TestCase):
+    def test_own_processes(self):
+        """Only processes of this run: its settings file in their environment, or the session it was started in."""
         with tempfile.TemporaryDirectory() as scratch:
-            out = Path(scratch)
-            seen = {}
-            lines = [{"score_mean": 0.3 + step / 100, "dead_fraction": 0.4, "all_right_groups": 1, "groups": 4,
-                      "questions_sha256": f"q{step}"} for step in (1, 2)]
+            path = os.path.join(scratch, "settings.json")
+            mine = subprocess.Popen(["sleep", "60"], env=dict(os.environ, DGR_SETTINGS=path))
+            other = subprocess.Popen(["sleep", "60"], env=dict(os.environ, DGR_SETTINGS=path + ".other"))
+            session = subprocess.Popen(["sleep", "60"], start_new_session=True)
+            try:
+                for _ in range(100):  # until the children run their own program
+                    found = dr.own_processes(path, session.pid)
+                    if found == sorted([mine.pid, session.pid]):
+                        break
+                    time.sleep(0.02)
+                self.assertEqual(found, sorted([mine.pid, session.pid]))
+                self.assertEqual(dr.own_processes(path), [mine.pid])
+            finally:
+                for process in (mine, other, session):
+                    process.kill()
+                    process.wait()
 
-            def launch(cfg, settings):
-                seen["train"] = settings
-                run = Path(settings["run_dir"])
-                (run / "ckpt" / "actor" / "global_step_2").mkdir(parents=True, exist_ok=True)
-                dr.write_json(run / "run_done.json", {"settings": settings, "seconds": 500.0})
-                return run
+    def test_grace_then_kill(self):
+        ticks, killed = iter(range(0, 1000, 5)), []
+        left = [[8, 9], [9], [9], []]  # 8 ends by itself within the grace period
+        out = dr.stop_leftovers("s", grace=10.0, find=lambda path, session: left.pop(0),
+                                kill=lambda pid, number: killed.append((pid, number)), clock=lambda: next(ticks),
+                                sleep=lambda _: None)
+        self.assertEqual((out, set(killed)), ([9], {(9, signal.SIGKILL)}))
+        ticks = iter(range(0, 1000, 5))
+        self.assertEqual(dr.stop_leftovers("s", find=lambda *a: [], clock=lambda: next(ticks)), [])
 
-            def evaluation(cfg, name, model, val_batch, test, panels, halves=("S",), equivalent=True):
-                seen["eval"] = (name, model, val_batch, halves, equivalent)
-                dr.write_json(out / "runs" / name / "run_done.json", {"seconds": 90.0})
-                return {"run": name, "em": [1, 0], "S": {"M6": 40.0}}
 
-            with mock.patch.object(dr, "launch", launch), mock.patch.object(dr, "evaluation", evaluation), \
-                    mock.patch.object(dr, "audit_updates", lambda run, steps: seen.setdefault("audited", steps)), \
-                    mock.patch.object(dr, "read_steps", lambda run: lines), \
-                    mock.patch.object(dr, "read_step_log", lambda run: {1: {"timing_s/step": 100.0}}):
-                summary = dr.train_run(config(out), "train-b0-s1", 1e-6, 0.001, 1, 2, 256, {}, {})
-                self.assertEqual((seen["train"]["mode"], seen["train"]["skip_validation"], seen["audited"]),
-                                 ("train", True, 2))
-                self.assertEqual(seen["eval"], ("train-b0-s1-eval", str(
-                    out / "runs" / "train-b0-s1" / "ckpt" / "actor" / "global_step_2"), 256, ("S",), True))
-                self.assertEqual((summary["S"]["M6"], summary["seconds"], summary["eval_seconds"]), (40.0, 500.0, 90.0))
-                self.assertEqual((summary["train_em"], summary["step_seconds"], summary["pairing"]),
-                                 ([0.31, 0.32], [100.0, None], ["q1", "q2"]))
-                lines.pop()
-                with self.assertRaisesRegex(dr.Stop, "1 steps logged"):
-                    dr.train_run(config(out), "train-b0-s1", 1e-6, 0.001, 1, 2, 256, {}, {})
+class Evaluations(Base):
+    def run_some(self, names, **options):
+        return dr.evaluations(self.config, [(name, "/m/" + name) for name in names], options.pop("batch", 256),
+                              self.test, self.panels, ("S",), **options)
+
+    def level(self, name):
+        return (dr.read_json(self.out / "runs" / name / "settings.json").get("fast") or {}).get("level", "official")
+
+    def test_accepted_profile_and_fallback(self):
+        self.accept(THREE)
+        self.behave({"b": {"act": "crash", "work": 0}})
+        real = dr.launch
+
+        def launch(cfg, settings):  # the official process that repeats "b" works
+            self.behave({})
+            return real(cfg, settings)
+
+        with mock.patch.object(dr, "launch", launch):
+            found = self.run_some(["a", "b", "c"], fillers=[("x", "/m/x")])
+        self.assertEqual([found[name]["S"]["M6"] for name in "abc"], [100.0 / 3] * 3)
+        self.assertEqual([self.level(name) for name in "abc"], ["resident", "official", "resident"])
+        self.assertNotIn("profile", self.done("b")["settings"])
+        state = dr.profile_state(self.out)
+        self.assertEqual([item["run"] for item in state["fallbacks"]], ["b"])
+        self.assertEqual((state["accepted"], self.config.lane_failures), (THREE, 1))
+        started = len(self.timeline())
+        self.run_some(["a", "b", "c"])  # everything is reused
+        self.assertEqual(len(self.timeline()), started)
+
+    def test_where_the_profile_is_not_used(self):
+        self.accept(TWO)
+        self.run_some(["a"], equivalent=False)
+        self.run_some(["b"], batch=1024)
+        self.assertEqual([self.level(name) for name in "ab"], ["official", "official"])
+        self.config.profiles = []  # --eval-lanes 0
+        self.run_some(["c"])
+        self.config.profiles, self.config.lane_failures = PROFILES, 2
+        self.run_some(["d"])
+        self.assertEqual([self.level(name) for name in "cd"], ["official", "official"])
+
+    def test_a_run_counts_only_under_a_verified_profile(self):
+        self.accept(TWO)
+        self.run_some(["a"])
+        self.accept(None)
+        self.assertEqual(dr.unfinished(self.config, [("a", "/m/a")]), [("a", "/m/a")])
+        self.run_some(["a"])
+        self.assertEqual(self.level("a"), "official")
+
+    def test_an_unexpected_error_of_the_pool(self):
+        self.accept(TWO)
+        with mock.patch.object(dr, "run_pool", side_effect=KeyError("x")):
+            self.run_some(["a"])
+        self.assertEqual(self.level("a"), "official")
+        self.assertIn("KeyError", dr.profile_state(self.out)["fallbacks"][0]["reason"])
+
+
+class Choice(Base):
+    """stage_profile: probes on the prefix, then INIT on the whole test set."""
+    RATES = {"probe-resident1": {"seconds": 20.0}, "probe-resident2": {"seconds": 24.0},
+             "probe-resident3": {"seconds": 30.0}, "probe-light1": {"seconds": 40.0},
+             "eval-init-resident": {"work": 0.8}}
+
+    def choose(self, plan=()):
+        self.behave(dict(self.RATES, **dict(plan)))
+        self.settings = self.official()
+        return dr.stage_profile(self.config, self.out, self.test, self.settings)
+
+    def test_the_fastest_identical_profile_is_used(self):
+        state = self.choose()
+        self.assertEqual((state["accepted"], state["decided"], state["verified"]), (THREE, True, [THREE]))
+        self.assertEqual([(probe["profile"], probe["rate"]) for probe in state["probes"]],
+                         [(ONE, 12.8), (TWO, round(512 / 24, 4)), (THREE, 25.6)])
+        self.assertEqual(self.timeline(), ["eval-init-b256", "probe-resident1-1", "probe-resident2-1",
+                                           "probe-resident2-2", "probe-resident3-1", "probe-resident3-2",
+                                           "probe-resident3-3", "eval-init-resident3", "eval-ref1", "eval-ref2"])
+        self.assertEqual(state["checks"][0]["check"]["rows"], stub.ROWS)
+        self.assertEqual(state["reference_cache"], {"blocks": 60000, "blocks_needed": 18496})
+        dr.stage_profile(self.config, self.out, self.test, self.settings)  # decided once
+        with mock.patch.object(dr, "launch", mock.Mock(side_effect=AssertionError)):  # the fillers count
+            dr.evaluations(self.config, [("eval-ref1", "/models/REF1"), ("eval-ref2", "/models/REF2")], 256,
+                           self.test, self.panels, ("ALL", "S"))
+        self.assertEqual(len(self.timeline()), 10)
+
+    def test_a_difference_on_the_whole_test_set(self):
+        """The next fastest candidate is checked, and what ran beside the refused one is not used."""
+        state = self.choose({"eval-init-resident3": {"act": "wrong", "work": 0.8}, "eval-ref1": {"work": 1.2}})
+        self.assertEqual((state["accepted"], state["verified"]), (TWO, [TWO]))
+        self.assertEqual([entry["check"]["identical"] for entry in state["checks"]], [False, True])
+        self.assertEqual(state["checks"][0]["check"]["different"], 1)
+        self.assertEqual(self.done("eval-ref1")["settings"]["profile"], TWO)
+        self.assertEqual(dr.unfinished(self.config, [("eval-ref2", "/models/REF2")]), [("eval-ref2", "/models/REF2")])
+
+    def test_a_failed_probe_ends_the_search_upwards(self):
+        state = self.choose({"probe-resident2-2": {"act": "crash"}})
+        self.assertEqual([probe["identical"] for probe in state["probes"]], [True, False])
+        self.assertEqual((state["accepted"], self.config.lane_failures), (ONE, 0))
+        self.assertIn("probe-resident2-2", state["probes"][1]["failed"])
+
+    def test_without_a_usable_profile(self):
+        state = self.choose({"probe-resident1": {"act": "wrong"}, "probe-light1": {"act": "crash"}})
+        self.assertEqual([probe["profile"] for probe in state["probes"]], [ONE, LIGHT])
+        self.assertEqual((state["accepted"], state["decided"], state["checks"]), (None, True, []))
+        self.assertIsNone(dr.usable_profile(self.config))
+
+    def test_light_when_resident_cannot_be_used(self):
+        state = self.choose({"probe-resident1": {"act": "crash"}})
+        self.assertEqual(state["accepted"], LIGHT)
+
+    def test_an_interrupted_choice_goes_on(self):
+        real, seen = dr.check_profile, []
+
+        def interrupted(*args):
+            if not seen:
+                seen.append(1)
+                raise KeyboardInterrupt
+            return real(*args)
+
+        with mock.patch.object(dr, "check_profile", interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                self.choose()
+            self.assertIsNone(dr.usable_profile(self.config))
+            state = dr.stage_profile(self.config, self.out, self.test, self.settings)
+        self.assertEqual(state["accepted"], THREE)
+        self.assertEqual(sum(name.startswith("probe-") for name in self.timeline()), 6)  # no probe ran twice
+
+    def test_an_error_leaves_the_official_way_and_the_choice_open(self):
+        with mock.patch.object(dr, "prefix_file", side_effect=dgr_lanes.Failure("no pyarrow")):
+            state = self.choose()
+        self.assertEqual((state["accepted"], state["decided"]), (None, False))
+        self.assertIn("no pyarrow", state["error"])
+        self.assertIsNone(dr.usable_profile(self.config))
+        self.assertEqual(self.choose()["accepted"], THREE)
+
+    def test_prefix_of_another_file(self):
+        self.official()
+        reference = [dict(record, index=record["index"] + 1) for record in stub.records()]
+        with self.assertRaisesRegex(dgr_lanes.Failure, "first rows"):
+            dr.prefix_file(self.config, self.out, reference)
+
+    def test_decoding_facts(self):
+        self.official()
+        dr.write_json(self.out / "panels" / "repeats.json", [[0, 3], [5, 10]])
+        facts = dr.decoding_facts(self.config, self.out, "eval-init-b256", self.test)
+        self.assertEqual((facts["pairs"], facts["same_response_pct"], facts["same_answer_pct"], facts["run"]),
+                         (2, 0.0, 50.0, "eval-init-b256"))
+
+
+class Reported(unittest.TestCase):
+    def test_an_error_in_a_report_ends_nothing(self):
+        """Times and the decoding facts are written after hours of work: a broken file must not lose the run."""
+        with tempfile.TemporaryDirectory() as scratch:
+            Path(scratch, "timing.json").write_text("{half")
+            self.assertIn("JSONDecodeError", dr.reported(dr.run_timing, scratch)["error"])
+        self.assertEqual(dr.reported(dr.run_timing, "/nowhere"), {})
+
+
+class TrainLevels(unittest.TestCase):
+    """launch_training: the levels of continued training and the way back from them."""
+
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.out = Path(self.scratch.name)
+        self.config = types.SimpleNamespace(out=self.out, train_level="resident")
+        self.settings = {"run": "train-b0-s1", "mode": "train", "run_dir": str(self.out / "runs" / "train-b0-s1"),
+                         "engineering": {"gpu_memory_utilization": 0.55}}
+        self.started, self.crash, self.headroom = [], (), 20000
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def launch(self, cfg, settings):
+        level = (settings.get("fast") or {}).get("level", "official")
+        run_dir = Path(settings["run_dir"])
+        if dr.finished(settings):
+            return run_dir
+        self.started.append(level)
+        if level in self.crash:
+            raise dr.RunFailed(f"run failed at {level}")
+        run_dir.mkdir(parents=True, exist_ok=True)
+        dr.write_json(run_dir / "worker_0.json", {"rank": 0, "headroom_mib": {"update": self.headroom}})
+        dr.write_json(run_dir / "run_done.json", {"settings": settings})
+        return run_dir
+
+    def train(self, **options):
+        with mock.patch.object(dr, "launch", self.launch), contextlib.redirect_stdout(io.StringIO()):
+            return dr.launch_training(self.config, self.settings, **options)
+
+    def test_fastest_level_and_reuse(self):
+        self.train(headroom=dr.HEADROOM_MIB)
+        self.train()
+        self.assertEqual((self.started, dr.finished_training(self.settings)["level"]), (["resident"], "resident"))
+        self.assertFalse((self.out / dr.LEVEL_FILE).exists())
+        done = dr.read_json(self.out / "runs" / "train-b0-s1" / "run_done.json")["settings"]
+        self.assertEqual((done["engineering"]["param_offload"], done["engineering"]["optimizer_offload"]),
+                         (False, False))
+
+    def test_a_crash_lowers_the_level_for_good(self):
+        self.crash = ("resident",)
+        self.train()
+        self.assertEqual(self.started, ["resident", "light"])
+        self.settings = dict(self.settings, run="next", run_dir=str(self.out / "runs" / "next"))
+        self.train()
+        self.assertEqual(self.started, ["resident", "light", "light"])
+        state = dr.read_json(self.out / dr.LEVEL_FILE)
+        self.assertEqual((state["level"], state["lowered"][0]["run"]), ("light", "train-b0-s1"))
+
+    def test_finished_runs_are_kept_after_a_lower_level(self):
+        self.train(headroom=dr.HEADROOM_MIB)
+        with contextlib.redirect_stdout(io.StringIO()):
+            dr.lower_level(self.config, "another", "resident", "crash")
+        self.train(headroom=dr.HEADROOM_MIB)
+        self.assertEqual(self.started, ["resident"])
+
+    def test_little_memory_left_in_the_dry_run(self):
+        self.headroom = dr.HEADROOM_MIB - 1
+        self.train(headroom=dr.HEADROOM_MIB)
+        self.assertEqual((self.started, dr.finished_training(self.settings)["level"]), (["resident", "light"], "light"))
+        self.train(headroom=dr.HEADROOM_MIB)
+        self.assertEqual(self.started, ["resident", "light"])
+        self.assertEqual(len(list((self.out / "runs").glob("train-b0-s1.failed-*"))), 1)
+
+    def test_the_official_level_has_no_way_back(self):
+        self.crash = dr.TRAIN_LEVELS
+        with self.assertRaises(dr.RunFailed):
+            self.train()
+        self.assertEqual(self.started, list(dr.TRAIN_LEVELS))
+        self.config.train_level, self.started, self.crash = "official", [], ()
+        self.train()
+        self.assertEqual(self.started, ["official"])
+        self.assertEqual(dr.read_json(self.out / "runs" / "train-b0-s1" / "run_done.json")["settings"], self.settings)
+
+    def test_other_stops_are_not_repeated(self):
+        with mock.patch.object(dr, "launch", side_effect=dr.Stop("non-finite updates")), \
+                self.assertRaisesRegex(dr.Stop, "non-finite"):
+            dr.launch_training(self.config, self.settings)
+        self.assertFalse((self.out / dr.LEVEL_FILE).exists())
+
+
+class TrainRuns(Base):
+    def test_last_checkpoints_are_evaluated_together(self):
+        """3.1: every run is trained and audited, then the saved directories are evaluated as INIT was; a free lane
+        takes an F3 checkpoint, whose evaluation the F3 stage finds finished."""
+        self.accept(THREE)
+        lines = [{"score_mean": 0.31 + 0.01 * k, "dead_fraction": 0.2, "all_right_groups": 1, "groups": 4,
+                  "questions_sha256": f"q{k}"} for k in range(2)]
+        audited, extrapolated = [], []
+
+        def train(cfg, settings, headroom=None):
+            run = Path(settings["run_dir"])
+            (run / "ckpt" / "actor" / "global_step_2").mkdir(parents=True, exist_ok=True)
+            dr.write_json(run / "run_done.json", {"settings": settings, "seconds": 500.0})
+            self.assertEqual((settings["mode"], settings["skip_validation"]), ("train", True))
+            return run
+
+        def model(cfg, out, alpha):
+            extrapolated.append(alpha)
+            return str(out / "f3" / f"alpha_{alpha:.2f}")
+
+        self.behave({"": {"work": 0.5}})
+        specs = [("train-b1-s1", 2e-6, 0.001, 1), ("train-b1-s2", 2e-6, 0.001, 2)]
+        with mock.patch.object(dr, "launch_training", train), mock.patch.object(dr, "f3_model", model), \
+                mock.patch.object(dr, "audit_updates", lambda run, steps: audited.append(run.name)), \
+                mock.patch.object(dr, "read_steps", lambda run: lines), \
+                mock.patch.object(dr, "stage_f3_selfcheck", lambda *a: None), \
+                mock.patch.object(dr, "read_step_log", lambda run: {1: {"timing_s/step": 100.0}}):
+            found = dr.train_runs(self.config, self.out, specs, 2, 256, self.test, self.panels)
+            self.assertEqual((audited, extrapolated), (["train-b1-s1", "train-b1-s2"], [1.15]))
+            self.assertEqual(self.timeline(), ["train-b1-s1-eval", "train-b1-s2-eval", "eval-f3-1.15"])
+            self.assertEqual(self.done("train-b1-s1-eval")["settings"]["model"],
+                             str(self.out / "runs" / "train-b1-s1" / "ckpt" / "actor" / "global_step_2"))
+            summary = found["train-b1-s1"]
+            self.assertEqual((summary["run"], summary["seconds"], summary["train_em"], summary["step_seconds"],
+                              summary["pairing"]),
+                             ("train-b1-s1-eval", 500.0, [0.31, 0.32], [100.0, None], ["q0", "q1"]))
+            self.assertGreater(summary["eval_seconds"], 0)
+            with mock.patch.object(dr.dgr_stats, "f3_decision", lambda runs, r0, panel: {"verdict": "no_pass"}):
+                dr.stage_f3(self.config, self.out, self.test, self.panels, [0], 256)
+            self.assertEqual(self.timeline()[3:5], ["eval-f3-1.30", "eval-f3-1.50"])
+            self.assertEqual(self.timeline().count("eval-f3-1.15"), 1)
+            lines.pop()
+            with self.assertRaisesRegex(dr.Stop, "1 steps logged"):
+                dr.train_runs(self.config, self.out, specs, 2, 256, self.test, self.panels)
 
 
 class Arguments(unittest.TestCase):
     def test_defaults_and_switches(self):
         import argparse
 
-        def parse(extra):
+        def parse_arguments(extra):
             parser = argparse.ArgumentParser()
             dr.add_common(parser)
             with mock.patch.dict(os.environ, {"WIKI_RSI_ROOT": "/w"}):
                 return dr.Config(parser.parse_args(extra))
 
-        default = parse([])
-        self.assertEqual(default.profiles, [{"shards": 2, "memory": "auto", "keep_weights": True},
-                                            {"shards": 1, "memory": [0.55], "keep_weights": True}])
-        self.assertEqual(parse(["--eval-shard-memory", "0.23,0.42"]).profiles[0]["memory"], [0.23, 0.42])
+        default = parse_arguments([])
+        self.assertEqual((default.profiles, default.train_level, default.lane_failures), (PROFILES, "resident", 0))
+        self.assertEqual((default.lane_ready_seconds, default.lane_stall_seconds), (900.0, 1800.0))
         self.assertEqual(default.engineering, {"gpu_memory_utilization": 0.55, "max_num_batched_tokens": 8192,
                                                "ppo_micro_batch_size": 64})  # finished runs stay reusable
         self.assertEqual(str(default.out), "/w/dgr-g0")
-        self.assertEqual(parse(["--eval-shards", "0"]).profiles, [])
-        self.assertEqual(parse(["--eval-shards", "1"]).profiles, [{"shards": 1, "memory": [0.55],
-                                                                  "keep_weights": True}])
-        self.assertEqual(parse(["--eval-shards", "3"]).profiles[0], {"shards": 3, "memory": "auto",
-                                                                     "keep_weights": True})
-        with self.assertRaises(ValueError):
-            parse(["--eval-shards", "3", "--eval-shard-memory", "0.2,0.3"])
+        self.assertEqual(parse_arguments(["--eval-lanes", "0"]).profiles, [])
+        self.assertEqual(parse_arguments(["--eval-lanes", "1"]).profiles, [ONE, LIGHT])
+        self.assertEqual(parse_arguments(["--train-level", "official"]).train_level, "official")
 
     def test_code_files_and_protocol(self):
-        self.assertIn("work3/dgr_shards.py", dr.CODE_FILES)
+        for name in ("work3/dgr_lanes.py", "work3/dgr_fast.py"):
+            self.assertIn(name, dr.CODE_FILES)
         self.assertEqual((dr.PROTOCOL, dr.PROTOCOL_VERSION), ("research/protocols/dgr_p1_v1_1.md", "DGR-P1-v1.1"))
         self.assertEqual(dr.protocol_digest(), dr.PROTOCOL_SHA256)
         v1 = (dr.REPO / "research/protocols/dgr_p1_v1.md").read_bytes()  # the frozen v1 text stays as it was

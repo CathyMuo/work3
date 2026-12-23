@@ -86,6 +86,21 @@ class Compose(unittest.TestCase):
         self.assertEqual(o["actor_rollout_ref.rollout.gpu_memory_utilization"], "0.7")
         self.assertEqual(o["actor_rollout_ref.actor.ppo_micro_batch_size"], "32")
 
+    def test_fast_level(self):
+        """The GPU workers import work3.dgr_fast only when the settings ask for a level; nothing else changes."""
+        fast = dict(BASE, fast={"level": "resident", "blocks": None, "search_lock": None})
+        self.assertEqual(dt.compose(fast), dt.compose(BASE) + ["actor_rollout_ref.model.external_lib=work3.dgr_fast"])
+
+    def test_validation_decoding(self):
+        """The turn's batch as Search-R1's agent loop builds it carries no meta_info, so do_sample=False is lost."""
+        turn = """rollings_active = DataProto.from_dict({
+                k: v[active_mask] for k, v in rollings.batch.items()
+            })"""
+        self.assertTrue(dt.validation_decoding(turn).startswith("sampled"))
+        self.assertEqual(dt.validation_decoding(turn + "\nrollings_active.meta_info['do_sample'] = False"),
+                         "as requested by _validate")
+        self.assertEqual(dt.validation_decoding(""), "unknown")
+
     def test_rejections(self):
         with self.assertRaises(ValueError):
             dt.compose(dict(BASE, mode="other"))
@@ -160,10 +175,21 @@ class Run(unittest.TestCase):
     """run() with stand-ins of ray and main_ppo: what the trainer process gets in its environment."""
 
     def test_environment_of_the_trainer(self):
+        seen = self.start(BASE)
+        self.assertEqual((seen["INIT_GLOBAL_STEP"], seen["driver"], seen["DGR_SR1_ROOT"]), ("0", None, "/sr1"))
+        self.assertEqual(seen["argv"], len(dt.compose(BASE)) + 1)
+        self.assertEqual(seen["options"], {})
+
+    def test_processes_side_by_side_do_not_share_a_ray_instance(self):
+        seen = self.start(dict(BASE, fast={"level": "resident", "blocks": 19057}))
+        self.assertEqual(seen["options"], {"address": "local"})
+
+    def start(self, settings):
         seen = {}
         ray = types.ModuleType("ray")
         ray.is_initialized = lambda: False
-        ray.init = lambda runtime_env: seen.update(runtime_env["env_vars"], driver=os.environ.get("INIT_GLOBAL_STEP"))
+        ray.init = lambda runtime_env, **options: seen.update(
+            runtime_env["env_vars"], driver=os.environ.get("INIT_GLOBAL_STEP"), options=options)
         ray.shutdown = lambda: None
         ray.remote = Ray().remote
         entry = types.ModuleType(dt.ENTRY_MODULE)
@@ -176,10 +202,9 @@ class Run(unittest.TestCase):
                 mock.patch.dict(os.environ, {"INIT_GLOBAL_STEP": "250", "DGR_SR1_ROOT": "/sr1"}), \
                 contextlib.redirect_stdout(io.StringIO()):
             path = Path(scratch) / "settings.json"
-            path.write_text(json.dumps(BASE), encoding="ascii")
+            path.write_text(json.dumps(settings), encoding="ascii")
             self.assertEqual(dt.run(str(path)), 0)
-        self.assertEqual((seen["INIT_GLOBAL_STEP"], seen["driver"], seen["DGR_SR1_ROOT"]), ("0", None, "/sr1"))
-        self.assertEqual(seen["argv"], len(dt.compose(BASE)) + 1)
+        return seen
 
 
 class Probe(unittest.TestCase):

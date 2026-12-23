@@ -14,12 +14,16 @@ RayPPOTrainer (protocol research/protocols/dgr_p1_v1_1.md, sections 1.4, 1.8, 2,
 - the validation data loader is rebuilt with drop_last=False, so that every test row is evaluated (verl 0.1 drops
   the last partial batch); a dry run can skip validation altogether;
 - the process records which verl it imported and refuses one outside the chosen Search-R1 directory, and fit()
-  refuses a start step other than 0 (the factory trainer reads INIT_GLOBAL_STEP).
+  refuses a start step other than 0 (the factory trainer reads INIT_GLOBAL_STEP);
+- runs with a "fast" entry (work3.dgr_fast, an engineering parameter) report when their workers are ready, time the
+  agent loop (timing.json) and take turns at the retrieval server.
 
 Standard library only at import time; Python 3.9 compatible. Tensors are read through .tolist() unless they are
 torch tensors, where the reductions run in torch (the stand-ins of the unit tests take the list path).
 """
 
+import contextlib
+import fcntl
 import hashlib
 import importlib
 import json
@@ -31,6 +35,7 @@ import time
 from collections import OrderedDict
 
 TRAINER_MODULE = "verl.trainer.ppo.ray_trainer"
+GENERATION_MODULE = "search_r1.llm_agent.generation"
 ANSWER = re.compile(r"<answer>(.*?)</answer>", re.DOTALL)
 SEARCH_TAG = "<search>"
 PAIRING_STEPS = 20
@@ -396,6 +401,76 @@ def wait_for_gate(path, limit=GATE_SECONDS, poll=1.0, clock=time.time, sleep=tim
     return clock() - started
 
 
+@contextlib.contextmanager
+def exclusive(path):
+    """Hold an exclusive lock on the file for the block (None: no lock). The retrieval server answers requests in
+    several threads over one GPU index, so processes that run side by side ask it one after another."""
+    if not path:
+        yield
+        return
+    with open(path, "a", encoding="ascii") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(stream, fcntl.LOCK_UN)
+
+
+class LoopTimer:
+    """Where the agent loop spends its time, measured around the methods of Search-R1's generation manager: the
+    calls of the GPU workers, the retrieval requests and the wait for the shared retrieval server."""
+
+    def __init__(self, lock_path=None, clock=time.time):
+        self.lock_path, self.clock = lock_path, clock
+        self.seconds = {"loop": 0.0, "generate": 0.0, "search": 0.0, "search_wait": 0.0}
+        self.calls, self.queries, self.loops = {name: 0 for name in self.seconds}, 0, []
+
+    def add(self, name, seconds):
+        self.seconds[name] += seconds
+        self.calls[name] += 1
+
+    def patch(self, manager_class):
+        for name, handler in (("run_llm_loop", self.loop), ("_generate_with_gpu_padding", self.generate),
+                              ("_batch_search", self.search)):
+            setattr(manager_class, name, self.replacement(getattr(manager_class, name), handler))
+        return self
+
+    @staticmethod
+    def replacement(original, handler):
+        def method(manager, *args, **kwargs):
+            return handler(original, manager, *args, **kwargs)
+
+        return method
+
+    def loop(self, original, manager, *args, **kwargs):
+        started = self.clock()
+        result = original(manager, *args, **kwargs)
+        self.loops.append(round(self.clock() - started, 1))
+        self.add("loop", self.clock() - started)
+        return result
+
+    def generate(self, original, manager, batch):
+        started = self.clock()
+        result = original(manager, batch)
+        self.add("generate", self.clock() - started)
+        return result
+
+    def search(self, original, manager, queries):
+        started = self.clock()
+        with exclusive(self.lock_path):
+            entered = self.clock()
+            result = original(manager, queries)
+            left = self.clock()
+        self.add("search_wait", entered - started)
+        self.add("search", left - entered)
+        self.queries += len(queries or [])
+        return result
+
+    def record(self):
+        return {"seconds": {name: round(value, 1) for name, value in self.seconds.items()}, "calls": self.calls,
+                "queries": self.queries, "loop_seconds": self.loops}
+
+
 def full_val_loader(trainer):
     """The trainer's validation loader without dropping the last partial batch (same dataset, order and size)."""
     from torch.utils.data import DataLoader
@@ -405,8 +480,9 @@ def full_val_loader(trainer):
                       drop_last=False, collate_fn=collate_fn)
 
 
-def install(settings, trainer_module=None, loader_factory=None):
-    """Patch the trainer module and class of this process; idempotent. Returns the advantage hook."""
+def install(settings, trainer_module=None, loader_factory=None, manager_class=None):
+    """Patch the trainer module and class of this process; idempotent. Returns the advantage hook. Runs with a
+    "fast" entry (work3.dgr_fast) also time the agent loop and take turns at the retrieval server."""
     trainer_module = trainer_module if trainer_module is not None else importlib.import_module(TRAINER_MODULE)
     current = trainer_module.compute_advantage
     if isinstance(current, AdvantageHook):
@@ -419,6 +495,11 @@ def install(settings, trainer_module=None, loader_factory=None):
                          int(settings["n_agent"]),
                          responses_path=os.path.join(run_dir, "responses.jsonl") if record_responses else None)
     trainer_module.compute_advantage = hook
+    timer = None
+    if settings.get("fast"):
+        if manager_class is None:
+            manager_class = importlib.import_module(GENERATION_MODULE).LLMGenerationManager
+        timer = LoopTimer(settings["fast"].get("search_lock")).patch(manager_class)
     trainer_class = trainer_module.RayPPOTrainer
     original_create, original_fit = trainer_class._create_dataloader, trainer_class.fit
     make_loader = loader_factory if loader_factory is not None else full_val_loader
@@ -442,8 +523,9 @@ def install(settings, trainer_module=None, loader_factory=None):
                               "init_global_step": start_step, "time": time.time()})
         if start_step.strip() not in ("", "0"):
             raise RuntimeError(f"INIT_GLOBAL_STEP={start_step!r}: the trainer would not start from step 0")
-        if settings.get("start_gate"):  # the workers are built: this process holds its GPU memory and waits
+        if settings.get("start_gate") or timer is not None:  # the workers are built and hold their GPU memory
             append_jsonl(events, {"event": "ready", "time": time.time()})
+        if settings.get("start_gate"):
             waited = wait_for_gate(settings["start_gate"], float(settings.get("start_gate_seconds", GATE_SECONDS)))
             append_jsonl(events, {"event": "gate", "waited_seconds": round(waited, 1), "time": time.time()})
         recorder = None
@@ -467,7 +549,11 @@ def install(settings, trainer_module=None, loader_factory=None):
 
         self._validate = _validate
         started = time.time()
-        result = original_fit(self)
+        try:
+            result = original_fit(self)
+        finally:
+            if timer is not None:
+                write_json(os.path.join(run_dir, "timing.json"), timer.record())
         write_json(os.path.join(run_dir, "fit_done.json"),
                    {"global_steps": getattr(self, "global_steps", None), "hook_steps": hook.step,
                     "validations": recorder.calls if recorder is not None else 0,

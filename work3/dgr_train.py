@@ -28,6 +28,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 ENTRY_MODULE = "verl.trainer.main_ppo"
+FAST_MODULE = "work3.dgr_fast"
 MODES = ("eval", "train", "dryrun")
 REFERENCE = Path(__file__).resolve().parent / "sr1_reference.json"
 # The four files in which the factory repository differs from the upstream reference, at the content that was reviewed
@@ -141,6 +142,8 @@ def compose(settings):
         ("retriever.topk", number(FROZEN["topk"])),
         ("hydra.run.dir", os.path.join(run_dir, "hydra")),
     ]
+    if settings.get("fast"):  # every GPU worker imports it and leaves repeated work out (work3.dgr_fast)
+        pairs.append(("actor_rollout_ref.model.external_lib", FAST_MODULE))
     for key, value in pairs:
         if any(mark in str(value) for mark in (" ", "\n", "\t")):
             raise ValueError(f"override {key} holds whitespace: {value!r}")
@@ -219,7 +222,9 @@ def run(settings_path):
         if os.environ.get(name):
             env_vars[name] = os.environ[name]
     if not ray.is_initialized():
-        ray.init(runtime_env={"env_vars": env_vars})
+        # several of these runs may share the machine: each one starts its own Ray instance and never joins another
+        local = {"address": "local"} if settings.get("fast") else {}
+        ray.init(runtime_env={"env_vars": env_vars}, **local)
     print(f"[dgr_train] run={settings['run']} mode={settings['mode']} entry={kind} overrides={len(overrides)}",
           flush=True)
     sys.argv = [entry.__file__] + overrides
@@ -287,6 +292,17 @@ def _keys(node, prefix=""):
     return found
 
 
+def validation_decoding(loop_source):
+    """What the validation decodes with. _validate asks for greedy decoding in the batch's meta_info; the agent loop
+    of Search-R1 builds the batch of every turn from its tensors alone, so the request never reaches the GPU workers
+    and they sample with the rollout's temperature and top_p. A reported fact, not a check."""
+    if not loop_source:
+        return "unknown"
+    drops = _contains(loop_source, "rollings_active = DataProto.from_dict({ k: v[active_mask] for k, v in "
+                                   "rollings.batch.items() })") and "do_sample" not in loop_source
+    return "sampled: the agent loop drops do_sample=False" if drops else "as requested by _validate"
+
+
 def probe(reference_path=REFERENCE):
     """Facts and checks of the trainer the current interpreter imports (from the working directory first)."""
     facts = {"python": sys.version.split()[0], "executable": sys.executable, "cwd": os.getcwd()}
@@ -323,6 +339,7 @@ def probe(reference_path=REFERENCE):
     checks["create_dataloader_shapes"] = _contains(create, "shuffle=self.config.data.shuffle_train_dataloader") and \
         _contains(create, "self.val_dataset = RLHFDataset(") and _contains(create, "self.val_dataloader = DataLoader(")
     checks["validate_greedy"] = _contains(validate, "'do_sample': False")
+    facts["validation_decoding"] = validation_decoding(_source(getattr(trainer_module, "LLMGenerationManager", None)))
     checks["validate_metric_keys"] = "val/test_score/" in validate and _contains(
         validate, "reward_tensor = self.val_reward_fn(test_batch)")
     checks["trainer_keeps_tokenizer"] = _contains(init, "self.tokenizer = tokenizer")

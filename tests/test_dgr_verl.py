@@ -6,6 +6,8 @@ import json
 import os
 import random
 import tempfile
+import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -251,6 +253,61 @@ class Install(unittest.TestCase):
         kinds = [event["event"] for event in self.events()]
         self.assertEqual(kinds, ["seed", "dataloaders", "seed", "validation"])
         self.assertEqual(len(Path(self.run_dir, "steps.jsonl").read_text(encoding="ascii").splitlines()), 1)
+
+    def test_fast_run_reports_ready_and_its_times(self):
+        """With a "fast" entry: "ready" before the first validation, the agent loop timed, one process at a time at
+        the retrieval server, and the results of the wrapped methods passed on unchanged."""
+        class Manager:
+            def run_llm_loop(self, gen_batch, initial_input_ids=None):
+                return [self._generate_with_gpu_padding(gen_batch), self._batch_search(["q1", "q2"]), initial_input_ids]
+
+            def _generate_with_gpu_padding(self, active_batch):
+                return active_batch * 2
+
+            def _batch_search(self, queries):
+                return {"result": len(queries)}
+
+        lock = str(Path(self.run_dir, "search.lock"))
+        settings = dict(self.settings, fast={"level": "resident", "blocks": 5, "search_lock": lock})
+        module = trainer_module()
+        dv.install(settings, module, loader_factory=lambda trainer: ["full"], manager_class=Manager)
+        trainer = module.RayPPOTrainer(self.train, self.val, self.reward, {"val/test_score/nq": 1.0,
+                                                                          "val/test_score/popqa": 0.0})
+        trainer._create_dataloader()
+        original = trainer._validate
+
+        def validate():
+            self.loop = Manager().run_llm_loop(4, initial_input_ids=9)
+            return original()
+
+        trainer._validate = validate
+        trainer.fit()
+        self.assertEqual(self.loop, [8, {"result": 2}, 9])
+        kinds = [event["event"] for event in self.events()]
+        self.assertLess(kinds.index("ready"), kinds.index("validation"))
+        timing = json.loads(Path(self.run_dir, "timing.json").read_text(encoding="ascii"))
+        self.assertEqual((timing["calls"], timing["queries"]), (
+            {"loop": 1, "generate": 1, "search": 1, "search_wait": 1}, 2))
+        self.assertTrue(os.path.exists(lock))
+
+    def test_requests_take_turns(self):
+        """A second process waits at the retrieval server while the first one is being answered."""
+        lock = str(Path(self.run_dir, "search.lock"))
+        order = []
+        with dv.exclusive(lock):
+            other = threading.Thread(target=lambda: order.append(self.locked(lock)))
+            other.start()
+            time.sleep(0.1)
+            order.append("first")
+        other.join()
+        self.assertEqual(order, ["first", "second"])
+        with dv.exclusive(None):  # no lock asked for
+            pass
+
+    @staticmethod
+    def locked(lock):
+        with dv.exclusive(lock):
+            return "second"
 
     def test_dry_run_skips_validation_and_keeps_loader(self):
         module = trainer_module()

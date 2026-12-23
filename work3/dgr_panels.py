@@ -97,6 +97,19 @@ def _keys(rows, prefix):
     return digests, duplicate
 
 
+def repeats(rows):
+    """[[first row, later row], ...]: the test rows whose key (source and prompt, word for word) repeats an earlier
+    row's. No panel holds the later one, but the evaluation answers both."""
+    first, pairs = {}, []
+    for position, (source, content, _) in enumerate(rows):
+        digest = row_digest(PREFIX_TEST, source, content)
+        if digest in first:
+            pairs.append([first[digest], position])
+        else:
+            first[digest] = position
+    return pairs
+
+
 def test_panels(rows, expected_rows=TEST_ROWS):
     """The test-set panels as JSON-ready data (row positions refer to the parquet row order)."""
     if expected_rows is not None and len(rows) != expected_rows:
