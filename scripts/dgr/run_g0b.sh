@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # DGR first batch, run B: G0-B continued-training baselines (protocol research/protocols/dgr_p1_v1_2.md, section 3).
 #   bash scripts/dgr/run_g0b.sh   needs the selftest and run A (G0-R and the dry run) in the same output directory
+#   --check-b0-fallback   read-only check of a normal B0 non-finite STOP
+#   --resume-b0-fallback  section 3.4, one fallback configuration only (docs/factory/dgr_g0b_fallback.md)
 # Guide: docs/factory/dgr_g0.md. Uses the four GPUs (keep-alive training paused, retrieval server running).
 set -euo pipefail
 cd "$(dirname "$0")/../.."

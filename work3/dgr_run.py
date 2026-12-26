@@ -75,7 +75,7 @@ from work3.asset_inventory import code_fingerprint, gpu_facts, nearest, process_
 from work3.dgr_train import FROZEN, compare_blobs
 from work3.dgr_verl import is_under
 from work3.mv_core import chunks_of, read_chunk, reset_claims, sha256_file, stop_processes
-from work3.rspo_bundle import PART_MAX, build, parse, part_names, split
+from work3.rspo_bundle import PART_MAX, build, join, parse, part_names, split
 
 REPO = Path(__file__).resolve().parents[1]
 PROTOCOL = "research/protocols/dgr_p1_v1_2.md"
@@ -259,6 +259,8 @@ class Config:
         self.train_level = args.train_level
         self.gpu_wait = not args.no_gpu_wait
         self.skip = tuple(getattr(args, "skip", None) or ())
+        self.check_b0_fallback = getattr(args, "check_b0_fallback", False)
+        self.resume_b0_fallback = getattr(args, "resume_b0_fallback", False)
 
 
 def add_common(parser):
@@ -2238,14 +2240,20 @@ def training_summary(config, name, run_dir, steps, summary):
     return summary
 
 
-def stage_g0b(config, out, test, panels):
+def stage_g0b(config, out, test, panels, *, fallback_source=None):
     dry, g0r = read_json(out / "dryrun.json"), read_json(out / "g0r.json")
     steps, val_batch = dry["steps_rule"]["steps"], g0r["val_batch"]
     r0 = read_json(out / "runs" / g0r["r0_run"] / "run.json")
     r0_m6 = r0["S"]["M6"]
     result = {"steps": steps, "val_batch": val_batch, "r0_run": g0r["r0_run"], "r0_m6_S": r0_m6, "configs": []}
     runs = {}
-    for tag, label in (("", "normal"), ("f", "fallback")):
+    result_path = out / "g0b.json"
+    configs = (("", "normal"), ("f", "fallback"))
+    if fallback_source is not None:
+        result_path = out / "g0b_fallback.json"
+        result["fallback_source"] = fallback_source
+        configs = configs[1:]  # the normal arm stopped before it could produce a score
+    for tag, label in configs:
         rates, runs, collapse, b0_collapsed, skipped = LR[label], {}, {}, False, []
         for arm, seeds in (("B0", SEEDS_B0), ("B1", SEEDS_B1)):
             if b0_collapsed:  # 3.4: B0 alone sends the whole configuration down
@@ -2265,7 +2273,7 @@ def stage_g0b(config, out, test, panels):
             break
     else:
         result["verdict"] = "STOP"
-        write_json(out / "g0b.json", result)
+        write_json(result_path, result)
         raise Stop("continued training collapsed under both configurations (3.4)")
     final = result["configs"][-1]
     choice = dgr_stats.strong_baseline([runs[("B0", seed)]["S"]["M6"] for seed in SEEDS_B0],
@@ -2293,7 +2301,7 @@ def stage_g0b(config, out, test, panels):
                          for seed in SEEDS_B1}
     result["pairing"]["B0-s1-vs-s2-differ"] = runs[("B0", 1)]["pairing"] != runs[("B0", 2)]["pairing"]
     result["verdict"] = "UNDERPOWERED" if result["seed_count"]["underpowered"] else "DONE"
-    write_json(out / "g0b.json", result)
+    write_json(result_path, result)
     return result
 
 
@@ -2378,6 +2386,8 @@ def run_g0a_selftest(config):
     out = config.out
     out.mkdir(parents=True, exist_ok=True)
     stages = {}
+    # A changed fingerprint requires a new selftest. Preserve the pre-adjudication return in place.
+    experiment = "dgr_g0a_selftest_fallback" if normal_training_stop(out) else "dgr_g0a_selftest"
 
     def body():
         passed, checks = selftest()
@@ -2413,7 +2423,7 @@ def run_g0a_selftest(config):
         record(True)
 
     verdict, reason, _ = guarded(body)
-    return finish(out, "dgr_g0a_selftest", verdict, reason, stages,
+    return finish(out, experiment, verdict, reason, stages,
                   ["env/env_selftest.json", "env/probe_selftest.json", "panels/summary.json", "template.json",
                    "smoke.json", "g0c/smoke.json", "g0c/worker_tail.txt", "f3/selfcheck.json", "gpu_wait.json"],
                   ("smoke-",))
@@ -2494,12 +2504,157 @@ def run_g0a(config):
                   ("eval-", "probe-", "dryrun-", "census-"))
 
 
+FALLBACK_SOURCE = "g0b_fallback_source.json"
+FALLBACK_RUNS = ("train-b0f-", "train-b1f-")
+
+
+def normal_training_stop(out):
+    path = out / "dgr_g0b.json"
+    if not path.is_file():
+        return False
+    reason = read_json(path).get("reason") or ""
+    return reason.startswith("train-") and ": non-finite updates were skipped " in reason
+
+
+def b0_diagnostics(out):
+    """Only optimizer diagnostics, never model outputs, evaluation rows or text from the console."""
+    metrics = FINITE_METRICS + (SKIPPED_METRIC, "actor/ppo_kl", "actor/pg_clipfrac")
+    diagnostics = {}
+    for seed in SEEDS_B0:
+        run = out / "runs" / f"train-b0-s{seed}"
+        if not run.is_dir():
+            continue
+        try:
+            logged = read_step_log(run) if (run / "train.log").is_file() else {}
+            gaps = {item["step"]: item.get("logprob_absdiff_mean") for item in read_steps(run)}
+            rows = {}
+            for step in range(90, 101):
+                values = {k: logged[step][k] for k in metrics if k in logged.get(step, {})}
+                if isinstance(gaps.get(step), (int, float)):
+                    values["logprob_absdiff_mean"] = gaps[step]
+                rows[str(step)] = {k: v if math.isfinite(v) else repr(v) for k, v in values.items()}
+            diagnostics[run.name] = rows
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            diagnostics[run.name] = "unavailable"
+    return diagnostics
+
+
+def original_stop_bundle(out, run):
+    """Check the original return in place. In particular, do not call finish() or scan_run() on the source."""
+    directory = out / "bundle_dgr_g0b"
+    count = len(list(directory.glob("return_bundle*.txt")))
+    if not count:
+        raise Stop("missing original bundle_dgr_g0b")
+    parts = [(directory / name).read_text(encoding="ascii") for name in part_names(count)]
+    data = join(parts) if count > 1 else parts[0].encode("ascii")
+    header, sections = parse(data.decode("ascii"))
+    if (header.get("experiment") != "dgr_g0b" or header.get("verdict") != "STOP" or
+            header.get("protocol") != PROTOCOL_VERSION or header.get("protocol_sha256") != PROTOCOL_SHA256 or
+            header.get("sections") != [s["path"] for s in sections] or
+            not all(s["sha256_ok"] and s["canonical_ok"] and len(s["content"]) == s["bytes"] for s in sections)):
+        raise Stop("original G0-B bundle: wrong experiment, protocol, verdict or section checksums")
+    kept = {s["path"]: s["content"] for s in sections}
+    for path in (out / "dgr_g0b.json", out / TOOL_FILE, run / "log_scan.json"):
+        key = path.name if path.parent == out else run.name + "_" + path.name
+        if kept.get(key) != path.read_bytes():
+            raise Stop(f"original G0-B bundle does not match {key}")
+    return hashlib.sha256(data).hexdigest()
+
+
+def fallback_evidence(config):
+    """Read-only admission for the one adjudicated non-finite B0 branch (decision of 2026-12-22, section 3.4)."""
+    out = config.out
+    summary = read_json(out / "dgr_g0b.json")
+    match = re.match(r"^train-b0-s([123]): non-finite updates were skipped ", summary.get("reason") or "")
+    if (not match or summary.get("experiment") != "dgr_g0b" or summary.get("protocol") != PROTOCOL_VERSION or
+            summary.get("verdict") != "STOP" or summary.get("stages") != {} or (out / "g0b.json").exists()):
+        raise Stop("expected the original normal B0 non-finite STOP without a G0-B reading")
+    seed = int(match.group(1))
+    name = f"train-b0-s{seed}"
+    run = out / "runs" / name
+    if (run / "run_done.json").exists() or (run / "run.json").exists() or run.with_name(name + "-eval").exists():
+        raise Stop(f"{name}: conflicting completion or evaluation record")
+    digest = original_stop_bundle(out, run)
+    dry, g0r = read_json(out / "dryrun.json"), read_json(out / "g0r.json")
+    if (dry["steps_rule"]["steps"] != 200 or dry.get("weights_equal_init") is not True or
+            config.n_gpus != 4 or protocol_digest() != PROTOCOL_SHA256):
+        raise Stop("fallback requires the frozen protocol, four GPUs and the unchanged INIT dry run with T=200")
+    tool = chosen_tool(config)
+    r0_name = R0_RUNS[tool]
+    r0_path = out / "runs" / r0_name / "run.json"
+    r0 = read_json(r0_path)
+    if (g0r.get("verdict") != "DONE" or g0r["tool"] != tool_state(out) or g0r["tool"]["r0_run"] != r0_name
+            or g0r["val_batch"] != VAL_BATCH_OFFICIAL or g0r["r0_run"] != r0_name or r0["run"] != r0_name
+            or r0["S"] != g0r["r0"]["S"] or not r0["order_check"] or not r0["metric_check"]
+            or not math.isfinite(r0["S"]["M6"]) or not r0["em_bitmap"] or not r0["rows"]):
+        raise Stop("the selected tool, G0-R and R0 must agree")
+    settings = read_json(run / "settings.json")
+    expected = run_settings(config, name, "train", config.models["INIT"], config.test_files, VAL_BATCH_OFFICIAL,
+                            seed=seed, steps=200, lr=LR["normal"]["B0"], kl=LR["normal"]["kl"], skip_validation=True)
+    if not any(settings == leveled(expected, level) for level in TRAIN_LEVELS):
+        raise Stop(f"{name}: expected the original normal B0 settings (seed, INIT, LR, KL, T, paths and engineering)")
+    recorded = read_json(run / "log_scan.json")
+    with (run / "train.log").open(encoding="utf-8", errors="replace") as stream:
+        scan = scan_updates(stream, 200)
+    if (not scan["nonfinite"] or recorded.get("nonfinite") is not True or
+            any(scan[k] != recorded[k] for k in ("steps_expected", "guard_lines", "metric_hits", "metric_hit_count"))):
+        raise Stop(f"{name}: train.log does not confirm the recorded non-finite updates")
+    return {"protocol": PROTOCOL_VERSION, "run": name, "decision": "B0_NONFINITE_AS_COLLAPSE",
+            "bundle_sha256": digest, "log_sha256": sha256_file(run / "train.log"),
+            "settings_sha256": sha256_file(run / "settings.json"), "dryrun_sha256": sha256_file(out / "dryrun.json"),
+            "r0_sha256": sha256_file(r0_path), "r0_run": r0_name, "tool": tool, "steps": 200,
+            "guard_lines": scan["guard_lines"], "metric_hits": scan["metric_hits"]}
+
+
+def check_g0b_restart(config, fallback):
+    out = config.out
+    source = out / FALLBACK_SOURCE
+    if not fallback:
+        if source.exists() or normal_training_stop(out):
+            raise Stop("previous training non-finite STOP or fallback admission: keep the original G0-B return; "
+                       "do not restart normal training")
+        return None
+    evidence = fallback_evidence(config)
+    if source.exists():
+        if read_json(source) != evidence:
+            raise Stop("fallback source changed since admission; preserve both attempts")
+    elif run_names(out, FALLBACK_RUNS) or (out / "g0b_fallback.json").exists():
+        raise Stop("existing fallback runs without their source record")
+    previous = out / "dgr_g0b_fallback.json"
+    if previous.is_file():
+        record = read_json(previous)
+        reason = record.get("reason") or ""
+        if record["verdict"] == "STOP" and ("non-finite updates were skipped" in reason or
+                                            "collapsed under both configurations" in reason):
+            raise Stop("terminal fallback STOP; preserve the return and do not rerun: " + reason)
+    for name in run_names(out, FALLBACK_RUNS):
+        run = out / "runs" / name
+        if run.is_symlink():
+            raise Stop(f"{name}: expected a separate fallback directory")
+        if (run / "log_scan.json").is_file():
+            refuse_nonfinite(run, read_json(run / "log_scan.json"))
+    return evidence
+
+
 def run_g0b(config):
     out = config.out
     stages = {}
+    check_only = getattr(config, "check_b0_fallback", False)
+    fallback = check_only or getattr(config, "resume_b0_fallback", False)
+    label = "g0b_fallback" if fallback else "g0b"
+    try:
+        evidence = check_g0b_restart(config, fallback)
+    except (Stop, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        # Never replace an earlier STOP (including a terminal failure in the fallback arm).
+        say(experiment="dgr_" + label, verdict="STOP", reason=f"G0-B admission: {error}")
+        return EXIT_STOP
+    if check_only:
+        say(experiment="dgr_g0b_fallback_check", verdict="PASS", source=evidence,
+            diagnostics_90_100=b0_diagnostics(out))
+        return EXIT_PASS
 
     def body():
-        require_selftest(out)
+        require_selftest(out, census=fallback and standard_tool(out) == "sampler")
         for name in ("g0r.json", "dryrun.json"):
             if not (out / name).is_file():
                 raise Stop(f"{name} is missing: run A (run_g0a.sh) first")
@@ -2507,17 +2662,20 @@ def run_g0b(config):
             raise Stop("g0r.json is not a finished G0-R: run A (run_g0a.sh) first")
         chosen_tool(config)
         audit_updates(out / "runs" / "dryrun-init", DRYRUN_STEPS)  # it may have run before this check existed
-        check_environment(config, out, "g0b")
+        check_environment(config, out, label)
         test, panels, _ = build_panels(config, out)
-        with staged(out, "g0b"):
-            result = stage_g0b(config, out, test, panels)
+        if fallback and not (out / FALLBACK_SOURCE).exists():
+            write_json(out / FALLBACK_SOURCE, evidence)
+        with staged(out, label):
+            result = stage_g0b(config, out, test, panels, fallback_source=evidence)
         stages.update(g0b=result["verdict"], bstar=result["bstar"], seeds=result["seed_count"]["seeds"])
 
     verdict, reason, _ = guarded(body)
-    return finish(out, "dgr_g0b", verdict, reason, stages,
-                  ["env/env_g0b.json", "runs/dryrun-init/log_scan.json", "g0b.json", TOOL_FILE, PROFILE_FILE,
-                   LEVEL_FILE, TIMELINE_FILE, "gpu_wait.json"],
-                  ("train-",))
+    names = [f"env/env_{label}.json", "runs/dryrun-init/log_scan.json", label + ".json", TOOL_FILE,
+             PROFILE_FILE, LEVEL_FILE, TIMELINE_FILE, "gpu_wait.json"]
+    if fallback:
+        names.append(FALLBACK_SOURCE)
+    return finish(out, "dgr_" + label, verdict, reason, stages, names, FALLBACK_RUNS if fallback else ("train-",))
 
 
 # ----------------------------------------------------------------------------- offline selftest
@@ -2812,7 +2970,13 @@ def main(argv=None):
     one.add_argument("--skip", action="append", choices=("f3", "refs"), default=None,
                      help="f3: end run A after G0-C and leave F3 and the reference checkpoints to a later call; "
                           "refs: end it after F3 and leave the reference checkpoints (it does not change any result)")
-    add_common(sub.add_parser("g0b"))
+    two = sub.add_parser("g0b", allow_abbrev=False)
+    add_common(two)
+    restart = two.add_mutually_exclusive_group()
+    restart.add_argument("--check-b0-fallback", action="store_true",
+                         help="read-only check of the evidence for a normal B0 non-finite STOP")
+    restart.add_argument("--resume-b0-fallback", action="store_true",
+                         help="after adjudication, run only the section 3.4 fallback from INIT")
     sub.add_parser("selftest")
     args = parser.parse_args(argv)
     if args.command == "selftest":
@@ -2820,7 +2984,7 @@ def main(argv=None):
         print(json.dumps({"selftest": "PASS" if passed else "FAIL", "checks": checks}))
         return EXIT_PASS if passed else EXIT_STOP
     config = Config(args)
-    if not os.path.isdir(config.sr1_root):
+    if not config.check_b0_fallback and not os.path.isdir(config.sr1_root):
         print(json.dumps({"verdict": "REFUSED", "reason": f"{config.sr1_root} is not a directory"}))
         return EXIT_USAGE
     if args.command == "g0b":
