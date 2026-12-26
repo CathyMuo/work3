@@ -14,7 +14,7 @@ git rev-parse HEAD
 git log -1 --format=%H -- work3/dgr_run.py scripts/dgr/run_g0b.sh tests/test_dgr_fallback.py
 ```
 
-第二行应得到本次交付的 main 提交号。第三行应得到代码提交 `6e713d28564a90290f8e8923064ed9aae60a2170`。后续指南和看板提交不改变代码。不要回退到旧代码。拉取后按原离线环境运行。
+第二行应得到本次交付的 main 提交号。第三行应得到代码提交 `9af33506152118ded0ecad710aacd043ec34c026`。后续指南和看板提交不改变代码。不要回退到旧代码。拉取后按原离线环境运行。
 
 ```bash
 export DGR_PYTHON=/root/develop/persistent-miniconda3/envs/searchr1/bin/python3
@@ -46,7 +46,7 @@ bash scripts/dgr/run_g0b.sh --check-b0-fallback
 "$DGR_PYTHON" -B -c 'from work3 import dgr_run as d; print(d.code_fingerprint(d.REPO, d.CODE_FILES)[0], d.protocol_digest())'
 ```
 
-预期 313 项，结果为 `OK`，报告跳过项。离线自测应为 `PASS`。代码指纹应为 `af615223d39b2579de4d55b0e33470dff950e018f1e1c62295bd1c79cbc533ef`，协议散列见文首。任一不符就停。
+预期 314 项，结果为 `OK`，报告跳过项。离线自测应为 `PASS`。代码指纹应为 `4ce878a475ace504e7dcff8df673fda47cc5aea72882adad26102fc47d2dcf0a`，协议散列见文首。任一不符就停。
 
 ## 4. 四卡自检
 
@@ -73,7 +73,7 @@ bash scripts/dgr/run_g0a.sh --selftest
 bash scripts/dgr/run_g0b.sh --resume-b0-fallback
 ```
 
-入口再次核验证据。每个新种子均从 INIT 的第 0 步开始，跑满 200 步，训练与评测参数按冻结配置，四卡全用。只评末检查点，沿用已定的贪心采样模块与 R0。筛选只读 TEST-S，TEST-C 继续封存。
+入口再次核验证据。已有降档命令运行时，重复启动会直接停止并报告锁占用，原运行继续执行。每个新种子均从 INIT 的第 0 步开始，跑满 200 步，训练与评测参数按冻结配置，四卡全用。只评末检查点，沿用已定的贪心采样模块与 R0。筛选只读 TEST-S，TEST-C 继续封存。
 
 | 顺序 | 运行 | 学习率 | KL | 验收 |
 |---|---|---|---|---|

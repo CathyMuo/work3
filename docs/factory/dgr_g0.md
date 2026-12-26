@@ -36,7 +36,7 @@
 - **续训运行不再在训练进程里评测。** 每个续训运行跑满步数后保存末检查点就结束，入口随后用选定的工具单独评测保存的目录，运行名是 `<续训运行名>-eval`（例如 `train-b0-s1-eval`）。
 - **三个参照检查点的评测挪到运行甲的最后**（F3 之后）。它们只报告，不决定任何步骤，不再挡在干跑、G0-C 与 G0-B 前面。命令链相应多了一条（`--skip refs`），F3 的结果先回传。
 
-代码指纹 `af615223d39b2579de4d55b0e33470dff950e018f1e1c62295bd1c79cbc533ef`（下列文件逐个算 SHA-256 后合成：`scripts/dgr/run_g0a.sh`、`scripts/dgr/run_g0b.sh`、`work3/` 下的 `dgr_run.py`、`dgr_stats.py`、`dgr_panels.py`、`dgr_lanes.py`、`dgr_fast.py`、`dgr_verl.py`、`dgr_train.py`、`dgr_extrap.py`、`dgr_census.py`、`dgr_census_gpu.py`、`rspo_text.py`、`answer_prior_text.py`、`mv_core.py`、`mv_votes.py`、`sr1_reference.json`、`rspo_bundle.py`、`asset_inventory.py`、`asset_formats.py`、`wiki_rsi_progress.py` 与协议文件）。回传包包头的 `fingerprint` 应与它相同。
+代码指纹 `4ce878a475ace504e7dcff8df673fda47cc5aea72882adad26102fc47d2dcf0a`（下列文件逐个算 SHA-256 后合成：`scripts/dgr/run_g0a.sh`、`scripts/dgr/run_g0b.sh`、`work3/` 下的 `dgr_run.py`、`dgr_stats.py`、`dgr_panels.py`、`dgr_lanes.py`、`dgr_fast.py`、`dgr_verl.py`、`dgr_train.py`、`dgr_extrap.py`、`dgr_census.py`、`dgr_census_gpu.py`、`rspo_text.py`、`answer_prior_text.py`、`mv_core.py`、`mv_votes.py`、`sr1_reference.json`、`rspo_bundle.py`、`asset_inventory.py`、`asset_formats.py`、`wiki_rsi_progress.py` 与协议文件）。回传包包头的 `fingerprint` 应与它相同。
 
 ## 历史流程（第 3 步参照行停止，当次已完成）
 
@@ -57,7 +57,7 @@ cp "$WIKI_RSI_ROOT/dgr-g0/g0r.json" "$WIKI_RSI_ROOT/dgr-g0/g0r.step3.json"      
 git status --short                       # 有本地修改时先停下，原样保留
 git fetch origin refs/heads/main && git merge --ff-only FETCH_HEAD
 git rev-parse HEAD                       # 应等于交付的提交号
-"$DGR_PYTHON" -m unittest discover -s tests -p 'test_dgr_*.py'     # OK，共 313 项
+"$DGR_PYTHON" -m unittest discover -s tests -p 'test_dgr_*.py'     # OK，共 314 项
 bash /root/sr1_overlay/keepalive_up.sh down
 bash /root/sr1_overlay/keepalive_up.sh status    # 应为：检索服务 OK，保活训练 STOPPED
 ```
@@ -155,7 +155,7 @@ export WIKI_RSI_ROOT=/root/develop/workspace/work3/outputs/wiki_rsi             
 
 unset INIT_GLOBAL_STEP
 
-# 0. 单元测试（CPU，一两分钟）：应为 OK，共 313 项（装了 torch 与 safetensors 时不跳过任何一项）
+# 0. 单元测试（CPU，一两分钟）：应为 OK，共 314 项（装了 torch 与 safetensors 时不跳过任何一项）
 "$DGR_PYTHON" -m unittest discover -s tests -p 'test_dgr_*.py'
 
 # 1. 离线自测（CPU，几秒）：最后一行应含 "selftest": "PASS"
