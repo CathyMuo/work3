@@ -51,6 +51,7 @@ Standard library only at import time (pyarrow and torch are used by subprocesses
 
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import json
 import math
@@ -2988,7 +2989,21 @@ def main(argv=None):
         print(json.dumps({"verdict": "REFUSED", "reason": f"{config.sr1_root} is not a directory"}))
         return EXIT_USAGE
     if args.command == "g0b":
-        return run_g0b(config)
+        if not config.resume_b0_fallback:
+            return run_g0b(config)
+        # A second invocation must not treat the active training directory as an interrupted run.
+        try:
+            lock = (config.out / ".g0b_fallback.lock").open("a", encoding="ascii")
+        except OSError as error:
+            say(experiment="dgr_g0b_fallback", verdict="STOP", reason=f"cannot open fallback run lock: {error}")
+            return EXIT_STOP
+        with lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                say(experiment="dgr_g0b_fallback", verdict="STOP", reason=f"cannot acquire fallback run lock: {error}")
+                return EXIT_STOP
+            return run_g0b(config)
     return run_g0a_selftest(config) if args.selftest else run_g0a(config)
 
 

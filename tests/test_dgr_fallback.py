@@ -1,6 +1,7 @@
 """G0-B section 3.4: a non-finite STOP and a separate, single fallback. No model, GPU or service."""
 
 import contextlib
+import fcntl
 import io
 import json
 import tempfile
@@ -116,12 +117,21 @@ class Fallback(unittest.TestCase):
     def test_cli_flags_are_explicit(self):
         with mock.patch.object(dr, "run_g0b", return_value=0) as entry:
             for flag in ("--check-b0-fallback", "--resume-b0-fallback"):
-                dr.main(["g0b", flag, "--sr1-root", str(self.out)])
+                dr.main(["g0b", flag, "--out", str(self.out), "--sr1-root", str(self.out)])
                 conf = entry.call_args.args[0]
                 self.assertEqual((conf.check_b0_fallback, conf.resume_b0_fallback),
                                  (flag.startswith("--check"), flag.startswith("--resume")))
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             dr.main(["g0b", "--resume-b0-fallback", "--check-b0-fallback"])
+
+    def test_concurrent_fallback_stops_before_touching_runs(self):
+        with (self.out / ".g0b_fallback.lock").open("a", encoding="ascii") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with mock.patch.object(dr, "run_g0b") as entry, contextlib.redirect_stdout(io.StringIO()) as output:
+                result = dr.main(["g0b", "--resume-b0-fallback", "--out", str(self.out), "--sr1-root", str(self.out)])
+        self.assertEqual(result, dr.EXIT_STOP)
+        self.assertEqual(json.loads(output.getvalue())["verdict"], "STOP")
+        entry.assert_not_called()
 
     def test_stale_or_unrelated_stop_and_invalid_evidence(self):
         for path, replacements in (
