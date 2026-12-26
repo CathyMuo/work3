@@ -1,10 +1,18 @@
 <section class="hero">
-  <div class="kicker">工作三 · ICML 2027 方法论文 · 当前无现行方案：混合证据读者 mixread_v2 已收束（2026-12-18），新方向调研中</div>
-  <h1>当前无现行方案，新方向调研中（2026-12-18）</h1>
+  <div class="kicker">工作三 · ICML 2027 方法论文 · DGR-P1-v1.2</div>
+  <h1>DGR 续训基线降档待执行</h1>
   <div class="tags"><span>知识密集型检索</span><span>搜索智能体</span><span>强化学习</span></div>
 </section>
 <section class="sec">
-  <h2>2026-12-18 更新</h2>
+  <h2>研究问题与动机</h2>
+  <p>搜索智能体对同一题采样五次都答错时，GRPO 的组内奖励差为零。DGR 研究能否利用金答案给这些轨迹提供有效学习信号。要区分方法增益与继续训练的收益，先在等预算下选定稳定的强基线，并估计需要多少种子对。</p>
+  <p>已选定贪心采样模块和 200 步预算。F3 未过筛，参照评测已完成。正常档 B0 发生非有限更新，按事前决定整套降档一次。降档训评估计需连续占用四卡 29–36 小时，结果待回传。</p>
+  <div id="brief-state"><p class="note">读取 research/STATE.json…</p></div>
+</section>
+<details>
+<summary>已收束方向与历史快照</summary>
+<section class="sec">
+  <h2>2026-12-18 记录</h2>
   <ul class="ticks">
     <li><strong>混合证据读者 mixread_v2 收束：</strong>试点判 MIX_PILOT_STOP（反馈 #92）。停止线 S2、S3 成立，S1 不成立，有效性全过。ISO 比自然微调低 2.175 个点；串答基线只有 11/2000 = 0.55%，S2 的门槛冻结前没有按基线率测算。按协议不重跑。</li>
     <li><strong>12-09 之后收束的还有：</strong>甲 jia_test_v1/v2（反馈 #82、#83）、选择差诊断 sel_diag_v1.2（反馈 #87，SEL_STOP）、可达性诊断 reach_diag_v1（反馈 #89，REACH_STOP）。</li>
@@ -25,8 +33,7 @@
   </ul>
 </section>
 <section class="sec">
-  <h2>当前状态</h2>
-  <div id="brief-state"><p class="note">读取 research/STATE.json…</p></div>
+  <h2>2026-12-09 记录</h2>
   <p>2026-12-09 15:40：目标为 ICML 2027 纯方法论文，摘要 2027-01-15、全文 2027-01-23（北京时间 19:59），距摘要约 37 天；范围为任何大模型方法，取向为稳，厂内 4×H800 是唯一实验平台。</p>
   <p><strong>当前试验：甲 jia_test_v1</strong>（协议 2026-12-09 批准，代码公开提交 a34a6f3，单测 59 项与 selftest 12 场景通过）。把训练目标改为「多数票命中金答案」：先用 G0（只推理，约 30–40 分钟，估计）读前提与信号密度，G0 判 PASS_G0 才跑 G1（GRPO 与多数票目标各一臂、各 100 步、单种子，约 6–12 小时四卡，估计）。<strong>代码就绪，厂内未开跑，目前没有任何读数</strong>；下一步是厂内拉取后先 preflight（只用 CPU），再用 chain 连跑 G0（jia-g0-run1），G0 判 PASS_G0 自动接 G1（jia-g1-run1）。</p>
   <p><strong>多数票诊断 mv_diag_v1 已完成</strong>（公开提交 7fba9cb 与修复 6fc42fa，反馈 #81）：试验零 PASS_T0（pass@5 − maj@5 = 0.1016，门槛 ≥ 0.06）；试验一 FAIL_T1（64 样本多数票 0.632 &lt; 多采取最好 0.682，sg 0.0308）；试验三 FAIL_T3（采纳率 4.44%，门槛 40%，运行 mv-t3-run1b），试验三的修复已确认不改读数。</p>
@@ -43,3 +50,4 @@
   </table>
   <p class="note">总进度条只表示时间窗口已过比例（起点至全文截止），不代表工作量完成度；阶段完成 1/3；起点 2026-11-13 待用户确认。阶段 2 的用时来自协议估计，待 preflight 与冒烟实测校正；阶段 3 只有截止日期，没有写作进度。若甲按协议收束，需另选下一个方案，窗口会被压缩。看板「研究路线」页读同一份 STATE.json，按当前时刻实时计算。</p>
 </section>
+</details>

@@ -1,5 +1,7 @@
 # 厂内运行：DGR 第一批 G0（复现、`lr=0` 干跑、死组普查、F3、续训基线）
 
+> **当前只执行 [G0-B 非有限停止后的降档接续指南](dgr_g0b_fallback.md)。** 已完成甲至参照评测，正常档 B0 已技术停止。保留原目录和所有回传。下文的旧版更新、整条命令链、普通第 4 步及一般断点重跑说明均不适用于这次接续。
+
 协议 [`DGR-P1-v1.2`](../../research/protocols/dgr_p1_v1_2.md)，公开文件 SHA-256 `2caa2583fadca09b5b4482d05d33a44cbe4da9f47a4b3dc96e014e2a81342b9b`。入口在运行前核对这个散列，不一致即技术停止。v1 与 v1.1 的文本（[`dgr_p1_v1.md`](../../research/protocols/dgr_p1_v1.md)、[`dgr_p1_v1_1.md`](../../research/protocols/dgr_p1_v1_1.md)）原样保留。
 
 本指南覆盖协议第八节的运行甲（不含 F2，它另有入口）与运行乙：
@@ -34,11 +36,11 @@
 - **续训运行不再在训练进程里评测。** 每个续训运行跑满步数后保存末检查点就结束，入口随后用选定的工具单独评测保存的目录，运行名是 `<续训运行名>-eval`（例如 `train-b0-s1-eval`）。
 - **三个参照检查点的评测挪到运行甲的最后**（F3 之后）。它们只报告，不决定任何步骤，不再挡在干跑、G0-C 与 G0-B 前面。命令链相应多了一条（`--skip refs`），F3 的结果先回传。
 
-代码指纹 `0e7637466453ec1663ce44272051cacb588307a471e873b80a8cf78a6bfed38a`（下列文件逐个算 SHA-256 后合成：`scripts/dgr/run_g0a.sh`、`scripts/dgr/run_g0b.sh`、`work3/` 下的 `dgr_run.py`、`dgr_stats.py`、`dgr_panels.py`、`dgr_lanes.py`、`dgr_fast.py`、`dgr_verl.py`、`dgr_train.py`、`dgr_extrap.py`、`dgr_census.py`、`dgr_census_gpu.py`、`rspo_text.py`、`answer_prior_text.py`、`mv_core.py`、`mv_votes.py`、`sr1_reference.json`、`rspo_bundle.py`、`asset_inventory.py`、`asset_formats.py`、`wiki_rsi_progress.py` 与协议文件）。回传包包头的 `fingerprint` 应与它相同。
+代码指纹 `af615223d39b2579de4d55b0e33470dff950e018f1e1c62295bd1c79cbc533ef`（下列文件逐个算 SHA-256 后合成：`scripts/dgr/run_g0a.sh`、`scripts/dgr/run_g0b.sh`、`work3/` 下的 `dgr_run.py`、`dgr_stats.py`、`dgr_panels.py`、`dgr_lanes.py`、`dgr_fast.py`、`dgr_verl.py`、`dgr_train.py`、`dgr_extrap.py`、`dgr_census.py`、`dgr_census_gpu.py`、`rspo_text.py`、`answer_prior_text.py`、`mv_core.py`、`mv_votes.py`、`sr1_reference.json`、`rspo_bundle.py`、`asset_inventory.py`、`asset_formats.py`、`wiki_rsi_progress.py` 与协议文件）。回传包包头的 `fingerprint` 应与它相同。
 
-## 从第 3 步的 `STOP` 接着跑：一条命令链
+## 历史流程（第 3 步参照行停止，当次已完成）
 
-厂内现在的状态：代码停在上一版（两处本地改动还在），第 0 至 2 步跑过，第 3 步在 G0-R 处 `STOP`，干跑还没有开始。下面的命令从这个状态接着跑，**不用从头来**。
+当时第 3 步在 G0-R 处停止，干跑还没有开始。以下命令仅记录当次接续过程。正常档 B0 非有限停止请转[降档接续](dgr_g0b_fallback.md)。
 
 **输出目录必须还是 `/root/develop/workspace/work3/outputs/wiki_rsi`。** 已完成的运行按「配置完全相同」复用，配置里记着运行目录的绝对路径；输出目录一变，P0（`eval-init-b256`，约 3 小时 40 分）就要重跑。代码目录在哪里都可以，不要把 `WIKI_RSI_ROOT` 设成代码目录或 `$PWD`。
 
@@ -52,11 +54,10 @@ ls "$WIKI_RSI_ROOT/dgr-g0/runs"             # 应列出 smoke-init、eval-init-b
 cp -r "$WIKI_RSI_ROOT/dgr-g0/bundle_dgr_g0a" "$WIKI_RSI_ROOT/dgr-g0/bundle_dgr_g0a.step3"   # 第 3 步的回传包留底，后面的命令会改写原目录
 cp "$WIKI_RSI_ROOT/dgr-g0/g0r.json" "$WIKI_RSI_ROOT/dgr-g0/g0r.step3.json"                  # 第 3 步的 G0-R 结果留底
 
-git status --short                       # 预期只列出 work3/dgr_extrap.py 与 work3/dgr_train.py
-git checkout -- work3/dgr_extrap.py work3/dgr_train.py
+git status --short                       # 有本地修改时先停下，原样保留
 git fetch origin refs/heads/main && git merge --ff-only FETCH_HEAD
 git rev-parse HEAD                       # 应等于交付的提交号
-"$DGR_PYTHON" -m unittest discover -s tests -p 'test_dgr_*.py'     # OK，共 302 项
+"$DGR_PYTHON" -m unittest discover -s tests -p 'test_dgr_*.py'     # OK，共 313 项
 bash /root/sr1_overlay/keepalive_up.sh down
 bash /root/sr1_overlay/keepalive_up.sh status    # 应为：检索服务 OK，保活训练 STOPPED
 ```
@@ -141,7 +142,7 @@ bash scripts/dgr/run_g0a.sh --selftest ; bash scripts/dgr/run_g0a.sh --skip f3 ;
 - **四卡满载，暂停保活训练，保留常驻检索服务。** 每个占卡运行启动前，入口等待到卡上只剩检索服务进程（每 30 秒查一次，等待中写 `gpu_wait.json`）；不会自己停任何进程。具体口径见「保活训练的暂停与恢复」。
 - **磁盘。** 全部产物写在 `$WIKI_RSI_ROOT/dgr-g0/`（`/root/develop` 的 NFS），不需要改到别的盘。续训、干跑、F3 自检与外推启动前要求该处可用空间不少于 40 GB，否则技术停止。本批总量估计不超过 250 GB：F3 外推模型 3 个约 42 GB；续训末检查点每个约 14 GB，不降档 5 至 6 个（70–84 GB），降档重跑时至多约 170 GB；干跑与 F3 自检的临时检查点核对完即删；日志与逐题记录不到 5 GB；采样模块用的题目文件（`dgr-g0/panels/test_items.jsonl`）约 0.1 GB（估计）；试并行方式用的测试集开头 1,536 行（`dgr-g0/prefix/`）不到 0.01 GB。Ray 与 vLLM 的临时文件在 `/tmp`，可用空间只记录、不作停止条件。
 
-## 运行顺序与第一条命令
+## 全新运行的顺序与第一条命令（已有 B0 非有限停止时禁用）
 
 在 Work3 仓库根目录：
 
@@ -154,7 +155,7 @@ export WIKI_RSI_ROOT=/root/develop/workspace/work3/outputs/wiki_rsi             
 
 unset INIT_GLOBAL_STEP
 
-# 0. 单元测试（CPU，一两分钟）：应为 OK，共 302 项（装了 torch 与 safetensors 时不跳过任何一项）
+# 0. 单元测试（CPU，一两分钟）：应为 OK，共 313 项（装了 torch 与 safetensors 时不跳过任何一项）
 "$DGR_PYTHON" -m unittest discover -s tests -p 'test_dgr_*.py'
 
 # 1. 离线自测（CPU，几秒）：最后一行应含 "selftest": "PASS"

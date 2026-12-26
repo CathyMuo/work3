@@ -122,11 +122,13 @@ class StateRoadmapTest(unittest.TestCase):
         state = json.loads((B.ROOT / "research" / "STATE.json").read_text(encoding="utf-8"))
         rm = B.roadmap(state, NOW)
         self.assertEqual([p["key"] for p in rm["phases"]], ["explore", "newdir", "dgr1", "writing"])
-        self.assertEqual([p["progress"] for p in rm["phases"]], [100.0, 75.0, 29.0, 0.0])
+        self.assertEqual([p["progress"] for p in rm["phases"]], [100.0, 75.0, 38.0, 0.0])
         self.assertEqual([(s["title"], s["progress"]) for s in rm["phases"][1]["substeps"]],
                          [("离线盘点", 100.0), ("训练链路只读清点", 100.0), ("选定方案与第一批协议", 100.0),
                           ("一级查新", 0.0)])
-        self.assertEqual([s["progress"] for s in rm["phases"][2]["substeps"]], [100.0] * 2 + [0.0] * 5)
+        self.assertEqual([s["progress"] for s in rm["phases"][2]["substeps"]], [100.0] * 3 + [0.0] * 5)
+        self.assertIn("--resume-b0-fallback", state["next_action"])
+        self.assertIn("待厂内执行", state["current_stage"])
         self.assertTrue(rm["phases"][2]["eta_text"].endswith("（估计）"))
         self.assertFalse(state["timeline"]["start_confirmed"])
         self.assertIn("待用户确认", rm["timeline"]["start_note"])
@@ -181,6 +183,8 @@ class StateRoadmapTest(unittest.TestCase):
         brief = (B.ROOT / "research" / "briefing.html").read_text(encoding="utf-8")
         plan = (B.ROOT / "research" / "EXPERIMENT_PLAN.md").read_text(encoding="utf-8")
         for text in (brief, plan):
+            self.assertIn("DGR-P1-v1.2", text)
+            self.assertIn("降档", text)
             for needle in ("研究问题与动机", "0.1016", "0.632", "0.682", "可翻转集 ≥ 6%", "SG ≥ 8 点",
                            "信号密度 ≥ 10%", "续训 100 步", "Maj@5 提升 ≥ 1.5 点", "TTRL", "不把甲写成已验证"):
                 self.assertIn(needle, text)

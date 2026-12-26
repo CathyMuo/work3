@@ -1677,3 +1677,12 @@ Decision: `VALIDATION_SAMPLES_RECORDED_SHARDS_WITHDRAWN_LANES_DELIVERED`.
 - 厂内尚无干跑、G0-C、G0-B、F3 的读数。
 
 Decision: `EVALUATION_GREEDY_PROTOCOL_V1_2_R0_REMEASURED_TOOL_ROUTED`.
+
+## 2026-12-26 · 正常档 B0 非有限更新，按第 3.4 节接续一次降档
+
+- G0-R 已选定贪心采样模块。R0 为 `eval-init-sampler`，干跑得到 T=200，G0-C 已完成。F3 未过筛，按第 5.3 节收束。三个参照仅报告，评测已完成。
+- 正常档 B0 种子 1 完成训练，尚无末点评测。种子 2 出现非有限更新，防护跳步，入口技术停止。根因未定。正常档无可用于选择的末点评测。按 2026-12-22 事前决定 `DGR_G0_R1_NONFINITE_IS_TECHNICAL_STOP`，此次裁决视同正常档 B0 崩溃。保留正常档和原包，不补种子、不混用两档、不为失败运行填分。
+- [接续指南](../docs/factory/dgr_g0b_fallback.md)对应代码 `6e713d28564a90290f8e8923064ed9aae60a2170`。显式核验原 STOP 摘要、包、设置及非有限日志后，仅执行 [DGR-P1-v1.2](protocols/dgr_p1_v1_2.md) 已规定的降档。从 INIT 重做 B0 三种子，稳定后做 B1 两种子，若选 B1 则再补第三种子。保持评测工具、R0、步数、训练与生成参数及第 3.5–3.6 节判据。只应用第 3.4 节的学习率和 KL 变更。协议文件及散列未变。
+- 降档 B0 再崩则收束续训。非有限更新一律停报，不重跑或跳过，不将技术停止解释成功效不足。仅有效的 B* 足以按 3.6 测算且 8 对仍不达标才判功效不足。降档、自检、强基线与种子数均待厂内执行或回传。按已观测的正常档训练与相近评测耗时，降档训评估计约 29–36 小时，不含排队与自检。
+
+决策标识为 `DGR_G0B_RESUME_ADJUDICATED_FALLBACK`。
