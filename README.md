@@ -1,6 +1,8 @@
 # Work 3
 
-**2026-12-28，DGR 的 G0-B 降档接续技术停止。** B0f 三个种子和 B1f 前两个种子完成训评，B1f 的补充种子出现非有限更新。正式 B* 和筛选种子数未产出，依赖续训基线的筛选停止。F2 的冻结智能体评测不依赖 G0-B，待决定是否推进。[冻结协议](research/protocols/dgr_p1_v1_2.md) · [决策日志](research/DECISION_LOG.md)
+**2026-12-28，F2 的 QTA-0 与朴素迁移对照已实现，待厂内执行。** 冻结搜索智能体和段落索引，比较用实际搜索查询或原题训练 E5 查询塔后的效果。先按[厂内指南](docs/factory/dgr_qta.md)拉取和核对版本，再用[专用入口](scripts/dgr/run_qta.sh)分阶段执行。四卡实测、开发门控与 TEST-S 读数均待回传。
+
+G0-B 降档后 B1f 补充种子技术停止，未产出 B* 和筛选种子数。保留现场，不重跑。当前 F2 只比较冻结 INIT，不依赖该续训基线，不开启 F1 或 QTA-1。TEST-C 继续封存。[冻结协议](research/protocols/dgr_p1_v1_2.md) · [决策日志](research/DECISION_LOG.md) · [实时状态](research/STATE.json)
 
 ## 历史记录（以下状态均为当时结论）
 

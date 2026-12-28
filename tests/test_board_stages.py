@@ -122,11 +122,13 @@ class StateRoadmapTest(unittest.TestCase):
         state = json.loads((B.ROOT / "research" / "STATE.json").read_text(encoding="utf-8"))
         rm = B.roadmap(state, NOW)
         self.assertEqual([p["key"] for p in rm["phases"]], ["explore", "newdir", "dgr1", "writing"])
-        self.assertEqual([p["progress"] for p in rm["phases"]], [100.0, 75.0, 38.0, 0.0])
+        self.assertEqual([p["progress"] for p in rm["phases"]], [100.0, 75.0, 50.0, 0.0])
         self.assertEqual([(s["title"], s["progress"]) for s in rm["phases"][1]["substeps"]],
                          [("离线盘点", 100.0), ("训练链路只读清点", 100.0), ("选定方案与第一批协议", 100.0),
                           ("一级查新", 0.0)])
-        self.assertEqual([s["progress"] for s in rm["phases"][2]["substeps"]], [100.0] * 3 + [0.0] * 5)
+        self.assertEqual([s["progress"] for s in rm["phases"][2]["substeps"]],
+                         [100.0] * 3 + [0.0, 100.0, 0.0, 0.0, 0.0])
+        self.assertIn("待厂内执行", state["current_stage"])
         self.assertIn("QTA-0", state["next_action"])
         self.assertIn("技术停止", state["current_stage"])
         self.assertEqual(rm["phases"][2]["eta_text"], "待定")
@@ -165,6 +167,7 @@ class StateRoadmapTest(unittest.TestCase):
             self.assertEqual(hashlib.sha256((B.ROOT / entry["file"]).read_bytes()).hexdigest(), entry["sha256"])
         self.assertIn("1.2816", dgr["SCREEN"])
         self.assertIn("2.394", dgr["F3"])
+        self.assertIn("1.96", dgr["F2"])
         mix = gates["MIXREAD_V2"]
         self.assertIn("MIX_PILOT_STOP", mix["status"])
         self.assertIn("< 40", mix["S2"])
