@@ -14,6 +14,12 @@ bash scripts/run_neighbor_pilot.sh --selftest
 python3 -B -m unittest discover -s tests -p 'test_neighbor_pilot*.py' -q
 ```
 
+代码与协议定版于 `0ad78a7e7895d63d3915cac86f4b1581937b9689`。拉取后，HEAD 应与交接消息的公开发布号一致。下面的命令可复核定版之后的脚本、实现和协议字节。
+
+```bash
+git diff --exit-code 0ad78a7e7895d63d3915cac86f4b1581937b9689 HEAD -- scripts/run_neighbor_pilot.sh work3/ research/protocols/neighbor_pilot_v1.md
+```
+
 默认无参数等价于 CPU 自检，预期退出 0。生产需已有可运行的 PyTorch CUDA、Transformers、safetensors 和本地模型。默认使用 `python3`，也可将 `NEIGHBOR_PYTHON` 设为已有解释器的绝对路径。自检与单测只用标准库。资产路径由运行者指定，均可为绝对路径。脚本可从任意工作目录按实际路径启动，数据相对路径以启动目录为准。
 
 ## 2. 核对资产与历史

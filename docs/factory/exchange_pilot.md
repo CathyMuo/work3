@@ -16,6 +16,12 @@ bash scripts/run_exchange_pilot.sh --selftest
 python3 -B -m unittest discover -s tests -p 'test_exchange_pilot*.py' -q
 ```
 
+代码与协议定版于 `0ad78a7e7895d63d3915cac86f4b1581937b9689`。拉取后，HEAD 应与交接消息的公开发布号一致。下面的命令可复核定版之后的脚本、实现和协议字节。
+
+```bash
+git diff --exit-code 0ad78a7e7895d63d3915cac86f4b1581937b9689 HEAD -- scripts/run_exchange_pilot.sh work3/ research/protocols/exchange_pilot_v1.md
+```
+
 无参数也只跑 CPU 自检。应显示 `exchange_pilot_v1 CPU 自检通过`，目标单测全部通过。脚本支持在其他工作目录用绝对路径启动，相对资产路径基于启动目录。解释器默认 python3，可指定已有环境的 `EXCHANGE_PYTHON` 绝对路径。运行需已有 PyTorch CUDA、NumPy、Transformers、vLLM 和对应分词器依赖。
 
 ## 原件核对
