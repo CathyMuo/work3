@@ -224,6 +224,10 @@ class Decisions(unittest.TestCase):
     def test_r0_batches(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "items.jsonl"
+            write_chunk(path, [{"panel": "mine"}] * 30000)
+            sampled = run.plan("mine", path, path.parent)
+            self.assertEqual(len(sampled["chunks"]), 293)
+            self.assertEqual(len(sampled["chunks"][-1]["jobs"]), 496)
             write_chunk(path, [{"panel": "test"}] * 51713)
             plan = run.plan("evaluate", path, path.parent)
             self.assertEqual(len(plan["chunks"]), 102)
