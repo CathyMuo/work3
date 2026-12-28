@@ -1,6 +1,6 @@
 # Work 3
 
-**2026-12-26 当前任务为 DGR 续训基线降档，待厂内执行。** 正常档 B0 触发非有限更新防护，按事前裁决进入一次整套降档。请从[专用接续指南](docs/factory/dgr_g0b_fallback.md)开始，原档保留。评测工具、R0 和步数已定，F3 不过筛，参照评测完成。B* 与筛选种子对数待回传。[冻结协议](research/protocols/dgr_p1_v1_2.md) · [决策日志](research/DECISION_LOG.md)
+**2026-12-28，DGR 的 G0-B 降档接续技术停止。** B0f 三个种子和 B1f 前两个种子完成训评，B1f 的补充种子出现非有限更新。正式 B* 和筛选种子数未产出，依赖续训基线的筛选停止。F2 的冻结智能体评测不依赖 G0-B，待决定是否推进。[冻结协议](research/protocols/dgr_p1_v1_2.md) · [决策日志](research/DECISION_LOG.md)
 
 ## 历史记录（以下状态均为当时结论）
 

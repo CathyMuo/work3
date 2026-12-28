@@ -1,6 +1,8 @@
 # DGR 第一批 · G0-B 降档接续
 
-**本次只做一次整套降档，待厂内执行。** 适用于正常档 `train-b0-s2` 已因非有限更新停止、运行甲已完成参照评测的现场。保留原输出目录。不要重跑无参数的 `run_g0b.sh`，不要执行[原指南](dgr_g0.md)的历史命令链。
+**2026-12-28，本轮降档已技术停止。** B1f 的补充种子发生非有限更新，保留原档和降档现场。本页的命令为执行记录，后续实验待另行安排。
+
+本次执行时，正常档 `train-b0-s2` 已因非有限更新停止，运行甲已完成参照评测。
 
 依据为[冻结协议 DGR-P1-v1.2 第三节](../../research/protocols/dgr_p1_v1_2.md)及[决策日志](../../research/DECISION_LOG.md)中 2026-12-22 的 `DGR_G0_R1_NONFINITE_IS_TECHNICAL_STOP`。入口因非有限更新报技术停止，失败运行没有有效成绩。按事前规则裁决视同正常档 B0 崩溃，进入第 3.4 节已规定的降档。协议 SHA-256 仍为 `2caa2583fadca09b5b4482d05d33a44cbe4da9f47a4b3dc96e014e2a81342b9b`。
 
@@ -46,7 +48,7 @@ bash scripts/dgr/run_g0b.sh --check-b0-fallback
 "$DGR_PYTHON" -B -c 'from work3 import dgr_run as d; print(d.code_fingerprint(d.REPO, d.CODE_FILES)[0], d.protocol_digest())'
 ```
 
-预期 314 项，结果为 `OK`，报告跳过项。离线自测应为 `PASS`。代码指纹应为 `4ce878a475ace504e7dcff8df673fda47cc5aea72882adad26102fc47d2dcf0a`，协议散列见文首。任一不符就停。
+预期 314 项，结果为 `OK`，报告跳过项。仓库已补空的 `tests/__init__.py`，避免试验环境中同名的第三方包遮蔽测试目录。离线自测应为 `PASS`。代码指纹应为 `4ce878a475ace504e7dcff8df673fda47cc5aea72882adad26102fc47d2dcf0a`，协议散列见文首。任一不符就停。
 
 ## 4. 四卡自检
 

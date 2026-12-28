@@ -127,9 +127,9 @@ class StateRoadmapTest(unittest.TestCase):
                          [("离线盘点", 100.0), ("训练链路只读清点", 100.0), ("选定方案与第一批协议", 100.0),
                           ("一级查新", 0.0)])
         self.assertEqual([s["progress"] for s in rm["phases"][2]["substeps"]], [100.0] * 3 + [0.0] * 5)
-        self.assertIn("--resume-b0-fallback", state["next_action"])
-        self.assertIn("待厂内执行", state["current_stage"])
-        self.assertTrue(rm["phases"][2]["eta_text"].endswith("（估计）"))
+        self.assertIn("QTA-0", state["next_action"])
+        self.assertIn("技术停止", state["current_stage"])
+        self.assertEqual(rm["phases"][2]["eta_text"], "待定")
         self.assertFalse(state["timeline"]["start_confirmed"])
         self.assertIn("待用户确认", rm["timeline"]["start_note"])
         self.assertTrue(rm["phases"][1]["eta_text"].endswith("（估计）"))

@@ -1,12 +1,12 @@
 <section class="hero">
   <div class="kicker">工作三 · ICML 2027 方法论文 · DGR-P1-v1.2</div>
-  <h1>DGR 续训基线降档待执行</h1>
+  <h1>DGR 续训基线降档技术停止</h1>
   <div class="tags"><span>知识密集型检索</span><span>搜索智能体</span><span>强化学习</span></div>
 </section>
 <section class="sec">
   <h2>研究问题与动机</h2>
   <p>搜索智能体对同一题采样五次都答错时，GRPO 的组内奖励差为零。DGR 研究能否利用金答案给这些轨迹提供有效学习信号。要区分方法增益与继续训练的收益，先在等预算下选定稳定的强基线，并估计需要多少种子对。</p>
-  <p>已选定贪心采样模块和 200 步预算。F3 未过筛，参照评测已完成。正常档 B0 发生非有限更新，按事前决定整套降档一次。降档训评估计需连续占用四卡 29–36 小时，结果待回传。</p>
+  <p>已选定贪心采样模块和 200 步预算。F3 未过筛，参照评测已完成。降档完成五次训练和五次评测，B1f 补充种子发生非有限更新，强基线与筛选种子数未产出。后续独立的 F2 筛选待决定。</p>
   <div id="brief-state"><p class="note">读取 research/STATE.json…</p></div>
 </section>
 <details>
