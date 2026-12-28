@@ -121,20 +121,23 @@ class StateRoadmapTest(unittest.TestCase):
     def test_repository_state_and_page(self):
         state = json.loads((B.ROOT / "research" / "STATE.json").read_text(encoding="utf-8"))
         rm = B.roadmap(state, NOW)
-        self.assertEqual([p["key"] for p in rm["phases"]], ["explore", "newdir", "dgr1", "writing"])
-        self.assertEqual([p["progress"] for p in rm["phases"]], [100.0, 75.0, 50.0, 0.0])
+        self.assertEqual([p["key"] for p in rm["phases"]],
+                         ["explore", "newdir", "dgr1", "candidate_pilots", "writing"])
+        self.assertEqual([p["progress"] for p in rm["phases"]], [100.0, 75.0, 62.5, 33.3, 0.0])
         self.assertEqual([(s["title"], s["progress"]) for s in rm["phases"][1]["substeps"]],
                          [("离线盘点", 100.0), ("训练链路只读清点", 100.0), ("选定方案与第一批协议", 100.0),
                           ("一级查新", 0.0)])
         self.assertEqual([s["progress"] for s in rm["phases"][2]["substeps"]],
-                         [100.0] * 3 + [0.0, 100.0, 0.0, 0.0, 0.0])
+                         [100.0] * 3 + [0.0, 100.0, 100.0, 0.0, 0.0])
+        self.assertEqual([s["progress"] for s in rm["phases"][3]["substeps"]], [100.0, 0.0, 0.0])
         self.assertIn("待厂内执行", state["current_stage"])
-        self.assertIn("QTA-0", state["next_action"])
+        self.assertIn("三个厂内指南", state["next_action"])
         self.assertIn("技术停止", state["current_stage"])
-        self.assertEqual(rm["phases"][2]["eta_text"], "待定")
+        self.assertEqual(rm["phases"][2]["state"], "stalled")
+        self.assertEqual(rm["phases"][3]["eta_text"], "开跑与回传时间确定后更新")
         self.assertFalse(state["timeline"]["start_confirmed"])
         self.assertIn("待用户确认", rm["timeline"]["start_note"])
-        self.assertTrue(rm["phases"][1]["eta_text"].endswith("（估计）"))
+        self.assertEqual(rm["phases"][1]["state"], "stalled")
         for phase in state["phases"]:
             for key in ("progress", "used_days", "remaining_days", "eta"):
                 self.assertIn(key, phase, (phase["key"], key))
@@ -150,7 +153,8 @@ class StateRoadmapTest(unittest.TestCase):
 
     def test_only_current_gates_remain(self):
         gates = json.loads((B.ROOT / "research" / "STATE.json").read_text(encoding="utf-8"))["frozen_gates"]
-        self.assertEqual(sorted(gates), ["DGR_P1_V1_2", "JIA_TEST_V1", "MIXREAD_V2", "MV_DIAG_V1"])
+        self.assertEqual(sorted(gates), ["CONSENSUS_PILOT_V1", "DGR_P1_V1_2", "EXCHANGE_PILOT_V1", "JIA_TEST_V1",
+                                         "MIXREAD_V2", "MV_DIAG_V1", "NEIGHBOR_PILOT_V1"])
         for key in gates:  # each one says how it ended, or for the live plan where it stands
             self.assertIn("status", gates[key], key)
         dgr = gates["DGR_P1_V1_2"]
@@ -186,6 +190,8 @@ class StateRoadmapTest(unittest.TestCase):
         brief = (B.ROOT / "research" / "briefing.html").read_text(encoding="utf-8")
         plan = (B.ROOT / "research" / "EXPERIMENT_PLAN.md").read_text(encoding="utf-8")
         for text in (brief, plan):
+            self.assertIn("三项", text)
+            self.assertIn("同预算", text)
             self.assertIn("DGR-P1-v1.2", text)
             self.assertIn("降档", text)
             for needle in ("研究问题与动机", "0.1016", "0.632", "0.682", "可翻转集 ≥ 6%", "SG ≥ 8 点",

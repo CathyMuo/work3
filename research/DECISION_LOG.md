@@ -1704,3 +1704,18 @@ Decision: `EVALUATION_GREEDY_PROTOCOL_V1_2_R0_REMEASURED_TOOL_ROUTED`.
 - 筛选只读 TEST-S，逐题配对比较 QTA-0 对 R0，按确定性规则 z=1.96。获准的朴素臂对 R0 及主臂对朴素臂的差与误差均只报告。TEST-C 封存。四卡启动、显存共存、全流程耗时和结果均待执行与回传。
 
 决策标识为 `DGR_F2_QTA_FROZEN_AGENT`。
+
+## 2026-12-28 · F2 在开发前提处收束
+
+- 核对 F2 回传后确认，部署复核、构对和两臂各四点训练完成。按 [DGR-P1-v1.2](protocols/dgr_p1_v1_2.md) §6.5，QTA-0 四点均未守住 H3q 护栏，记 `NO_GUARD`。QTA-naive 四点守住护栏，最高 H3 配置未达到提升线，记 `LOW_H3`。
+- 终态 `PREMISE_FAILED`，两臂均无入选配置，未进入 TEST-S。F3 已收束，G0-B 未产出 B* 和筛选种子数，F1 与 QTA-1 无启动前提。TEST-C 封存，原协议与冻结门槛不变。
+
+决策标识为 `DGR_F2_DEVELOPMENT_PREMISE_FAILED`。
+
+## 2026-12-28 · 发布三项候选首试
+
+- 三个候选优先减少正式单轮的连续四卡占用，分别检验集合交换的收益分解、四次呈现的相邻干扰建模、八条数学解中的重复错误校正。每案单独核验输入，拟合与裁决题分开，比较同预算的强对照。完整正式验证另行冻结，首试不启动正式测试集。
+- [证据集合交换重排](protocols/exchange_pilot_v1.md)、[选择题相邻干扰校正](protocols/neighbor_pilot_v1.md)、[数学解答重复错误校正](protocols/consensus_pilot_v1.md)均在查看本轮新数据前冻结。本轮的训练对象是轻量选择器，底座模型使用固定权重，厂内应以脚本记录的实际分项耗时重估工期。
+- 三项首试均待厂内运行。DGR 第一批历史结果、证据与冻结协议保留。
+
+决策标识为 `FREEZE_EXCHANGE_NEIGHBOR_CONSENSUS_PILOTS`。

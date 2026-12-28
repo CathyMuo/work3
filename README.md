@@ -1,10 +1,18 @@
 # Work 3
 
-**2026-12-28，F2 的 QTA-0 与朴素迁移对照已实现，待厂内执行。** 冻结搜索智能体和段落索引，比较用实际搜索查询或原题训练 E5 查询塔后的效果。先按[厂内指南](docs/factory/dgr_qta.md)拉取和核对版本，再用[专用入口](scripts/dgr/run_qta.sh)分阶段执行。四卡实测、开发门控与 TEST-S 读数均待回传。
+**2026-12-28，三项候选首试待厂内执行。** 在公开训练集的留出题上比较方法与同预算对照。首试通过后，再决定正式方案和主表。先运行 `git pull --ff-only origin main`，再按各自指南配置现有离线资产，分开运行与回传。
 
-G0-B 降档后 B1f 补充种子技术停止，未产出 B* 和筛选种子数。保留现场，不重跑。当前 F2 只比较冻结 INIT，不依赖该续训基线，不开启 F1 或 QTA-1。TEST-C 继续封存。[冻结协议](research/protocols/dgr_p1_v1_2.md) · [决策日志](research/DECISION_LOG.md) · [实时状态](research/STATE.json)
+| 顺位 | 方法 | 首试预计四卡时长 | 正式单轮预计四卡时长 | 厂内指南与冻结协议 |
+| --- | --- | ---: | ---: | --- |
+| 1 | 证据集合交换重排 | 3.7 小时 | 32.3 小时 | [指南](docs/factory/exchange_pilot.md) · [协议](research/protocols/exchange_pilot_v1.md) |
+| 2 | 选择题相邻干扰校正 | 2.9 小时 | 30.4 小时 | [指南](docs/factory/neighbor_pilot.md) · [协议](research/protocols/neighbor_pilot_v1.md) |
+| 3 | 数学解答重复错误校正 | 6.4 小时 | 59.6 小时 | [指南](docs/factory/consensus_pilot.md) · [协议](research/protocols/consensus_pilot_v1.md) |
+
+估时基于吞吐假设，正式单轮含必要调参、主对照、关键消融及评测。厂内资产、吞吐和读数待核验。 [研究计划](research/EXPERIMENT_PLAN.md) · [实时状态](research/STATE.json)
 
 ## 历史记录（以下状态均为当时结论）
+
+**2026-12-28，DGR 第一批收束。** F2 的两臂完成部署、构对和训练，但开发集无合格查询塔。QTA-0 四个配置均未守住原题命中率护栏，QTA-naive 守住护栏的最高配置未达到智能体查询命中率提升线，按协议判 `PREMISE_FAILED`，未进入 TEST-S。G0-B 降档补种技术停止，F3 未过筛，F1 与 QTA-1 无启动前提。TEST-C 封存。 [冻结协议](research/protocols/dgr_p1_v1_2.md) · [决策日志](research/DECISION_LOG.md)
 
 **2026-12-04 检索平滑第一轮诊断（`rspo_diag_v1`）判定为「测不了（无近失）」（`UNTESTABLE_NO_NEARMISS`），按协议收束；下一步方向未定，当前无待执行实验。** 运行 `rspo-diag-run1`（反馈 #74，`c08ef79`）：可匹配全错组里近失占比 228/969 = 0.2353（门槛 0.25）；扰动检索相对确定性检索的全错组转出差 34/995 = 0.0342（门槛 0.05）。不放宽、不重跑，A4 短训未触发。 [汇总记录](research/results/rspo_diag_summary_20261203.json) · [冻结协议](research/protocols/rspo_diag_v1.md) · [厂内指南（已收束）](docs/factory/rspo_diag.md) · [决策日志](research/DECISION_LOG.md)
 
