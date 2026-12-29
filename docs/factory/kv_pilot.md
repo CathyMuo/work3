@@ -14,7 +14,14 @@ sha256sum research/protocols/kv_pilot_v1.md
 bash scripts/run_kv_pilot.sh --selftest
 ```
 
-确认 HEAD、协议散列与本轮交接一致，运行代码及协议干净。无参数也运行标准库自检。它覆盖分词、判分、存储与进程替身、异常回传等边界。真实权重、CUDA 数值、可用内核、长文数量和运行速度均须另验。可独立运行 `python3 -B -m unittest discover -s tests -p 'test_kv_pilot*.py' -q` 和 `bash scripts/run_kv_pilot.sh --help`。
+确认 HEAD 与本轮交接一致，协议 SHA-256 为 `7a5ddb67218571e3989e2c5c62e122b9a1dfaf353c074d1e15008db3a6781bb2`。本版冻结代码为 `38a34e8742fda9a268d3dd26ddb6c250969303aa`。以下两条校验均应以 0 退出。
+
+```bash
+git diff --exit-code 38a34e8742fda9a268d3dd26ddb6c250969303aa HEAD -- scripts/run_kv_pilot.sh 'work3/kv_pilot*.py' work3/pilot_common.py work3/dgr_stats.py research/protocols/kv_pilot_v1.md
+git diff --exit-code HEAD -- scripts/run_kv_pilot.sh 'work3/kv_pilot*.py' work3/pilot_common.py work3/dgr_stats.py research/protocols/kv_pilot_v1.md
+```
+
+无参数也运行标准库自检。它覆盖分词、判分、存储与进程替身、异常回传等边界。真实权重、CUDA 数值、可用内核、长文数量和运行速度均须另验。可独立运行 `python3 -B -m unittest discover -s tests -p 'test_kv_pilot*.py' -q` 和 `bash scripts/run_kv_pilot.sh --help`。
 
 ## 2. 准备本地配置
 
