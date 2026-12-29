@@ -1,5 +1,7 @@
 # HellaSwag 相邻干扰校正首试 · 厂内离线指南
 
+**排期更新（2026-12-29）。** 本案为共享 KV 首试的备选，待收到启用通知后再上四卡。 [共享 KV 指南](kv_pilot.md)
+
 按[冻结协议](../../research/protocols/neighbor_pilot_v1.md)执行。版本以随本指南发布且由交接消息核验的完整 40 位提交号为准。运行时 `version.json` 记录 HEAD、代码与协议摘要、库版本。首试只训练轻量选择器，预估占用四张 H800 约 2.88 小时，实际以回传为准。
 
 ## 1. 从仓库根目录开始
@@ -14,10 +16,10 @@ bash scripts/run_neighbor_pilot.sh --selftest
 python3 -B -m unittest discover -s tests -p 'test_neighbor_pilot*.py' -q
 ```
 
-代码与协议定版于 `0ad78a7e7895d63d3915cac86f4b1581937b9689`。拉取后，HEAD 应与交接消息的公开发布号一致。下面的命令可复核定版之后的脚本、实现和协议字节。
+代码与协议定版于 `0ad78a7e7895d63d3915cac86f4b1581937b9689`。拉取后，HEAD 应与交接消息的公开发布号一致。下面的命令可复核定版时已有的脚本、实现和协议字节。
 
 ```bash
-git diff --exit-code 0ad78a7e7895d63d3915cac86f4b1581937b9689 HEAD -- scripts/run_neighbor_pilot.sh work3/ research/protocols/neighbor_pilot_v1.md
+git diff --exit-code --diff-filter=DMRTUXB 0ad78a7e7895d63d3915cac86f4b1581937b9689 HEAD -- scripts/run_neighbor_pilot.sh work3/ research/protocols/neighbor_pilot_v1.md
 ```
 
 默认无参数等价于 CPU 自检，预期退出 0。生产需已有可运行的 PyTorch CUDA、Transformers、safetensors 和本地模型。默认使用 `python3`，也可将 `NEIGHBOR_PYTHON` 设为已有解释器的绝对路径。自检与单测只用标准库。资产路径由运行者指定，均可为绝对路径。脚本可从任意工作目录按实际路径启动，数据相对路径以启动目录为准。

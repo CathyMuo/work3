@@ -1719,3 +1719,10 @@ Decision: `EVALUATION_GREEDY_PROTOCOL_V1_2_R0_REMEASURED_TOOL_ROUTED`.
 - 三项首试均待厂内运行。DGR 第一批历史结果、证据与冻结协议保留。
 
 决策标识为 `FREEZE_EXCHANGE_NEIGHBOR_CONSENSUS_PILOTS`。
+
+## 2026-12-29 · 变更厂内首试为共享 KV 整页联合选择
+
+- 在 GQA 共享的整页真实缓存预算下，首试比较跨查询统计的联合选择、预算相同的强对照与机制消融。先核验离线资产，再以四卡冒烟和分层样本记录长文问答质量、缓存字节、显存峰值与分阶段耗时。按回传读数决定是否单独冻结正式实验。 [首试协议](protocols/kv_pilot_v1.md) · [厂内指南](../docs/factory/kv_pilot.md)
+- 选择题相邻干扰作为首备。若共享 KV 缺关键资产、超过排期或未达到冻结前提，再评估启用首备。证据集合交换与数学解答重复错误校正暂缓。各案已有冻结协议和代码保留。
+
+决策标识为 `PRIORITIZE_SHARED_KV_PILOT`。

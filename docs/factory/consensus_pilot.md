@@ -1,6 +1,8 @@
 # 厂内运行 · 数学同答解法重复错误校正
 
-本次只跑 [consensus_pilot_v1](../../research/protocols/consensus_pilot_v1.md)。首试预计占四卡约 6.43 小时，实际耗时待测。首轮依次跑集合交换、相邻干扰、重复错误。每案用独立的新目录。
+**排期更新（2026-12-29）。** 本案已交付，暂缓排队。厂内当前先按共享 KV 指南核对资产。 [共享 KV 指南](kv_pilot.md)
+
+本次只跑 [consensus_pilot_v1](../../research/protocols/consensus_pilot_v1.md)。首试预计占四卡约 6.43 小时，实际耗时待测。运行时使用独立的新目录。
 
 ## 更新与自检
 
@@ -21,10 +23,10 @@ bash scripts/run_consensus_pilot.sh --selftest
 python3 -B -m unittest discover -s tests -p 'test_consensus_pilot*.py' -q
 ```
 
-代码与协议定版于 `0ad78a7e7895d63d3915cac86f4b1581937b9689`。拉取后，HEAD 应与交接消息的公开发布号一致。下面的命令可复核定版之后的脚本、实现和协议字节。
+代码与协议定版于 `0ad78a7e7895d63d3915cac86f4b1581937b9689`。拉取后，HEAD 应与交接消息的公开发布号一致。下面的命令可复核定版时已有的脚本、实现和协议字节。
 
 ```bash
-git diff --exit-code 0ad78a7e7895d63d3915cac86f4b1581937b9689 HEAD -- scripts/run_consensus_pilot.sh work3/ research/protocols/consensus_pilot_v1.md
+git diff --exit-code --diff-filter=DMRTUXB 0ad78a7e7895d63d3915cac86f4b1581937b9689 HEAD -- scripts/run_consensus_pilot.sh work3/ research/protocols/consensus_pilot_v1.md
 ```
 
 默认无参数也运行 CPU 自检。预期打印 `consensus_pilot_v1 CPU 自检通过`，单测须全部通过。四卡命令另用厂内已有的 Python 环境，需能导入 torch、transformers、pyarrow 与支持逐请求 SamplingParams、返回逐词元对数概率的 vLLM。脚本默认使用 `python3`，可先将 `CONSENSUS_PYTHON` 设为既有解释器的绝对路径。启动后强制离线。

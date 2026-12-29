@@ -1,14 +1,10 @@
 # Work 3
 
-**2026-12-28，三项候选首试待厂内执行。** 在公开训练集的留出题上比较方法与同预算对照。首试通过后，再决定正式方案和主表。先运行 `git pull --ff-only origin main`，再按各自指南配置现有离线资产，分开运行与回传。
+**2026-12-29，厂内首试改为共享 KV 缓存整页联合选择。** 在等物理 KV 预算下，比较整页联合选择、强对照和机制消融，测 Qasper 长文问答得分、显存及端到端耗时。先运行 `git pull --ff-only origin main` 和 `bash scripts/run_kv_pilot.sh --selftest`，再按指南做离线资产预检。 [厂内指南](docs/factory/kv_pilot.md) · [冻结协议](research/protocols/kv_pilot_v1.md)
 
-| 顺位 | 方法 | 首试预计四卡时长 | 正式单轮预计四卡时长 | 厂内指南与冻结协议 |
-| --- | --- | ---: | ---: | --- |
-| 1 | 证据集合交换重排 | 3.7 小时 | 32.3 小时 | [指南](docs/factory/exchange_pilot.md) · [协议](research/protocols/exchange_pilot_v1.md) |
-| 2 | 选择题相邻干扰校正 | 2.9 小时 | 30.4 小时 | [指南](docs/factory/neighbor_pilot.md) · [协议](research/protocols/neighbor_pilot_v1.md) |
-| 3 | 数学解答重复错误校正 | 6.4 小时 | 59.6 小时 | [指南](docs/factory/consensus_pilot.md) · [协议](research/protocols/consensus_pilot_v1.md) |
+**首备为选择题相邻干扰校正。** 共享 KV 首试若缺关键资产、排期超限或未达到冻结前提，再决定是否启用首备。证据集合交换与数学解答重复错误校正暂缓。 [首备指南](docs/factory/neighbor_pilot.md)
 
-估时基于吞吐假设，正式单轮含必要调参、主对照、关键消融及评测。厂内资产、吞吐和读数待核验。 [研究计划](research/EXPERIMENT_PLAN.md) · [实时状态](research/STATE.json)
+共享 KV 只做离线推理。前期估计四卡首试约 11.2 小时，正式单轮约 80 小时，按冒烟和规划阶段的实际耗时重算。厂内资产、运行结果和正式基准验证待回传。 [研究计划](research/EXPERIMENT_PLAN.md) · [实时状态](research/STATE.json)
 
 ## 历史记录（以下状态均为当时结论）
 
