@@ -1,0 +1,16 @@
+{
+  "history": {
+    "source": "工作三截至 2026-12-31 已核的历史训练、逐题筛查和评测均未使用 Qasper。首次 Qasper 预检在资产清点处停止，尚未读取题目。核查范围见本版厂内指南第 2 节。",
+    "paper_ids": [],
+    "question_ids": [],
+    "questions": [],
+    "verified_empty": true
+  },
+  "formal": {
+    "source": "当前拟定的 LongBench 原版正式评测范围为多文档问答和摘要。LongBench 原版数据卡将 Qasper 列为单文档问答。核查范围见本版厂内指南第 2 节。",
+    "paper_ids": [],
+    "question_ids": [],
+    "questions": [],
+    "verified_empty": true
+  }
+}
