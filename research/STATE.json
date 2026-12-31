@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "project": "work3",
-  "updated_at": "2026-12-29T11:29+08:00",
-  "current_stage": "共享 KV 整页联合选择首试待厂内执行。DGR 第一批已收束，G0-B 降档技术停止。",
-  "status": "ICML 2027 方法论文。首试检验固定真实缓存预算下，联合选择共享整页能否改善长文问答。首备为选择题相邻干扰校正。DGR 的 F2 在开发前提处收束，两臂未进入 TEST-S，TEST-C 封存。",
-  "next_action": "按共享 KV 厂内指南核验离线资产，再依冻结协议依次执行四卡冒烟和首试。回传配对结果与分阶段资源读数。缺关键资产、排期超限或首试不满足前提时，评估启用首备。",
+  "updated_at": "2026-12-31T16:03+08:00",
+  "current_stage": "案 2 相邻干扰首试待厂内执行，先做无卡检查。共享 KV 按 #105 收束。DGR 第一批已收束，G0-B 降档技术停止。",
+  "status": "ICML 2027 方法论文。检验四次呈现中，相邻方向信息能否在配平位置后提升准确率。共享 KV 的机会事件为 1/768，判 RESEARCH_STOP。证据交换和数学选答暂缓。DGR 的 TEST-C 封存。",
+  "next_action": "按相邻干扰厂内指南核对干净检出、模型、HellaSwag train、三集排重键和接触史。无卡检查通过后暂停保活，运行一次 4×H800 首试。规划 OPEN_JUDGE 才进入裁决。缺项停报。",
   "target_venue": {
     "primary": "ICML 2027"
   },
@@ -129,18 +129,19 @@
     },
     {
       "key": "candidate_pilots",
-      "title": "12 月 28 日候选首试",
-      "what": "公开训练集内留出裁决题。重排看可见证据命中和读者得分，选择题看固定四次数下准确率，数学看固定八解池下正确选择。",
+      "title": "暂缓的两项候选首试",
+      "what": "证据集合交换看可见证据命中和读者得分，数学选答看固定八解池下正确选择。",
+      "state": "stalled",
       "progress": 33.3,
       "progress_basis": "方案、厂内首试、回传裁决三个步骤完成一个。",
-      "status_text": "首试代码与独立协议已交付。相邻干扰为首备，证据交换和数学共识暂缓。",
+      "status_text": "案 1 和案 3 暂缓。案 2 相邻干扰单列。",
       "substeps": [
         {
           "title": "方法、首试代码与冻结协议",
           "progress": 100
         },
         {
-          "title": "三项厂内首试与回传",
+          "title": "两项厂内首试与回传",
           "progress": 0
         },
         {
@@ -149,20 +150,22 @@
         }
       ],
       "started": "2026-12-28T22:48+08:00",
-      "used_days": 0,
-      "remaining_days": "备选启用后按对应指南评估",
-      "eta": "若启用首备，再按实际排期更新",
+      "ended": "2026-12-29T11:14+08:00",
+      "used_days": 0.5,
+      "remaining_days": "暂缓，待重新排期",
+      "eta": "待定",
       "estimate": [],
-      "basis": "保留原先交付和实验进度。三个候选分别使用独立协议。",
+      "basis": "已用时间计至改排共享 KV，两个候选各自按独立协议验收。",
       "gate": "每案按独立冻结协议核验数据、分组、预算、同题配对差与机制消融后判断。"
     },
     {
       "key": "kv_pilot",
       "title": "共享 KV 整页首试",
       "what": "在等真实字节预算下比较共享整页联合选择与强对照，检验组内竞争项能否改善长文问答并压缩真实缓存。",
-      "progress": 25,
+      "progress": 100,
       "progress_basis": "交付、资产预检、四卡执行、回传复核四步等权计数。",
-      "status_text": "首试入口、协议和指南已交付，待核验厂内资产。",
+      "status_text": "#105 已完成首试和复核，RESEARCH_STOP。",
+      "result": "机会 1/768，冻结要求至少 31 次。联合臂 F1 31.4276，最强轻量线 31.7641，距稠密参考也更远。正式实验未触发。",
       "substeps": [
         {
           "title": "方法、机制消融、首试代码与冻结协议",
@@ -170,26 +173,58 @@
         },
         {
           "title": "厂内离线资产预检",
-          "progress": 0
+          "progress": 100
         },
         {
           "title": "四卡冒烟与首试回传",
-          "progress": 0
+          "progress": 100
         },
         {
           "title": "复算并裁决是否进入正式实验",
-          "progress": 0
+          "progress": 100
         }
       ],
       "started": "2026-12-29T11:14+08:00",
-      "used_days": 0,
-      "remaining_days": "四卡首试约 11.2 小时，实际工期按厂内计时重估",
-      "eta": "资产预检与排期确认后更新",
-      "estimate": [
-        "remaining_days"
-      ],
-      "basis": "当前为长度分布、吞吐和运行臂规划情景。另计环境预热、排队和回传复核。",
+      "ended": "2026-12-31T15:34+08:00",
+      "used_days": 2.2,
+      "remaining_days": 0,
+      "eta": "2026-12-31T15:34+08:00",
+      "estimate": [],
+      "basis": "阶段计至回传复核。厂内三个入口累计约 24 分 52 秒，规划已含在首试内。",
       "gate": "按共享 KV 首试协议核验真实缓存字节、同题配对质量、机制消融和工期。"
+    },
+    {
+      "key": "neighbor_pilot",
+      "title": "相邻干扰校正首试",
+      "what": "固定四次呈现，比较有向邻接校正、同预算强线和去方向消融的准确率。",
+      "progress": 25,
+      "progress_basis": "工程与协议、现场核查、四卡首试、回传复核四步等权，完成第一步。",
+      "status_text": "待厂内核验资产与独立划分。首试未启动。",
+      "substeps": [
+        {
+          "title": "冻结协议、入口和指南",
+          "progress": 100
+        },
+        {
+          "title": "无卡核资产、履历和四区",
+          "progress": 0
+        },
+        {
+          "title": "四卡拟合、调参、规划及按门裁决",
+          "progress": 0
+        },
+        {
+          "title": "回传复算与去留",
+          "progress": 0
+        }
+      ],
+      "started": "2026-12-31T15:57+08:00",
+      "used_days": 0,
+      "remaining_days": "四卡约 2.88 小时，另计无卡核验、排队和复核",
+      "eta": "四卡启动后约 2 小时 53 分，起点待厂内确认",
+      "estimate": ["remaining_days", "eta"],
+      "basis": "阶段从切换任务开始计。完整首试按 258,048 次逻辑呈现估算，实际吞吐、复用与工时待回传。",
+      "gate": "合规簇至少 7,168，新簇至少 2,560。规划 U 单侧上界低于 0.02 即收束，否则 OPEN_JUDGE。裁决 PRIORITY 后再评估正式方案。"
     },
     {
       "key": "writing",
@@ -198,7 +233,7 @@
       "progress": 0,
       "progress_basis": "尚未开始写作",
       "used_days": 0,
-      "remaining_days": 28.1,
+      "remaining_days": 23.2,
       "eta": "2027-01-23T19:59+08:00",
       "estimate": [],
       "basis": "预计完成取全文截止时刻（硬截止，不是估计），剩余为距截止的窗口；写作工作量未估；新方向越晚选定，窗口越窄",
@@ -206,6 +241,21 @@
     }
   ],
   "experiment_results": [
+    {
+      "id": "KV_PILOT_V1",
+      "date": "2026-12-31",
+      "protocol": "kv_pilot_v1",
+      "release": "63b59d37b14589839d73bb1d7ad809f8f083f1a3",
+      "code": "38a34e8742fda9a268d3dd26ddb6c250969303aa",
+      "feedback": 105,
+      "verdict": "RESEARCH_STOP",
+      "stop_lines": {
+        "opportunity": "1/768，要求至少 31/768",
+        "beats_all": "joint 0.314276，entropy 0.317641",
+        "shrinks_gap": "距稠密参考的绝对差分别为 0.079492 和 0.076126"
+      },
+      "note": "裁决 256 簇，八门过五，存储和峰值均通过。正式实验未触发。"
+    },
     {
       "id": "MIXREAD_V2",
       "date": "2026-12-18",
@@ -360,7 +410,7 @@
     "EXCHANGE_PILOT_V1": {
       "file": "research/protocols/exchange_pilot_v1.md",
       "sha256": "60b7a19a0dc31f711b54eb7a57692a994b7f8dde3d260e3ff8ef378447b83b4e",
-      "status": "首试协议已随公开版本冻结，待厂内运行",
+      "status": "首试协议已冻结，暂缓排期",
       "primary": "可见 Hit@5",
       "opportunity": "机会比例 U 的单侧上界低于 0.02 则前提不足",
       "mechanism": "相对直接差分头的救回为正，额外删错不超过救回，短答 EM 无明确损害",
@@ -369,7 +419,7 @@
     "NEIGHBOR_PILOT_V1": {
       "file": "research/protocols/neighbor_pilot_v1.md",
       "sha256": "c0c27a008779bbd37fe2293f668186d323c3c09682e504678008ea834add896f",
-      "status": "首试协议已随公开版本冻结，待厂内运行",
+      "status": "首试协议已冻结，待厂内无卡核查，合格后四卡首试",
       "primary": "四次呈现准确率",
       "opportunity": "机会比例 U 的单侧上界低于 0.02 则前提不足",
       "mechanism": "相对去方向项校正，高干扰层收益为正且高于其余层",
@@ -378,7 +428,7 @@
     "CONSENSUS_PILOT_V1": {
       "file": "research/protocols/consensus_pilot_v1.md",
       "sha256": "b1dde940596126df1571743c7928a282280d6ecd8ab24c5db44d0342d72279b2",
-      "status": "首试协议已随公开版本冻结，待厂内运行",
+      "status": "首试协议已冻结，暂缓排期",
       "primary": "八解选一准确率",
       "opportunity": "机会比例 U 的单侧上界低于 0.03 则前提不足",
       "mechanism": "最强对照出现高共享多票时，方法净改正为正",
@@ -387,7 +437,7 @@
     "KV_PILOT_V1": {
       "file": "research/protocols/kv_pilot_v1.md",
       "sha256": "7a5ddb67218571e3989e2c5c62e122b9a1dfaf353c074d1e15008db3a6781bb2",
-      "status": "首试协议已冻结，待厂内离线预检和四卡运行",
+      "status": "反馈 #105 首试 RESEARCH_STOP，机会、胜过全部轻量线、缩小稠密差距三门未过，已收束",
       "primary": "Qasper 训练集独立留出 256 篇的三窗题均词级 F1",
       "opportunity": "U ≥ 4%，768 个配对窗至少出现 31 次预定交换救回事件",
       "mechanism": "联合臂严格胜过锁定强线、裁决区最强轻量线和两项同池精算消融，并比最强轻量线更接近稠密 F1",

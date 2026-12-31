@@ -122,8 +122,8 @@ class StateRoadmapTest(unittest.TestCase):
         state = json.loads((B.ROOT / "research" / "STATE.json").read_text(encoding="utf-8"))
         rm = B.roadmap(state, NOW)
         self.assertEqual([p["key"] for p in rm["phases"]],
-                         ["explore", "newdir", "dgr1", "candidate_pilots", "kv_pilot", "writing"])
-        self.assertEqual([p["progress"] for p in rm["phases"]], [100.0, 75.0, 62.5, 33.3, 25.0, 0.0])
+                         ["explore", "newdir", "dgr1", "candidate_pilots", "kv_pilot", "neighbor_pilot", "writing"])
+        self.assertEqual([p["progress"] for p in rm["phases"]], [100.0, 75.0, 62.5, 33.3, 100.0, 25.0, 0.0])
         self.assertEqual([(s["title"], s["progress"]) for s in rm["phases"][1]["substeps"]],
                          [("离线盘点", 100.0), ("训练链路只读清点", 100.0), ("选定方案与第一批协议", 100.0),
                           ("一级查新", 0.0)])
@@ -131,11 +131,20 @@ class StateRoadmapTest(unittest.TestCase):
                          [100.0] * 3 + [0.0, 100.0, 100.0, 0.0, 0.0])
         self.assertEqual([s["progress"] for s in rm["phases"][3]["substeps"]], [100.0, 0.0, 0.0])
         self.assertIn("待厂内执行", state["current_stage"])
-        self.assertIn("共享 KV 厂内指南", state["next_action"])
-        self.assertIn("待核验厂内资产", rm["phases"][4]["status"])
+        self.assertIn("相邻干扰厂内指南", state["next_action"])
+        self.assertIn("OPEN_JUDGE", state["next_action"])
+        paused, kv, neighbor = rm["phases"][3:6]
+        self.assertEqual(paused["state"], "stalled")
+        self.assertEqual((kv["state"], kv["remaining_text"]), ("done", "0 天"))
+        self.assertIn("RESEARCH_STOP", kv["status"])
+        self.assertIn("1/768", kv["result"])
+        self.assertEqual([s["progress"] for s in kv["substeps"]], [100.0] * 4)
+        self.assertIn("待厂内核验", neighbor["status"])
+        self.assertEqual([s["progress"] for s in neighbor["substeps"]], [100.0, 0.0, 0.0, 0.0])
+        self.assertIn("2.88 小时", neighbor["remaining_text"])
+        self.assertIn("起点待厂内确认", neighbor["eta_text"])
         self.assertIn("技术停止", state["current_stage"])
         self.assertEqual(rm["phases"][2]["state"], "stalled")
-        self.assertEqual(rm["phases"][3]["eta_text"], "若启用首备，再按实际排期更新")
         self.assertFalse(state["timeline"]["start_confirmed"])
         self.assertIn("待用户确认", rm["timeline"]["start_note"])
         self.assertEqual(rm["phases"][1]["state"], "stalled")
@@ -147,7 +156,10 @@ class StateRoadmapTest(unittest.TestCase):
         self.assertNotIn("legacyRoad", page)
         self.assertNotIn("历史路线", page)
         self.assertEqual(sorted(e["id"] for e in state["experiment_results"]),
-                         ["JIA_TEST_V1", "MIXREAD_V2", "MV_DIAG_V1", "REACH_DIAG_V1", "SEL_DIAG_V1"])
+                         ["JIA_TEST_V1", "KV_PILOT_V1", "MIXREAD_V2", "MV_DIAG_V1", "REACH_DIAG_V1", "SEL_DIAG_V1"])
+        result = next(e for e in state["experiment_results"] if e["id"] == "KV_PILOT_V1")
+        self.assertEqual((result["feedback"], result["verdict"]), (105, "RESEARCH_STOP"))
+        self.assertEqual(set(result["stop_lines"]), {"opportunity", "beats_all", "shrinks_gap"})
         self.assertIn("当前无运行卡", page)
         for old in ("runCard", "pollWiki", "/api/wiki-rsi", "/api/metrics", "训练曲线", "DRZERO_DIR"):
             self.assertNotIn(old, page)
@@ -187,6 +199,13 @@ class StateRoadmapTest(unittest.TestCase):
         kv = gates["KV_PILOT_V1"]
         self.assertEqual(kv["file"], "research/protocols/kv_pilot_v1.md")
         self.assertEqual(hashlib.sha256((B.ROOT / kv["file"]).read_bytes()).hexdigest(), kv["sha256"])
+        self.assertIn("RESEARCH_STOP", kv["status"])
+        neighbor = gates["NEIGHBOR_PILOT_V1"]
+        self.assertEqual(neighbor["file"], "research/protocols/neighbor_pilot_v1.md")
+        self.assertEqual(hashlib.sha256((B.ROOT / neighbor["file"]).read_bytes()).hexdigest(), neighbor["sha256"])
+        self.assertIn("无卡核查", neighbor["status"])
+        for key in ("EXCHANGE_PILOT_V1", "CONSENSUS_PILOT_V1"):
+            self.assertIn("暂缓", gates[key]["status"])
         for key in ("P0", "P1", "P2", "AMP_GAP_P0A", "RSPO_DIAG_V1", "CONTINUAL_RLVR", "DECISION_CHECK_B0"):
             self.assertNotIn(key, gates)
 
@@ -196,6 +215,9 @@ class StateRoadmapTest(unittest.TestCase):
         for text in (brief, plan):
             self.assertIn("同预算", text)
             self.assertIn("共享 KV", text)
+            self.assertIn("相邻干扰校正首试", text)
+            self.assertIn("OPEN_JUDGE", text)
+            self.assertIn("RESEARCH_STOP", text)
             self.assertIn("DGR-P1-v1.2", text)
             self.assertIn("降档", text)
             for needle in ("研究问题与动机", "0.1016", "0.632", "0.682", "可翻转集 ≥ 6%", "SG ≥ 8 点",

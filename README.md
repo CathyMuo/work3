@@ -1,10 +1,10 @@
 # Work 3
 
-**2026-12-29，厂内首试改为共享 KV 缓存整页联合选择。** 在等物理 KV 预算下，比较整页联合选择、强对照和机制消融，测 Qasper 长文问答得分、显存及端到端耗时。先运行 `git pull --ff-only origin main` 和 `bash scripts/run_kv_pilot.sh --selftest`，再按指南做离线资产预检。 [厂内指南](docs/factory/kv_pilot.md) · [冻结协议](research/protocols/kv_pilot_v1.md)
+**2026-12-31，下一项厂内首试为选择题相邻干扰校正。** 同一题呈现四次，配平位置后，利用竞争选项相邻的方向能否进一步提升准确率？在 HellaSwag train 上拟合小头并独立裁决。厂内第一条命令为 `git status --short --branch`。有 KV 本地改动时按指南另检出，干净 main 可快进。 [厂内指南](docs/factory/neighbor_pilot.md) · [冻结协议](research/protocols/neighbor_pilot_v1.md)
 
-**首备为选择题相邻干扰校正。** 共享 KV 首试若缺关键资产、排期超限或未达到冻结前提，再决定是否启用首备。证据集合交换与数学解答重复错误校正暂缓。 [首备指南](docs/factory/neighbor_pilot.md)
+先运行 `bash scripts/run_neighbor_pilot.sh --selftest`，保持保活做无卡资产和划分检查。来源、历史和四区计数均通过后，由厂内暂停保活运行 4×H800 首试。规划输出 `OPEN_JUDGE` 才自动采集裁决。四卡约 2.88 小时为估算，资产现状、实际工时和效果待回传。证据交换和数学选答暂缓。 [研究计划](research/EXPERIMENT_PLAN.md) · [看板状态](research/STATE.json)
 
-共享 KV 只做离线推理。前期估计四卡首试约 11.2 小时，正式单轮约 80 小时，按冒烟和规划阶段的实际耗时重算。厂内资产、运行结果和正式基准验证待回传。 [研究计划](research/EXPERIMENT_PLAN.md) · [实时状态](research/STATE.json)
+**共享 KV 首试已收束。** #105 的机会事件 1/768，低于 31/768，联合臂未胜裁决区最强轻量线，也未缩小稠密差距。按协议判 `RESEARCH_STOP`，正式实验未触发。 [决策日志](research/DECISION_LOG.md#2026-12-31--收束共享-kv-并启用相邻干扰首试)
 
 ## 历史记录（以下状态均为当时结论）
 

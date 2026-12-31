@@ -1726,3 +1726,11 @@ Decision: `EVALUATION_GREEDY_PROTOCOL_V1_2_R0_REMEASURED_TOOL_ROUTED`.
 - 选择题相邻干扰作为首备。若共享 KV 缺关键资产、超过排期或未达到冻结前提，再评估启用首备。证据集合交换与数学解答重复错误校正暂缓。各案已有冻结协议和代码保留。
 
 决策标识为 `PRIORITIZE_SHARED_KV_PILOT`。
+
+## 2026-12-31 · 收束共享 KV 并启用相邻干扰首试
+
+- #105 对应 `63b59d37b14589839d73bb1d7ad809f8f083f1a3`，四包 11 片校验通过。预检、四卡冒烟、规划与独立裁决完成，三个启动入口的累计用时约 24 分 52 秒，规划已计入首试。 [共享 KV 协议 §4–5](protocols/kv_pilot_v1.md)
+- 规划 32 簇锁定 delete。裁决 256 簇的 768 个窗只出现 1 次预定救回，要求至少 31 次。题均 F1 按百分制计，联合臂 31.4276，锁定线 31.2895，裁决区最强轻量线 entropy 31.7641，稠密参考 39.3767。联合臂距稠密 7.9492 点，大于 entropy 的 7.6126 点。对固定 entropy 的差为 −0.3365 点，配对 95% 区间 [−1.5331, 0.7960] 点。存储和峰值两门通过，`opportunity`、`beats_all`、`shrinks_gap` 三门未过，判 `RESEARCH_STOP`，本版止于首试。
+- 启用已冻结的案 2。固定四次呈现，在同预算对照和去方向消融下检验相邻干扰校正。先无卡核查 HellaSwag 训练题、正式三集排重键、历史接触与四区独立性。缺项停报。通过后由厂内运行一次四卡首试，规划区 U 的单侧上界低于 0.02 即收束，否则自动进入独立裁决。仅 `PRIORITY` 进入正式方案评估。证据交换和数学选答暂缓。 [冻结协议](protocols/neighbor_pilot_v1.md) · [厂内指南](../docs/factory/neighbor_pilot.md)
+
+决策标识为 `STOP_SHARED_KV_START_NEIGHBOR_PILOT`。

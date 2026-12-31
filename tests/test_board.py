@@ -37,7 +37,7 @@ class ServerTest(unittest.TestCase):
             st = json.loads(urllib.request.urlopen(base + "/api/state").read())
             self.assertEqual(st["runs"], [])                      # no run cards, and no run directory is read
             self.assertEqual([p["key"] for p in st["roadmap"]["phases"]],
-                             ["explore", "newdir", "dgr1", "candidate_pilots", "kv_pilot", "writing"])
+                             ["explore", "newdir", "dgr1", "candidate_pilots", "kv_pilot", "neighbor_pilot", "writing"])
             self.assertNotIn("roadmap_history", st)
             res = json.loads(urllib.request.urlopen(base + "/api/research").read())
             self.assertIn("plan_html", res)
@@ -51,6 +51,7 @@ class ServerTest(unittest.TestCase):
                 self.assertEqual(cm.exception.code, 404)
         finally:
             srv.shutdown()
+            srv.server_close()
 
 
 class EmptyBoardTest(unittest.TestCase):
