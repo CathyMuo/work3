@@ -123,26 +123,27 @@ class StateRoadmapTest(unittest.TestCase):
         rm = B.roadmap(state, NOW)
         self.assertEqual([p["key"] for p in rm["phases"]],
                          ["explore", "newdir", "dgr1", "candidate_pilots", "kv_pilot", "neighbor_pilot", "writing"])
-        self.assertEqual([p["progress"] for p in rm["phases"]], [100.0, 75.0, 62.5, 33.3, 100.0, 25.0, 0.0])
+        self.assertEqual([p["progress"] for p in rm["phases"]], [100.0, 75.0, 62.5, 33.3, 100.0, 100.0, 0.0])
         self.assertEqual([(s["title"], s["progress"]) for s in rm["phases"][1]["substeps"]],
                          [("离线盘点", 100.0), ("训练链路只读清点", 100.0), ("选定方案与第一批协议", 100.0),
                           ("一级查新", 0.0)])
         self.assertEqual([s["progress"] for s in rm["phases"][2]["substeps"]],
                          [100.0] * 3 + [0.0, 100.0, 100.0, 0.0, 0.0])
         self.assertEqual([s["progress"] for s in rm["phases"][3]["substeps"]], [100.0, 0.0, 0.0])
-        self.assertIn("待厂内执行", state["current_stage"])
+        self.assertIn("INCONCLUSIVE", state["current_stage"])
         self.assertIn("相邻干扰厂内指南", state["next_action"])
-        self.assertIn("OPEN_JUDGE", state["next_action"])
+        self.assertIn("仅补核旧记录", state["next_action"])
         paused, kv, neighbor = rm["phases"][3:6]
         self.assertEqual(paused["state"], "stalled")
         self.assertEqual((kv["state"], kv["remaining_text"]), ("done", "0 天"))
         self.assertIn("RESEARCH_STOP", kv["status"])
         self.assertIn("1/768", kv["result"])
         self.assertEqual([s["progress"] for s in kv["substeps"]], [100.0] * 4)
-        self.assertIn("待厂内核验", neighbor["status"])
-        self.assertEqual([s["progress"] for s in neighbor["substeps"]], [100.0, 0.0, 0.0, 0.0])
-        self.assertIn("2.88 小时", neighbor["remaining_text"])
-        self.assertIn("起点待厂内确认", neighbor["eta_text"])
+        self.assertIn("待补核", neighbor["status"])
+        self.assertEqual([s["progress"] for s in neighbor["substeps"]], [100.0] * 4)
+        self.assertEqual((neighbor["state"], neighbor["remaining_text"]), ("done", "0 天"))
+        self.assertIn("370 秒", neighbor["basis"])
+        self.assertIn("246/6,144", neighbor["result"])
         self.assertIn("技术停止", state["current_stage"])
         self.assertEqual(rm["phases"][2]["state"], "stalled")
         self.assertFalse(state["timeline"]["start_confirmed"])
@@ -156,7 +157,11 @@ class StateRoadmapTest(unittest.TestCase):
         self.assertNotIn("legacyRoad", page)
         self.assertNotIn("历史路线", page)
         self.assertEqual(sorted(e["id"] for e in state["experiment_results"]),
-                         ["JIA_TEST_V1", "KV_PILOT_V1", "MIXREAD_V2", "MV_DIAG_V1", "REACH_DIAG_V1", "SEL_DIAG_V1"])
+                         ["JIA_TEST_V1", "KV_PILOT_V1", "MIXREAD_V2", "MV_DIAG_V1", "NEIGHBOR_PILOT_V1",
+                          "REACH_DIAG_V1", "SEL_DIAG_V1"])
+        result = next(e for e in state["experiment_results"] if e["id"] == "NEIGHBOR_PILOT_V1")
+        self.assertEqual((result["feedback"], result["verdict"]), (106, "INCONCLUSIVE"))
+        self.assertEqual(set(result["stop_lines"]), {"ablation", "mechanism"})
         result = next(e for e in state["experiment_results"] if e["id"] == "KV_PILOT_V1")
         self.assertEqual((result["feedback"], result["verdict"]), (105, "RESEARCH_STOP"))
         self.assertEqual(set(result["stop_lines"]), {"opportunity", "beats_all", "shrinks_gap"})
@@ -203,7 +208,7 @@ class StateRoadmapTest(unittest.TestCase):
         neighbor = gates["NEIGHBOR_PILOT_V1"]
         self.assertEqual(neighbor["file"], "research/protocols/neighbor_pilot_v1.md")
         self.assertEqual(hashlib.sha256((B.ROOT / neighbor["file"]).read_bytes()).hexdigest(), neighbor["sha256"])
-        self.assertIn("无卡核查", neighbor["status"])
+        self.assertIn("INCONCLUSIVE", neighbor["status"])
         for key in ("EXCHANGE_PILOT_V1", "CONSENSUS_PILOT_V1"):
             self.assertIn("暂缓", gates[key]["status"])
         for key in ("P0", "P1", "P2", "AMP_GAP_P0A", "RSPO_DIAG_V1", "CONTINUAL_RLVR", "DECISION_CHECK_B0"):
@@ -217,6 +222,7 @@ class StateRoadmapTest(unittest.TestCase):
             self.assertIn("共享 KV", text)
             self.assertIn("相邻干扰校正首试", text)
             self.assertIn("OPEN_JUDGE", text)
+            self.assertIn("INCONCLUSIVE", text)
             self.assertIn("RESEARCH_STOP", text)
             self.assertIn("DGR-P1-v1.2", text)
             self.assertIn("降档", text)

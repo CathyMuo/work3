@@ -1,6 +1,68 @@
 # HellaSwag 相邻干扰校正首试 · 厂内离线指南
 
-**12 月 31 日启用案 2。** 共享 KV 首试已按协议收束。厂内先按第 1 节取得干净版本，保持保活，执行第 2 节无卡检查。来源、履历和划分都通过后，按第 3 节运行一次四卡首试。 [上一轮结论](../../research/DECISION_LOG.md#2026-12-31--收束共享-kv-并启用相邻干扰首试)
+**12 月 31 日 · #106 已完成，当前只补核记录。** 运行提交 `03d640376e16f03aa68f205875e60333c1aeb61d`。规划 `OPEN_JUDGE`，裁决 `INCONCLUSIVE`。本法相对锁定对照多答对 2/6,144，相对去方向消融少答对 14/6,144，高干扰层净少 17/1,563。首试到此结束。保持保活和检索运行，以下补核完成即停。 [判定依据](../../research/DECISION_LOG.md#2026-12-31--相邻干扰首试复核)
+
+## 本轮只核旧记录
+
+在仓库根目录执行第一条命令。可直接在原来的独立检出中查看新指南，保留本地修改、暂存和实验输出。
+
+```bash
+git status --short --branch
+```
+
+收到本轮指南发布号后，将 `GUIDE_COMMIT` 设为交接的完整 40 位发布号，获取公开 main。命令失败或发布号不同即停。核对成功后仅查看新指南，随后离线。原运行提交与指南更新提交分别核对。
+
+```bash
+git fetch --no-tags origin main &&
+fetched="$(git rev-parse FETCH_HEAD)" &&
+test "$fetched" = "${GUIDE_COMMIT:?}" &&
+git show FETCH_HEAD:docs/factory/neighbor_pilot.md
+```
+
+在原运行检出中使用下面的默认目录，或将 `OLD_OUT` 指向那次运行目录。只读三个元数据文件，按冻结程序写盘顺序拼接原字节，与两个校验通过的回传包重建的联合摘要比对。用系统 Python 3 即可。缺文件或不匹配时先核对目录，仍有差异就停报，保留原件。
+
+```bash
+OLD_OUT="${OLD_OUT:-outputs/neighbor-pilot-01}"
+python3 -I -B - "$OLD_OUT" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+parts = []
+for name in ("version.json", "assets.json", "manifest.json"):
+    try:
+        parts.append((root / name).read_bytes())
+    except OSError:
+        raise SystemExit(f"缺少或无法读取 {name}")
+if hashlib.sha256(b"".join(parts)).hexdigest() != "1bacb45c1abd0a42b5efa801121a71c9ac8087d17c0b16a7d1ed2f7ce3759ca1":
+    raise SystemExit("元数据与本次回传不一致，请核对原运行目录")
+version, assets, manifest = map(json.loads, parts)
+print("运行元数据一致", version["commit"])
+print("仅供厂内比对模型", assets["model"]["sha256"])
+print("仅供厂内比对 ARC", assets["excluded"][1]["sha256"])
+print("三集去重数", manifest["formal_unique"], "四区", manifest["split"]["counts"])
+PY
+```
+
+预期退出 0，显示原运行提交、三集去重数 13,936 / 3,548 / 500 和四区 4,096 / 512 / 512 / 2,048。程序核到的是运行记录。再据当时的材料补以下三点。
+
+1. 用原无卡输出 `assets.model.sha256` 与上面的模型摘要逐字比较。原摘要转述的尾八位有一位差异。只回一致、不同或原记录缺失。若不同，补该字段原值和当时是否切换过模型。缺原记录时注明缺失，当前重算不能代替当时的证据。
+2. 对照当时的数据卡、版本清单或转换记录，确认对应的 ARC 文件是否覆盖完整 ARC-Challenge test，是否混有 Easy 等其他子集。回版本、组成、各子集原行数及覆盖依据。3,548 是规范题面去重数，单靠它无法判定划分。若混合，说明覆盖范围并保留原文件。正式答案保持封存。
+3. 确认 HellaSwag train 在原清点后至首试前是否仍只有目录清点，若查出逐题接触，报范围及原记录是否可找回。
+
+**回传到此为止。** 报原提交、元数据核对结果和上述三点，无法确认的项写明缺什么。只交脱敏结论，无需再发逐题记录、两包或本地路径。若出现资产变动、排重覆盖不足或履历冲突，标为输入有效性待复核，交回判断。禁止自行换文件重划或重跑。
+
+### 厂内资产目录约束
+
+模型置于运维指定的模型根目录，数据集置于该目录下的 `datasets`。由本地部署入口提供可信根目录，按解析符号链接后的真实路径核对模型、权重分片及各数据文件，越界或缺失就停报。历史清点和运行记录按原位置留存。路径规则留在厂内配置，旧 KV 本地补丁留在原检出。本次使用独立的干净检出，冻结程序未内置厂内绝对路径。
+
+---
+
+## 历史操作记录（第 1 至 4 节仅供追溯）
+
+以下为 #106 原运行步骤，适用提交 `03d640376e16f03aa68f205875e60333c1aeb61d`。本轮补核到上节结束。
 
 按[冻结协议](../../research/protocols/neighbor_pilot_v1.md)执行。版本以随本指南发布且由交接消息核验的完整 40 位提交号为准。运行时 `version.json` 记录 HEAD、代码与协议摘要、库版本。首试只训练轻量选择器，预估占用四张 H800 约 2.88 小时，实际以回传为准。
 
